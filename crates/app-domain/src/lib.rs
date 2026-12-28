@@ -68,6 +68,7 @@ pub enum ThemeTone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FeedSource {
     Bing,
+    BingArchive,
     Wallhaven,
     Pexels,
     Unsplash,
@@ -257,6 +258,27 @@ pub fn now_epoch_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Returns the current UTC `(year, month)` (`month` in `1..=12`) without pulling a date crate.
+pub fn current_year_month() -> (i32, u32) {
+    year_month_from_epoch_secs(now_epoch_secs())
+}
+
+/// Converts a Unix timestamp in seconds to UTC `(year, month)` via Howard Hinnant's civil algorithm.
+pub fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
+    let days = (secs / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe as i32 + (era as i32) * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month)
 }
 
 pub fn aspect_label_for(width: u32, height: u32) -> &'static str {

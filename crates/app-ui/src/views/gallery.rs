@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
-use app_core::WallpaperItem;
+use app_core::{WallpaperItem, shift_year_month};
+use app_domain::current_year_month;
 use gpui_kit::base::v_virtual_list;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -118,13 +119,24 @@ pub fn render_gallery(
         .child(list_el);
 
     if has_more {
+        let is_archive = view.active_tab == NavTab::BingArchive;
+        let max_ym = current_year_month();
+        let (prev_y, prev_m) =
+            shift_year_month(view.archive_year, view.archive_month, -1, max_ym);
+        let btn_label: SharedString = if is_loading {
+            "加载中...".into()
+        } else if is_archive {
+            format!("查看 {prev_y} 年 {prev_m} 月").into()
+        } else {
+            "加载更多".into()
+        };
         wrapper = wrapper.child(
             div().w_full().pt_2().pb_1().flex().justify_center().child(
                 div()
                     .id("load-more-btn")
                     .role(Role::Button)
                     .test_support()
-                    .aria_label("加载更多")
+                    .aria_label(btn_label.clone())
                     .h(px(30.0))
                     .px_5()
                     .rounded(px(999.0))
@@ -144,11 +156,7 @@ pub fn render_gallery(
                             this.load_next_page(cx);
                         }
                     }))
-                    .child(if is_loading {
-                        "加载中..."
-                    } else {
-                        "加载更多"
-                    }),
+                    .child(btn_label),
             ),
         );
     }
@@ -567,6 +575,12 @@ fn render_empty_state(
         NavTab::Bing => (
             "暂无 Bing 每日壁纸",
             "请检查网络连接或代理设置后点击重试",
+            Some("重新加载"),
+            None,
+        ),
+        NavTab::BingArchive => (
+            "暂无该月 Bing 壁纸",
+            "可切换其他年份或月份，或检查网络与代理设置后重试",
             Some("重新加载"),
             None,
         ),

@@ -3,11 +3,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_core::{ApplicationService, CacheStats, FeedQuery, WallpaperItem};
+use app_core::{
+    ApplicationService, BING_ARCHIVE_MIN_YM, CacheStats, FeedQuery, WallpaperItem,
+    clamp_year_month, shift_year_month,
+};
 use app_domain::{
     AppConfig, AppPaths, FeedSource, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB,
     MIN_ORIGINAL_CACHE_MB, MIN_THUMB_CACHE_MB, MonitorInfo, RotationInterval, WallpaperFitMode,
-    WallpaperTarget, WindowBackdropMode,
+    WallpaperTarget, WindowBackdropMode, current_year_month,
 };
 use app_domain::{ProxyMode, RotationSource, ThemeMode, WallhavenSorting, now_epoch_secs};
 use gpui_kit::base::VirtualListScrollHandle;
@@ -48,9 +51,16 @@ pub(crate) struct PreviewState {
     pub(crate) request_id: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchivePickerKind {
+    Year,
+    Month,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavTab {
     Bing,
+    BingArchive,
     Wallhaven,
     Pexels,
     Unsplash,
@@ -63,6 +73,7 @@ pub enum NavTab {
 impl NavTab {
     pub const ALL: &'static [Self] = &[
         Self::Bing,
+        Self::BingArchive,
         Self::Wallhaven,
         Self::Pexels,
         Self::Unsplash,
@@ -75,6 +86,7 @@ impl NavTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Bing => "Bing 每日",
+            Self::BingArchive => "Bing 往期",
             Self::Wallhaven => "Wallhaven",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
@@ -88,6 +100,7 @@ impl NavTab {
     pub fn id_str(self) -> &'static str {
         match self {
             Self::Bing => "tab-bing",
+            Self::BingArchive => "tab-bing-archive",
             Self::Wallhaven => "tab-wallhaven",
             Self::Pexels => "tab-pexels",
             Self::Unsplash => "tab-unsplash",
@@ -101,6 +114,7 @@ impl NavTab {
     fn icon_path(self) -> &'static str {
         match self {
             Self::Bing => "icons/sparkles.svg",
+            Self::BingArchive => "icons/calendar.svg",
             Self::Wallhaven => "icons/images.svg",
             Self::Pexels => "icons/camera.svg",
             Self::Unsplash => "icons/compass.svg",
@@ -114,14 +128,23 @@ impl NavTab {
     pub fn is_feed(self) -> bool {
         matches!(
             self,
-            Self::Bing | Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
+            Self::Bing
+                | Self::BingArchive
+                | Self::Wallhaven
+                | Self::Pexels
+                | Self::Unsplash
+                | Self::Local
         )
     }
 
     fn supports_search(self) -> bool {
         matches!(
             self,
-            Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
+            Self::BingArchive
+                | Self::Wallhaven
+                | Self::Pexels
+                | Self::Unsplash
+                | Self::Local
         )
     }
 }
@@ -188,6 +211,9 @@ pub struct MainWindow {
     pub(crate) loading: bool,
     pub(crate) filter_by_screen: bool,
     pub(crate) wallhaven_sorting: WallhavenSorting,
+    pub(crate) archive_year: i32,
+    pub(crate) archive_month: u32,
+    pub(crate) archive_picker: Option<ArchivePickerKind>,
     pub(crate) pages: HashMap<NavTab, (Vec<WallpaperItem>, u32, bool)>,
     pub(crate) thumb_paths: HashMap<String, PathBuf>,
     pub(crate) thumb_in_flight: HashSet<String>,
@@ -332,6 +358,7 @@ impl MainWindow {
         let preview_cache = L1ImageCache::with_limits(DEFAULT_L1_LIMIT_BYTES, 1, cx);
         let preview_focus = cx.focus_handle();
 
+        let (archive_year, archive_month) = current_year_month();
         let mut view = Self {
             service,
             command_tx,
@@ -347,6 +374,9 @@ impl MainWindow {
             loading: false,
             filter_by_screen: true,
             wallhaven_sorting: cfg.wallhaven_sorting,
+            archive_year,
+            archive_month,
+            archive_picker: None,
             pages: HashMap::new(),
             thumb_paths: HashMap::new(),
             thumb_in_flight: HashSet::new(),
@@ -472,6 +502,7 @@ impl MainWindow {
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         self.monitor_picker_item = None;
+        self.archive_picker = None;
         self.close_preview(None, cx);
         if tab == NavTab::Settings {
             self.cache_stats = self.service.cache_stats();
@@ -522,9 +553,45 @@ impl MainWindow {
     }
 
     pub fn load_next_page(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab == NavTab::BingArchive {
+            self.step_archive_month(-1, cx);
+            return;
+        }
         if let Some((_, page, true)) = self.pages.get(&self.active_tab) {
             self.load_tab(self.active_tab, *page + 1, true, cx);
         }
+    }
+
+    pub(crate) fn step_archive_month(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let max_ym = current_year_month();
+        let (year, month) = shift_year_month(self.archive_year, self.archive_month, delta, max_ym);
+        if (year, month) == (self.archive_year, self.archive_month) {
+            return;
+        }
+        self.set_archive_year_month(year, month, cx);
+    }
+
+    pub(crate) fn set_archive_year_month(
+        &mut self,
+        year: i32,
+        month: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let max_ym = current_year_month();
+        let (clamped_y, clamped_m) = clamp_year_month(year, month, max_ym);
+        self.archive_picker = None;
+        if (clamped_y, clamped_m) == (self.archive_year, self.archive_month)
+            && self.pages.contains_key(&NavTab::BingArchive)
+        {
+            cx.notify();
+            return;
+        }
+        self.archive_year = clamped_y;
+        self.archive_month = clamped_m;
+        self.pages.remove(&NavTab::BingArchive);
+        self.gallery_scroll
+            .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+        self.load_tab(NavTab::BingArchive, 1, false, cx);
     }
 
     fn build_query(&self, tab: NavTab, page: u32, cx: &App) -> FeedQuery {
@@ -542,6 +609,10 @@ impl MainWindow {
         query.page = page.max(1);
         query.sorting = self.wallhaven_sorting;
         query.purity = cfg.wallhaven_purity;
+        if tab == NavTab::BingArchive {
+            query.archive_year = Some(self.archive_year);
+            query.archive_month = Some(self.archive_month);
+        }
         query.api_key = match tab {
             NavTab::Pexels => (!cfg.pexels_api_key.is_empty()).then_some(cfg.pexels_api_key),
             NavTab::Unsplash => {
@@ -557,6 +628,8 @@ impl MainWindow {
             return;
         }
         let query = self.build_query(tab, page, cx);
+        let req_archive_ym = (tab == NavTab::BingArchive)
+            .then_some((self.archive_year, self.archive_month));
         let service = self.service.clone();
         self.loading = true;
         if !append {
@@ -571,6 +644,7 @@ impl MainWindow {
                     service.fetch(
                         match tab {
                             NavTab::Bing => FeedSource::Bing,
+                            NavTab::BingArchive => FeedSource::BingArchive,
                             NavTab::Wallhaven => FeedSource::Wallhaven,
                             NavTab::Pexels => FeedSource::Pexels,
                             NavTab::Unsplash => FeedSource::Unsplash,
@@ -583,6 +657,12 @@ impl MainWindow {
                 .await;
 
             let _ = this.update(cx, |view, cx| {
+                // Ignore stale responses after rapid year/month switching.
+                if let Some(ym) = req_archive_ym
+                    && ym != (view.archive_year, view.archive_month)
+                {
+                    return;
+                }
                 view.loading = false;
                 match result {
                     Ok(feed) => {
@@ -898,6 +978,11 @@ impl MainWindow {
             "escape" if self.monitor_picker_item.is_some() => {
                 self.cancel_monitor_picker(cx);
                 cx.stop_propagation();
+            }
+            "escape" if self.archive_picker.is_some() => {
+                self.archive_picker = None;
+                cx.stop_propagation();
+                cx.notify();
             }
             "escape" if self.preview.is_some() => {
                 self.close_preview(Some(window), cx);
@@ -1533,6 +1618,7 @@ impl MainWindow {
         );
         for tab in [
             NavTab::Bing,
+            NavTab::BingArchive,
             NavTab::Wallhaven,
             NavTab::Pexels,
             NavTab::Unsplash,
@@ -1939,8 +2025,10 @@ impl MainWindow {
     ) -> impl IntoElement {
         let is_settings = self.active_tab == NavTab::Settings;
         let show_sorting = self.active_tab == NavTab::Wallhaven;
+        let show_archive_pager = self.active_tab == NavTab::BingArchive;
         let show_search = self.active_tab.supports_search();
-        let show_screen_filter = self.active_tab.is_feed() && self.active_tab != NavTab::Bing;
+        let show_screen_filter = self.active_tab.is_feed()
+            && !matches!(self.active_tab, NavTab::Bing | NavTab::BingArchive);
         let show_kbd_hint = f32::from(window.viewport_size().width) >= 1060.0;
 
         let mut left = div()
@@ -2060,6 +2148,169 @@ impl MainWindow {
                 );
             }
             left = left.child(segments);
+        }
+
+        if show_archive_pager {
+            let max_ym = current_year_month();
+            let cur_ym = (self.archive_year, self.archive_month);
+            let can_prev = cur_ym > BING_ARCHIVE_MIN_YM;
+            let can_next = cur_ym < max_ym;
+            let year_open = self.archive_picker == Some(ArchivePickerKind::Year);
+            let month_open = self.archive_picker == Some(ArchivePickerKind::Month);
+
+            let pager = div()
+                .id("archive-ym-pager")
+                .h(px(28.0))
+                .p(px(2.0))
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .id("archive-prev-month")
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label("上一月")
+                        .size(px(24.0))
+                        .rounded(px(999.0))
+                        .opacity(if can_prev { 1.0 } else { 0.35 })
+                        .when(can_prev, |d| d.hover(|style| style.bg(tokens.hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(ui_tooltip("上一月"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_prev {
+                                this.step_archive_month(-1, cx);
+                            }
+                        }))
+                        .child(
+                            Icon::default()
+                                .path("icons/chevron-left.svg")
+                                .xsmall()
+                                .text_color(tokens.text),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("archive-year-btn")
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label(format!("{}年", self.archive_year))
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(999.0))
+                        .bg(if year_open {
+                            tokens.segment_active
+                        } else {
+                            rgba(0x00000000).into()
+                        })
+                        .border_1()
+                        .border_color(if year_open {
+                            tokens.border
+                        } else {
+                            rgba(0x00000000).into()
+                        })
+                        .when(!year_open, |d| d.hover(|style| style.bg(tokens.hover)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(2.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.archive_picker =
+                                if this.archive_picker == Some(ArchivePickerKind::Year) {
+                                    None
+                                } else {
+                                    Some(ArchivePickerKind::Year)
+                                };
+                            cx.notify();
+                        }))
+                        .child(format!("{}年", self.archive_year))
+                        .child(
+                            Icon::default()
+                                .path("icons/chevron-down.svg")
+                                .xsmall()
+                                .text_color(tokens.muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("archive-month-btn")
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label(format!("{}月", self.archive_month))
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(999.0))
+                        .bg(if month_open {
+                            tokens.segment_active
+                        } else {
+                            rgba(0x00000000).into()
+                        })
+                        .border_1()
+                        .border_color(if month_open {
+                            tokens.border
+                        } else {
+                            rgba(0x00000000).into()
+                        })
+                        .when(!month_open, |d| d.hover(|style| style.bg(tokens.hover)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(2.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.archive_picker =
+                                if this.archive_picker == Some(ArchivePickerKind::Month) {
+                                    None
+                                } else {
+                                    Some(ArchivePickerKind::Month)
+                                };
+                            cx.notify();
+                        }))
+                        .child(format!("{}月", self.archive_month))
+                        .child(
+                            Icon::default()
+                                .path("icons/chevron-down.svg")
+                                .xsmall()
+                                .text_color(tokens.muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("archive-next-month")
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label("下一月")
+                        .size(px(24.0))
+                        .rounded(px(999.0))
+                        .opacity(if can_next { 1.0 } else { 0.35 })
+                        .when(can_next, |d| d.hover(|style| style.bg(tokens.hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(ui_tooltip("下一月"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_next {
+                                this.step_archive_month(1, cx);
+                            }
+                        }))
+                        .child(
+                            Icon::default()
+                                .path("icons/chevron-right.svg")
+                                .xsmall()
+                                .text_color(tokens.text),
+                        ),
+                );
+            left = left.child(pager);
         }
 
         let drag_left = div()
@@ -2444,6 +2695,144 @@ impl MainWindow {
             )
             .child(actions)
     }
+    fn render_archive_picker(
+        &self,
+        kind: ArchivePickerKind,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let max_ym = current_year_month();
+        let left_offset = if self.sidebar_collapsed {
+            px(136.0)
+        } else {
+            px(96.0)
+        };
+
+        let mut grid = div().flex().flex_col().gap(px(4.0));
+        match kind {
+            ArchivePickerKind::Year => {
+                let years: Vec<i32> = (BING_ARCHIVE_MIN_YM.0..=max_ym.0).rev().collect();
+                for row in years.chunks(4) {
+                    let mut row_div = div().flex().flex_row().gap(px(4.0));
+                    for &year in row {
+                        let active = year == self.archive_year;
+                        row_div = row_div.child(
+                            div()
+                                .id(SharedString::from(format!("archive-pick-year-{year}")))
+                                .role(Role::Button)
+                                .test_support()
+                                .aria_label(format!("{year}年"))
+                                .w(px(58.0))
+                                .h(px(30.0))
+                                .rounded(px(8.0))
+                                .bg(if active {
+                                    tokens.primary_bg
+                                } else {
+                                    rgba(0x00000000).into()
+                                })
+                                .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active {
+                                    tokens.primary_fg
+                                } else {
+                                    tokens.text
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_archive_year_month(year, this.archive_month, cx);
+                                }))
+                                .child(format!("{year}")),
+                        );
+                    }
+                    grid = grid.child(row_div);
+                }
+            }
+            ArchivePickerKind::Month => {
+                let months: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+                for row in months.chunks(4) {
+                    let mut row_div = div().flex().flex_row().gap(px(4.0));
+                    for &month in row {
+                        let ym = (self.archive_year, month);
+                        let enabled = ym >= BING_ARCHIVE_MIN_YM && ym <= max_ym;
+                        let active = month == self.archive_month;
+                        row_div = row_div.child(
+                            div()
+                                .id(SharedString::from(format!("archive-pick-month-{month}")))
+                                .role(Role::Button)
+                                .test_support()
+                                .aria_label(format!("{month}月"))
+                                .w(px(52.0))
+                                .h(px(30.0))
+                                .rounded(px(8.0))
+                                .opacity(if enabled { 1.0 } else { 0.35 })
+                                .bg(if active && enabled {
+                                    tokens.primary_bg
+                                } else {
+                                    rgba(0x00000000).into()
+                                })
+                                .when(enabled && !active, |d| {
+                                    d.hover(|style| style.bg(tokens.hover))
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active && enabled {
+                                    tokens.primary_fg
+                                } else {
+                                    tokens.text
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if enabled {
+                                        this.set_archive_year_month(this.archive_year, month, cx);
+                                    }
+                                }))
+                                .child(format!("{month}月")),
+                        );
+                    }
+                    grid = grid.child(row_div);
+                }
+            }
+        }
+
+        div()
+            .id("archive-picker-layer")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.archive_picker = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("archive-picker-popover")
+                    .absolute()
+                    .top(px(46.0))
+                    .left(left_offset)
+                    .p(px(8.0))
+                    .rounded(px(12.0))
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .shadow_md()
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                    }))
+                    .child(grid),
+            )
+    }
 }
 
 impl Render for MainWindow {
@@ -2469,6 +2858,7 @@ impl Render for MainWindow {
         };
 
         let mut panel = div()
+            .relative()
             .size_full()
             .bg(panel_bg)
             .flex()
@@ -2498,6 +2888,12 @@ impl Render for MainWindow {
             body
         };
         panel = panel.child(body);
+
+        if self.active_tab == NavTab::BingArchive
+            && let Some(kind) = self.archive_picker
+        {
+            panel = panel.child(self.render_archive_picker(kind, tokens, cx));
+        }
 
         let panel_wrap = div()
             .flex_1()

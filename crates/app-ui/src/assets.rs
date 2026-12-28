@@ -9,6 +9,7 @@ pub struct WalldeckAssets;
 const ASSETS: &[(&str, &[u8])] = &[
     ("brand/walldeck-32.png", include_bytes!("../../../assets/walldeck-32.png")),
     ("icons/ban.svg", include_bytes!("../../../assets/icons/ban.svg")),
+    ("icons/calendar.svg", include_bytes!("../../../assets/icons/calendar.svg")),
     ("icons/camera.svg", include_bytes!("../../../assets/icons/camera.svg")),
     ("icons/check.svg", include_bytes!("../../../assets/icons/check.svg")),
     ("icons/chevron-down.svg", include_bytes!("../../../assets/icons/chevron-down.svg")),

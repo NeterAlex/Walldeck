@@ -13,8 +13,8 @@ use crate::cache::{CacheStats, DiskCache, EvictionReport};
 use crate::http::{NetRuntime, ProxyConfig, build_reqwest_client};
 use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
 use crate::provider::{
-    BingProvider, LocalFolderProvider, PexelsProvider, UnsplashProvider, WallhavenProvider,
-    WallpaperProvider,
+    BingArchiveProvider, BingProvider, LocalFolderProvider, PexelsProvider, UnsplashProvider,
+    WallhavenProvider, WallpaperProvider,
 };
 use crate::{
     RotationScheduler, ThemeTone as CoreThemeTone, mean_luminance_from_file,
@@ -56,6 +56,7 @@ pub trait FeedGateway: Send + Sync + 'static {
 struct ProviderGateway {
     net: NetRuntime,
     bing: BingProvider,
+    bing_archive: BingArchiveProvider,
     wallhaven: WallhavenProvider,
     pexels: PexelsProvider,
     unsplash: UnsplashProvider,
@@ -66,6 +67,7 @@ impl ProviderGateway {
     fn new(net: NetRuntime, config: &AppConfig) -> Self {
         Self {
             bing: BingProvider::new(net.clone()),
+            bing_archive: BingArchiveProvider::new(net.clone()),
             wallhaven: WallhavenProvider::new(net.clone()),
             pexels: PexelsProvider::new(net.clone()),
             unsplash: UnsplashProvider::new(net.clone()),
@@ -81,6 +83,12 @@ impl FeedGateway for ProviderGateway {
         match source {
             FeedSource::Bing => {
                 let provider = self.bing.clone();
+                let query = query.clone();
+                self.net
+                    .block_on(async move { provider.fetch_featured(&query).await })?
+            }
+            FeedSource::BingArchive => {
+                let provider = self.bing_archive.clone();
                 let query = query.clone();
                 self.net
                     .block_on(async move { provider.fetch_featured(&query).await })?
@@ -118,6 +126,7 @@ impl FeedGateway for ProviderGateway {
 
     fn clear_caches(&self) {
         self.bing.clear_cache();
+        self.bing_archive.clear_cache();
         self.wallhaven.clear_cache();
         self.pexels.clear_cache();
         self.unsplash.clear_cache();

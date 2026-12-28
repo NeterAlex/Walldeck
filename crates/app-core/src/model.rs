@@ -120,6 +120,8 @@ pub struct FeedQuery {
     pub api_key: Option<String>,
     pub collections_only: bool,
     pub theme_tone: Option<ThemeTone>,
+    pub archive_year: Option<i32>,
+    pub archive_month: Option<u32>,
 }
 
 impl Default for FeedQuery {
@@ -135,6 +137,8 @@ impl Default for FeedQuery {
             api_key: None,
             collections_only: false,
             theme_tone: None,
+            archive_year: None,
+            archive_month: None,
         }
     }
 }
@@ -151,7 +155,7 @@ impl FeedQuery {
 
     pub fn cache_key(&self, provider_id: &str) -> String {
         format!(
-            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|col={}|key={}|tone={:?}",
+            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
             self.keyword.trim().to_ascii_lowercase(),
             self.page.max(1),
             self.min_width,
@@ -162,6 +166,8 @@ impl FeedQuery {
             self.collections_only,
             self.api_key.as_deref().is_some_and(|k| !k.is_empty()),
             self.theme_tone,
+            self.archive_year,
+            self.archive_month,
         )
     }
 }

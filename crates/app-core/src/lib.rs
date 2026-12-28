@@ -12,8 +12,9 @@ pub use cache::{CacheStats, DiskCache, EvictionReport, stable_hash_hex};
 pub use http::{NetRuntime, ProxyConfig, build_reqwest_client};
 pub use model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 pub use provider::{
-    BingProvider, BoxFuture, LocalFolderProvider, PexelsProvider, UnsplashProvider,
-    WallhavenProvider, WallpaperProvider, scan_local_folders,
+    BING_ARCHIVE_MIN_YM, BingArchiveProvider, BingProvider, BoxFuture, LocalFolderProvider,
+    PexelsProvider, UnsplashProvider, WallhavenProvider, WallpaperProvider, clamp_year_month,
+    scan_local_folders, shift_year_month,
 };
 pub use rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
 pub use scheduler::{RotationScheduler, RotationSkipReason, pick_next_candidate};
