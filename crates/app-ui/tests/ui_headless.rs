@@ -433,6 +433,7 @@ async fn multi_monitor_picker_applies_selected_monitor(cx: &mut TestAppContext) 
 async fn single_monitor_applies_favorites_and_blacklists(cx: &mut TestAppContext) {
     let (root, paths) = make_temp_paths("singlemon");
     let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let downloads_dir = paths.downloads_dir.clone();
     let monitors = vec![MonitorInfo {
         id: "mon-1".into(),
         index: 1,
@@ -477,6 +478,7 @@ async fn single_monitor_applies_favorites_and_blacklists(cx: &mut TestAppContext
     .await;
 
     cx.update_window(handle, |_, window, cx| {
+        window.click("download-bing:s1", cx);
         window.click("apply-bing:s1", cx);
         // Single monitor skips the picker dialog.
         assert!(window.try_find("monitor-picker-overlay").is_none());
@@ -488,6 +490,19 @@ async fn single_monitor_applies_favorites_and_blacklists(cx: &mut TestAppContext
         assert!(window.try_find("card-bing:s1").is_none());
     })
     .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |_, _| {
+        std::fs::read_dir(&downloads_dir)
+            .is_ok_and(|mut entries| entries.next().is_some())
+    })
+    .await;
+    let downloaded = std::fs::read_dir(&downloads_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read(downloaded).unwrap(), b"img");
 
     cx.wait_for(handle, Duration::from_secs(2), |_, _| {
         !backend_check.applied_calls().is_empty()

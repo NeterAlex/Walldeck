@@ -1,6 +1,7 @@
 pub mod app_shell;
 pub mod assets;
 pub mod backend;
+mod download;
 pub mod event_queue;
 pub mod image_cache;
 pub mod theme;

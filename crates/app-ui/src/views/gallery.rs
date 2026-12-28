@@ -134,6 +134,7 @@ fn render_card(
 
     let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
+    let is_downloading = view.is_downloading(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();
     let badge = match item.resolution_badge() {
         "5K" => "4K",
@@ -144,6 +145,7 @@ fn render_card(
     let dims = item.dimensions_label();
     let key = item.key.clone();
     let item_for_apply = item.clone();
+    let item_for_download = item.clone();
     let item_for_fav = item.clone();
     let key_for_ban = item.key.clone();
     let border_color = if is_current {
@@ -303,12 +305,44 @@ fn render_card(
         .child(Icon::default().path("icons/monitor.svg").xsmall())
         .child("应用");
 
+    let download_action = div()
+        .id(SharedString::from(format!("download-{key}")))
+        .role(Role::Button)
+        .test_support()
+        .aria_label(if is_downloading { "正在下载图片" } else { "下载原图" })
+        .size(px(22.0))
+        .rounded(px(5.0))
+        .bg(gpui_kit::rgba(0x26303bd9))
+        .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+        .opacity(if is_downloading { 0.55 } else { 1.0 })
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip(if is_downloading {
+            "正在下载"
+        } else {
+            "下载原图"
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.download_wallpaper(item_for_download.clone(), cx);
+        }))
+        .child(
+            Icon::default()
+                .path(if is_downloading {
+                    "icons/loader.svg"
+                } else {
+                    "icons/download.svg"
+                })
+                .xsmall()
+                .text_color(gpui_kit::rgba(0xf8fafaff)),
+        );
+
     let fav_action = div()
         .id(fav_id)
         .role(Role::Button)
         .test_support()
         .aria_label(if is_fav { "取消收藏" } else { "收藏" })
-        .size(px(24.0))
+        .size(px(22.0))
         .rounded(px(5.0))
         .bg(gpui_kit::rgba(0x26303bd9))
         .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
@@ -334,7 +368,7 @@ fn render_card(
         .role(Role::Button)
         .test_support()
         .aria_label("拉黑壁纸")
-        .size(px(24.0))
+        .size(px(22.0))
         .rounded(px(5.0))
         .bg(gpui_kit::rgba(0x26303bd9))
         .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
@@ -357,6 +391,7 @@ fn render_card(
         .items_center()
         .gap(px(4.0))
         .child(apply)
+        .child(download_action)
         .child(fav_action)
         .child(ban_action);
     let source_url = (!item.page_url.is_empty())
@@ -369,7 +404,7 @@ fn render_card(
                 .role(Role::Button)
                 .test_support()
                 .aria_label("查看出处")
-                .size(px(24.0))
+                .size(px(22.0))
                 .rounded(px(5.0))
                 .bg(gpui_kit::rgba(0x26303bd9))
                 .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))

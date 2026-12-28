@@ -6,7 +6,7 @@ use crate::StoreError;
 pub const APP_DIR_NAME: &str = "Walldeck";
 
 /// Strictly separates roaming user configuration/state (`%APPDATA%\Walldeck`)
-/// from local cache/wallpaper downloads/logs (`%LOCALAPPDATA%\Walldeck`).
+/// from local cache, saved downloads, and logs (`%LOCALAPPDATA%\Walldeck`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
     pub roaming_dir: PathBuf,
@@ -15,6 +15,7 @@ pub struct AppPaths {
     pub state_file: PathBuf,
     pub thumbs_dir: PathBuf,
     pub wallpapers_dir: PathBuf,
+    pub downloads_dir: PathBuf,
     pub logs_dir: PathBuf,
 }
 
@@ -38,6 +39,7 @@ impl AppPaths {
             state_file: roaming_dir.join("state.json"),
             thumbs_dir: cache_dir.join("thumbs"),
             wallpapers_dir: local_dir.join("wallpapers"),
+            downloads_dir: local_dir.join("downloads"),
             logs_dir: local_dir.join("logs"),
             roaming_dir,
             local_dir,
@@ -50,6 +52,7 @@ impl AppPaths {
             &self.local_dir,
             &self.thumbs_dir,
             &self.wallpapers_dir,
+            &self.downloads_dir,
             &self.logs_dir,
         ] {
             fs::create_dir_all(dir).map_err(|source| StoreError::Io {
@@ -72,6 +75,7 @@ mod tests {
         assert_eq!(paths.state_file, PathBuf::from("R:\\Roaming\\Walldeck\\state.json"));
         assert_eq!(paths.thumbs_dir, PathBuf::from("L:\\Local\\Walldeck\\cache\\thumbs"));
         assert_eq!(paths.wallpapers_dir, PathBuf::from("L:\\Local\\Walldeck\\wallpapers"));
+        assert_eq!(paths.downloads_dir, PathBuf::from("L:\\Local\\Walldeck\\downloads"));
         assert_eq!(paths.logs_dir, PathBuf::from("L:\\Local\\Walldeck\\logs"));
     }
 }

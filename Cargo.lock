@@ -364,6 +364,7 @@ dependencies = [
  "app-core",
  "app-platform",
  "app-store",
+ "embed-resource",
  "gpui-kit",
  "raw-window-handle",
  "tracing",

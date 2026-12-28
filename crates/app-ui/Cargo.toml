@@ -21,5 +21,8 @@ anyhow.workspace = true
 tracing.workspace = true
 raw-window-handle.workspace = true
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [dev-dependencies]
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "test-support"] }

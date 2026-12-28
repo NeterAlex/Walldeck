@@ -22,6 +22,7 @@ use gpui_kit::{
 
 use crate::app_shell::{AppCommand, SharedAppData};
 use crate::backend::SharedBackend;
+use crate::download::save_download_copy;
 use crate::event_queue::WakeSender;
 use crate::image_cache::L1ImageCache;
 use crate::theme::{
@@ -164,6 +165,7 @@ pub struct MainWindow {
     pub(crate) thumb_paths: HashMap<String, PathBuf>,
     pub(crate) thumb_in_flight: HashSet<String>,
     pub(crate) thumb_failed: HashSet<String>,
+    pub(crate) downloads_in_flight: HashSet<String>,
     pub(crate) banner: Option<BannerMessage>,
     pub(crate) monitor_picker_item: Option<WallpaperItem>,
     pub(crate) cache_stats: CacheStats,
@@ -291,6 +293,7 @@ impl MainWindow {
             thumb_paths: HashMap::new(),
             thumb_in_flight: HashSet::new(),
             thumb_failed: HashSet::new(),
+            downloads_in_flight: HashSet::new(),
             banner: None,
             monitor_picker_item: None,
             cache_stats,
@@ -388,6 +391,10 @@ impl MainWindow {
 
     pub(crate) fn thumb_path(&self, key: &str) -> Option<&PathBuf> {
         self.thumb_paths.get(key)
+    }
+
+    pub(crate) fn is_downloading(&self, key: &str) -> bool {
+        self.downloads_in_flight.contains(key)
     }
 
     pub(crate) fn current_has_more(&self) -> bool {
@@ -582,6 +589,62 @@ impl MainWindow {
                         view.thumb_failed.insert(key);
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn download_wallpaper(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
+        let key = item.key.clone();
+        if !self.downloads_in_flight.insert(key.clone()) {
+            return;
+        }
+
+        let (downloads_dir, original_limit_bytes, protected_paths) = {
+            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                guard.paths.downloads_dir.clone(),
+                guard.config.original_cache_limit_mb * 1024 * 1024,
+                guard.state.protected_paths(),
+            )
+        };
+        let backend = self.backend.clone();
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: format!("正在下载图片：{}...", item.title),
+            show_network_actions: false,
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let download_item = item.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let original = backend.ensure_original(
+                        &download_item,
+                        original_limit_bytes,
+                        &protected_paths,
+                    )?;
+                    save_download_copy(&original, &downloads_dir, &download_item.title)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.downloads_in_flight.remove(&key);
+                view.banner = Some(match result {
+                    Ok(path) => BannerMessage {
+                        kind: BannerKind::Info,
+                        text: format!("图片已下载到：{}", path.display()),
+                        show_network_actions: false,
+                    },
+                    Err(error) => BannerMessage {
+                        kind: BannerKind::Error,
+                        text: format!("图片下载失败：{}", error.user_message()),
+                        show_network_actions: false,
+                    },
+                });
                 cx.notify();
             });
         })

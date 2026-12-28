@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/walldeck-32.png" width="32" height="32" alt="Walldeck" />
+  <img src="assets/walldeck-256.png" width="128" height="128" alt="Walldeck" />
   <h1>Walldeck</h1>
   <p>Windows 11 原生静态壁纸管理工具，基于 Rust 和 GPUI-kit。</p>
   <p>
@@ -40,20 +40,21 @@
 
 - **系统要求**：Windows 11。
 - **启动与唤醒**：运行 `walldeck.exe` 即可打开主窗口；程序在后台运行时，再次启动会自动唤醒已有窗口。
-- **浏览与切换**：默认按当前主屏分辨率与比例筛选图源，可在工具栏随时关闭筛选或手动刷新；悬浮在壁纸卡片上可应用、收藏、拉黑或查看出处。
+- **浏览与切换**：默认按当前主屏分辨率与比例筛选图源，可在工具栏随时关闭筛选或手动刷新；悬浮在壁纸卡片上可应用、下载、收藏、拉黑或查看出处。
 - **托盘菜单**：右键系统托盘图标可执行打开主窗口、上一张 / 下一张壁纸、收藏 / 取消收藏当前壁纸、拉黑并换下一张、暂停 / 恢复自动轮换及退出程序。
 
 ## 数据位置
 
 应用配置与缓存分开存放，卸载或迁移时可直接备份或清理对应目录：
 
-| 路径                                 | 内容                               |
-| ------------------------------------ | ---------------------------------- |
-| `%APPDATA%\Walldeck\config.toml`     | 应用设置、代理、本地目录与 API Key |
-| `%APPDATA%\Walldeck\state.json`      | 收藏夹、黑名单、当前壁纸与历史记录 |
-| `%LOCALAPPDATA%\Walldeck\cache\`     | 缩略图缓存（默认上限 200 MB）      |
-| `%LOCALAPPDATA%\Walldeck\wallpapers\` | 已下载的原图（默认上限 1024 MB）   |
-| `%LOCALAPPDATA%\Walldeck\logs\`      | 运行日志（可在设置页一键打开目录） |
+| 路径                                  | 内容                               |
+| ------------------------------------- | ---------------------------------- |
+| `%APPDATA%\Walldeck\config.toml`      | 应用设置、代理、本地目录与 API Key |
+| `%APPDATA%\Walldeck\state.json`       | 收藏夹、黑名单、当前壁纸与历史记录 |
+| `%LOCALAPPDATA%\Walldeck\cache\`      | 缩略图缓存（默认上限 200 MB）      |
+| `%LOCALAPPDATA%\Walldeck\wallpapers\` | 壁纸原图缓存（默认上限 1024 MB）   |
+| `%LOCALAPPDATA%\Walldeck\downloads\`  | 卡片手动下载的长期保存副本          |
+| `%LOCALAPPDATA%\Walldeck\logs\`       | 运行日志（可在设置页一键打开目录） |
 
 ## 许可证
 
