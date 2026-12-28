@@ -14,7 +14,7 @@ use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Bounds, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
+    AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
 };
 
 struct FakeBackend {
@@ -133,6 +133,9 @@ impl SystemActions for FakeSystemActions {
     fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
         Ok(())
     }
+    fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
+        Ok(None)
+    }
 }
 
 fn sample_item(provider: &str, id: &str, title: &str, width: u32, height: u32) -> WallpaperItem {
@@ -208,7 +211,7 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
     let service = make_service(paths, backend.clone());
 
     cx.update(gpui_kit::init);
-    let (handle, _view) = cx
+    let (handle, view) = cx
         .update(|cx| {
             let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
             gpui_kit::open_window(
@@ -268,7 +271,24 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
             window.find("active-tab-title").label(),
             Some(NavTab::Settings.label())
         );
+        assert!(window.try_find("settings-nav-appearance").is_some());
+        assert!(window.try_find("settings-nav-about").is_some());
+        window.click("settings-nav-storage", cx);
         assert!(window.try_find("clear-cache-btn").is_some());
+        window.click("settings-nav-about", cx);
+        assert!(window.try_find("about-github-btn").is_some());
+        view.update(cx, |v, cx| {
+            v.set_settings_search_query("代理", window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("proxy-mode-System").is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-search-clear", cx);
+        assert!(window.try_find("about-github-btn").is_some());
     })
     .unwrap();
 
@@ -326,6 +346,11 @@ async fn shows_error_banner_with_recovery_actions(cx: &mut TestAppContext) {
             window.find("active-tab-title").label(),
             Some(NavTab::Settings.label())
         );
+        // Jumps directly to the Network category and reveals proxy URL only in Custom mode.
+        assert!(window.try_find("proxy-mode-System").is_some());
+        assert!(window.try_find("save-proxy-btn").is_none());
+        window.click("proxy-mode-Custom", cx);
+        assert!(window.try_find("save-proxy-btn").is_some());
 
         window.click("banner-local-btn", cx);
         assert_eq!(
@@ -572,8 +597,6 @@ async fn phase2_byok_attribution_and_backdrop_settings(cx: &mut TestAppContext) 
         window.click("tab-settings", cx);
         assert!(window.try_find("backdrop-mode-Mica").is_some());
         assert!(window.try_find("backdrop-mode-Acrylic").is_some());
-        // Scroll down the settings container so the Appearance section enters the viewport.
-        window.scroll("settings-scroll", ScrollDelta::Lines(point(0.0, -15.0)), cx);
         window.click("backdrop-mode-Mica", cx);
     })
     .unwrap();

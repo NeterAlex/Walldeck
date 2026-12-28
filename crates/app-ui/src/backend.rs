@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use app_domain::{AppError, SystemActions, WallpaperFit, WallpaperPlatform, WallpaperTarget};
 use app_platform::{
     DesktopWallpaperClient, MonitorInfo, WallpaperFit as PlatformWallpaperFit,
-    WallpaperTarget as PlatformWallpaperTarget, open_url_in_browser, set_autostart,
+    WallpaperTarget as PlatformWallpaperTarget, open_url_in_browser, pick_folder_dialog,
+    set_autostart,
 };
 use app_store::open_logs_dir;
 
@@ -75,5 +76,9 @@ impl SystemActions for WindowsSystemActions {
 
     fn open_external_url(&self, url: &str) -> Result<(), AppError> {
         open_url_in_browser(url).map_err(|error| AppError::Platform(error.to_string()))
+    }
+
+    fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
+        pick_folder_dialog().map_err(|error| AppError::Platform(error.to_string()))
     }
 }

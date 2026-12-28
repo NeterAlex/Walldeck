@@ -25,6 +25,8 @@ pub enum PlatformError {
 }
 
 #[cfg(windows)]
+pub mod dialog;
+#[cfg(windows)]
 pub mod dwm;
 #[cfg(windows)]
 pub mod instance;
@@ -39,6 +41,8 @@ pub use app_domain::{
     MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget, aspect_label_for,
     resolution_badge_for, wallhaven_ratio_for,
 };
+#[cfg(windows)]
+pub use dialog::pick_folder_dialog;
 #[cfg(windows)]
 pub use dwm::{BackdropKind, apply_system_backdrop, set_immersive_dark_mode};
 #[cfg(windows)]

@@ -201,6 +201,7 @@ pub trait SystemActions: Send + Sync + 'static {
     fn apply_autostart(&self, enabled: bool) -> Result<(), AppError>;
     fn open_logs_dir(&self, logs_dir: &Path) -> Result<(), AppError>;
     fn open_external_url(&self, url: &str) -> Result<(), AppError>;
+    fn pick_folder(&self) -> Result<Option<PathBuf>, AppError>;
 }
 
 pub const MAX_HISTORY_LEN: usize = 50;

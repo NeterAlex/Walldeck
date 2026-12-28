@@ -538,6 +538,10 @@ impl ApplicationService {
         self.system_actions.open_external_url(url)
     }
 
+    pub fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
+        self.system_actions.pick_folder()
+    }
+
     pub fn save_all(&self) -> Result<(), AppError> {
         let _persistence = self
             .persistence
@@ -807,6 +811,9 @@ mod tests {
         }
         fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
             Ok(())
+        }
+        fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
+            Ok(None)
         }
     }
 

@@ -79,7 +79,7 @@ pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     }
 }
 
-/// Semantic colors used by the compact gallery shell.
+/// Semantic colors used by the compact gallery shell and grouped settings UI.
 #[derive(Debug, Clone, Copy)]
 pub struct FluentTokens {
     pub sidebar: Hsla,
@@ -87,6 +87,8 @@ pub struct FluentTokens {
     pub surface: Hsla,
     pub border: Hsla,
     pub hover: Hsla,
+    pub segment_track: Hsla,
+    pub segment_active: Hsla,
     pub accent: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
@@ -100,6 +102,8 @@ pub fn fluent_tokens(mode: ThemeMode) -> FluentTokens {
             surface: gpui_kit::rgba(0x272727ff).into(),
             border: gpui_kit::rgba(0xffffff14).into(),
             hover: gpui_kit::rgba(0xffffff0f).into(),
+            segment_track: gpui_kit::rgba(0xffffff10).into(),
+            segment_active: gpui_kit::rgba(0x3c3c3cff).into(),
             accent: gpui_kit::rgba(0x60cdffff).into(),
             text: gpui_kit::rgba(0xf3f3f3ff).into(),
             muted: gpui_kit::rgba(0xa0a0a0ff).into(),
@@ -107,10 +111,12 @@ pub fn fluent_tokens(mode: ThemeMode) -> FluentTokens {
     } else {
         FluentTokens {
             sidebar: gpui_kit::rgba(0xf3f3f3ff).into(),
-            canvas: gpui_kit::rgba(0xfafafaff).into(),
+            canvas: gpui_kit::rgba(0xf6f7f9ff).into(),
             surface: gpui_kit::rgba(0xffffffff).into(),
-            border: gpui_kit::rgba(0x00000013).into(),
+            border: gpui_kit::rgba(0x00000012).into(),
             hover: gpui_kit::rgba(0x0000000a).into(),
+            segment_track: gpui_kit::rgba(0x0000000c).into(),
+            segment_active: gpui_kit::rgba(0xffffffff).into(),
             accent: gpui_kit::rgba(0x0067c0ff).into(),
             text: gpui_kit::rgba(0x1a1a1aff).into(),
             muted: gpui_kit::rgba(0x616161ff).into(),

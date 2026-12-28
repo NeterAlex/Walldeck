@@ -16,10 +16,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    px,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::app_shell::AppCommand;
@@ -33,7 +33,7 @@ use crate::theme::{
 use crate::views::gallery::render_gallery;
 use crate::views::monitor_picker::render_monitor_picker;
 use crate::views::preview::render_preview_overlay;
-use crate::views::settings::render_settings;
+use crate::views::settings::{SettingsCategory, render_settings};
 
 const MAX_CONCURRENT_THUMBS: usize = 6;
 const PREVIEW_FETCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -171,6 +171,7 @@ pub struct MainWindow {
     pub(crate) gallery_scroll: VirtualListScrollHandle,
 
     pub(crate) active_tab: NavTab,
+    pub(crate) settings_category: SettingsCategory,
     pub(crate) loading: bool,
     pub(crate) filter_by_screen: bool,
     pub(crate) wallhaven_sorting: WallhavenSorting,
@@ -187,6 +188,7 @@ pub struct MainWindow {
 
     // Controls
     pub(crate) search_input: Entity<InputState>,
+    pub(crate) settings_search_input: Entity<InputState>,
     pub(crate) wallhaven_key_input: Entity<InputState>,
     pub(crate) pexels_key_input: Entity<InputState>,
     pub(crate) unsplash_key_input: Entity<InputState>,
@@ -215,34 +217,49 @@ impl MainWindow {
         search_input.update(cx, |state, cx| {
             state.set_placeholder("搜索壁纸...", window, cx);
         });
+        let settings_search_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("搜索设置", window, cx);
+            s
+        });
         let wallhaven_key_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            s.set_placeholder("留空仅浏览常规内容", window, cx);
             s.set_value(cfg.wallhaven_api_key.clone(), window, cx);
             s
         });
         let pexels_key_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            s.set_placeholder("填入 Pexels API Key", window, cx);
             s.set_value(cfg.pexels_api_key.clone(), window, cx);
             s
         });
         let unsplash_key_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            s.set_placeholder("填入 Unsplash Access Key", window, cx);
             s.set_value(cfg.unsplash_access_key.clone(), window, cx);
             s
         });
         let light_kw_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            s.set_placeholder("例如：sky, minimal", window, cx);
             s.set_value(cfg.light_wallpaper_keyword.clone(), window, cx);
             s
         });
         let dark_kw_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            s.set_placeholder("例如：night, dark", window, cx);
             s.set_value(cfg.dark_wallpaper_keyword.clone(), window, cx);
             s
         });
-        let local_folder_input = cx.new(|cx| InputState::new(window, cx));
+        let local_folder_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder(r"例如：D:\Wallpapers", window, cx);
+            s
+        });
         let proxy_url_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            s.set_placeholder("http://127.0.0.1:7890", window, cx);
             s.set_value(cfg.custom_proxy_url.clone(), window, cx);
             s
         });
@@ -268,6 +285,13 @@ impl MainWindow {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.reload_active_tab(cx);
                 } else if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        );
+        subs.push(
+            cx.subscribe(&settings_search_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
             }),
@@ -303,6 +327,7 @@ impl MainWindow {
             preview_focus,
             gallery_scroll: VirtualListScrollHandle::new(),
             active_tab: NavTab::Bing,
+            settings_category: SettingsCategory::Appearance,
             loading: false,
             filter_by_screen: true,
             wallhaven_sorting: cfg.wallhaven_sorting,
@@ -317,6 +342,7 @@ impl MainWindow {
             monitor_picker_item: None,
             cache_stats,
             search_input,
+            settings_search_input,
             wallhaven_key_input,
             pexels_key_input,
             unsplash_key_input,
@@ -437,6 +463,33 @@ impl MainWindow {
             self.load_tab(tab, 1, false, cx);
             return;
         }
+        cx.notify();
+    }
+
+    pub(crate) fn open_settings_category(
+        &mut self,
+        category: SettingsCategory,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_tab = NavTab::Settings;
+        self.settings_category = category;
+        self.monitor_picker_item = None;
+        self.close_preview(None, cx);
+        if category == SettingsCategory::Storage {
+            self.cache_stats = self.service.cache_stats();
+        }
+        cx.notify();
+    }
+
+    pub fn set_settings_search_query(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_search_input.update(cx, |input, cx| {
+            input.set_value(query.to_string(), window, cx);
+        });
         cx.notify();
     }
 
@@ -838,6 +891,15 @@ impl MainWindow {
                 self.step_preview(1, window, cx);
                 cx.stop_propagation();
             }
+            "f" if event.keystroke.modifiers.control
+                && self.active_tab == NavTab::Settings
+                && self.preview.is_none()
+                && self.monitor_picker_item.is_none() =>
+            {
+                let focus = self.settings_search_input.read(cx).focus_handle(cx);
+                focus.focus(window, cx);
+                cx.stop_propagation();
+            }
             _ => {}
         }
     }
@@ -1114,7 +1176,36 @@ impl MainWindow {
         if raw.is_empty() {
             return;
         }
-        let path = PathBuf::from(&raw);
+        self.add_local_folder_path(PathBuf::from(&raw), &raw, cx);
+    }
+
+    pub(crate) fn browse_local_folder(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.pick_folder() })
+                .await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(Some(path)) => {
+                    let raw = path.display().to_string();
+                    view.add_local_folder_path(path, &raw, cx);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    view.banner = Some(BannerMessage {
+                        kind: BannerKind::Warning,
+                        text: error.user_message(),
+                        show_network_actions: false,
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn add_local_folder_path(&mut self, path: PathBuf, raw: &str, cx: &mut Context<Self>) {
         if !path.is_dir() {
             self.banner = Some(BannerMessage {
                 kind: BannerKind::Warning,
@@ -1169,7 +1260,25 @@ impl MainWindow {
     }
 
     pub(crate) fn set_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
-        self.update_config(|c| c.proxy_mode = mode, cx);
+        let result = self
+            .service
+            .update_config_and_schedule(|c| c.proxy_mode = mode)
+            .and_then(|_| {
+                if mode == ProxyMode::Custom {
+                    Ok(())
+                } else {
+                    self.service.reload_proxy()
+                }
+            });
+        if let Err(error) = result {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+        }
+        self.notify_controller(AppCommand::ConfigChanged);
+        cx.notify();
     }
 
     pub(crate) fn save_proxy_settings(&mut self, cx: &mut Context<Self>) {
@@ -1611,7 +1720,7 @@ impl MainWindow {
                         .xsmall()
                         .label("配置代理")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.switch_tab(NavTab::Settings, cx);
+                            this.open_settings_category(SettingsCategory::Network, cx);
                         })),
                 )
                 .child(
@@ -1938,7 +2047,6 @@ impl Render for MainWindow {
                 .flex_1()
                 .w_full()
                 .min_h_0()
-                .p_3()
                 .child(body)
                 .into_any_element()
         } else {
