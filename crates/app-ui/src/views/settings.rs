@@ -1,6 +1,7 @@
 use app_core::CacheStats;
 use app_store::{
     ProxyMode, RotationInterval, RotationSource, ThemeMode, WallpaperFitMode, WallhavenSorting,
+    WindowBackdropMode,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -9,7 +10,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
     Context, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
 use crate::views::main_window::MainWindow;
@@ -231,36 +232,76 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
     }
 
     let wh_sec = section(
-        "Wallhaven API（可选 BYOK）",
+        "在线图源 API Keys（BYOK 模式）",
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("默认免 Key 仅检索 SFW 内容；填写个人 API Key 可解锁更多高级过滤。"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Wallhaven：默认免 Key 仅检索 SFW；填写 Key 解锁高级过滤。"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&view.wallhaven_key_input).mask_toggle()),
+                            )
+                            .child(
+                                Button::new("save-wh-key-btn")
+                                    .primary()
+                                    .small()
+                                    .label("保存")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_wallhaven_key(cx);
+                                    })),
+                            ),
+                    )
+                    .child(wh_sort_row),
             )
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(
                         div()
-                            .flex_1()
-                            .child(Input::new(&view.wallhaven_key_input).mask_toggle()),
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Pexels API Key（展示摄影师归属署名）"),
                     )
                     .child(
-                        Button::new("save-wh-key-btn")
-                            .primary()
-                            .small()
-                            .label("保存 Key")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_wallhaven_key(cx);
-                            })),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&view.pexels_key_input).mask_toggle()),
+                            )
+                            .child(
+                                Button::new("save-pexels-key-btn")
+                                    .outline()
+                                    .small()
+                                    .label("保存")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_pexels_key(cx);
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -268,8 +309,33 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(muted_fg).child("默认排序"))
-                    .child(wh_sort_row),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Unsplash Access Key（展示 UTM 归属并在应用时上报下载事件）"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&view.unsplash_key_input).mask_toggle()),
+                            )
+                            .child(
+                                Button::new("save-unsplash-key-btn")
+                                    .outline()
+                                    .small()
+                                    .label("保存")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_unsplash_key(cx);
+                                    })),
+                            ),
+                    ),
             ),
     );
 
@@ -395,8 +461,21 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
         theme_row = theme_row.child(if active { btn.primary() } else { btn.outline() });
     }
 
+    let mut backdrop_row = div().flex().flex_row().flex_wrap().gap_2();
+    for mode in WindowBackdropMode::ALL {
+        let active = cfg.backdrop_mode == *mode;
+        let m = *mode;
+        let btn = Button::new(SharedString::from(format!("backdrop-mode-{m:?}")))
+            .xsmall()
+            .label(mode.label())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_backdrop_mode(m, window, cx);
+            }));
+        backdrop_row = backdrop_row.child(if active { btn.primary() } else { btn.outline() });
+    }
+
     let system_sec = section(
-        "外观与系统",
+        "外观与系统（Windows 11）",
         div()
             .flex()
             .flex_col()
@@ -408,6 +487,68 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
                     .gap_1()
                     .child(div().text_xs().text_color(muted_fg).child("界面主题"))
                     .child(theme_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(muted_fg).child("窗口材质（DWM Backdrop）"))
+                    .child(backdrop_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(fg)
+                            .child("随系统深浅色自动切换对应亮度壁纸"),
+                    )
+                    .child(
+                        Switch::new("switch-sync-wallpaper-theme")
+                            .checked(cfg.sync_wallpaper_with_theme)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_sync_wallpaper_with_theme(*checked, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted_fg).child("浅色模式搜索偏好（可选）"))
+                            .child(Input::new(&view.light_kw_input)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted_fg).child("深色模式搜索偏好（可选）"))
+                            .child(Input::new(&view.dark_kw_input)),
+                    )
+                    .child(
+                        Button::new("save-theme-kw-btn")
+                            .outline()
+                            .small()
+                            .label("保存")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_theme_keywords(cx);
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -459,6 +600,7 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
         .w_full()
         .min_h_0()
         .overflow_y_scroll()
+        .test_support()
         .child(
             div()
                 .w_full()

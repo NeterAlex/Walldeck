@@ -1,5 +1,7 @@
 pub mod bing;
 pub mod local;
+pub mod pexels;
+pub mod unsplash;
 pub mod wallhaven;
 
 use std::future::Future;
@@ -7,6 +9,8 @@ use std::pin::Pin;
 
 pub use bing::BingProvider;
 pub use local::{LocalFolderProvider, scan_local_folders};
+pub use pexels::PexelsProvider;
+pub use unsplash::UnsplashProvider;
 pub use wallhaven::WallhavenProvider;
 
 use crate::{CoreError, DownloadSource, FeedPage, FeedQuery, WallpaperItem};

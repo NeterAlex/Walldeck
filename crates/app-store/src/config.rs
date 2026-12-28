@@ -59,17 +59,28 @@ pub enum RotationSource {
     #[default]
     Bing,
     Wallhaven,
+    Pexels,
+    Unsplash,
     Favorites,
     Local,
 }
 
 impl RotationSource {
-    pub const ALL: &'static [Self] = &[Self::Bing, Self::Wallhaven, Self::Favorites, Self::Local];
+    pub const ALL: &'static [Self] = &[
+        Self::Bing,
+        Self::Wallhaven,
+        Self::Pexels,
+        Self::Unsplash,
+        Self::Favorites,
+        Self::Local,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Bing => "Bing 每日",
             Self::Wallhaven => "Wallhaven 热门",
+            Self::Pexels => "Pexels",
+            Self::Unsplash => "Unsplash",
             Self::Favorites => "我的收藏",
             Self::Local => "本地目录",
         }
@@ -143,6 +154,29 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum WindowBackdropMode {
+    #[default]
+    None,
+    Mica,
+    MicaAlt,
+    Acrylic,
+}
+
+impl WindowBackdropMode {
+    pub const ALL: &'static [Self] = &[Self::None, Self::Mica, Self::MicaAlt, Self::Acrylic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "纯色（默认）",
+            Self::Mica => "Mica 云母",
+            Self::MicaAlt => "Mica Alt",
+            Self::Acrylic => "Acrylic 亚克力",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum WallhavenSorting {
     #[default]
     Toplist,
@@ -188,8 +222,14 @@ pub struct AppConfig {
     pub wallhaven_api_key: String,
     pub wallhaven_sorting: WallhavenSorting,
     pub wallhaven_purity: String,
+    pub pexels_api_key: String,
+    pub unsplash_access_key: String,
     pub local_folder_paths: Vec<PathBuf>,
     pub theme_mode: ThemeMode,
+    pub backdrop_mode: WindowBackdropMode,
+    pub sync_wallpaper_with_theme: bool,
+    pub light_wallpaper_keyword: String,
+    pub dark_wallpaper_keyword: String,
     pub autostart: bool,
 }
 
@@ -208,8 +248,14 @@ impl Default for AppConfig {
             wallhaven_api_key: String::new(),
             wallhaven_sorting: WallhavenSorting::Toplist,
             wallhaven_purity: "100".to_string(),
+            pexels_api_key: String::new(),
+            unsplash_access_key: String::new(),
             local_folder_paths: Vec::new(),
             theme_mode: ThemeMode::System,
+            backdrop_mode: WindowBackdropMode::None,
+            sync_wallpaper_with_theme: false,
+            light_wallpaper_keyword: String::new(),
+            dark_wallpaper_keyword: String::new(),
             autostart: false,
         }
     }
@@ -225,6 +271,10 @@ impl AppConfig {
             .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
         self.custom_proxy_url = self.custom_proxy_url.trim().to_string();
         self.wallhaven_api_key = self.wallhaven_api_key.trim().to_string();
+        self.pexels_api_key = self.pexels_api_key.trim().to_string();
+        self.unsplash_access_key = self.unsplash_access_key.trim().to_string();
+        self.light_wallpaper_keyword = self.light_wallpaper_keyword.trim().to_string();
+        self.dark_wallpaper_keyword = self.dark_wallpaper_keyword.trim().to_string();
 
         // Restrict Wallhaven purity to valid 3-bit strings; without BYOK key enforce SFW ("100").
         let valid_purity = self.wallhaven_purity.len() == 3

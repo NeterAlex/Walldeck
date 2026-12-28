@@ -124,6 +124,9 @@ mod tests {
             local_path: None,
             category: None,
             file_ext: "jpg".into(),
+            author_name: None,
+            author_url: None,
+            download_location: None,
         }
     }
 

@@ -365,6 +365,7 @@ dependencies = [
  "app-platform",
  "app-store",
  "gpui-kit",
+ "raw-window-handle",
  "tracing",
 ]
 

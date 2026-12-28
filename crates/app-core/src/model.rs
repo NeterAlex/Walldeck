@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use app_platform::{MonitorInfo, aspect_label_for, resolution_badge_for};
 use app_store::{WallpaperEntry, WallhavenSorting, now_epoch_secs};
 
+use crate::theme_sync::ThemeTone;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WallpaperItem {
     /// Globally unique identifier in `<provider_id>:<id>` format.
@@ -19,6 +21,9 @@ pub struct WallpaperItem {
     pub local_path: Option<PathBuf>,
     pub category: Option<String>,
     pub file_ext: String,
+    pub author_name: Option<String>,
+    pub author_url: Option<String>,
+    pub download_location: Option<String>,
 }
 
 impl WallpaperItem {
@@ -51,6 +56,9 @@ impl WallpaperItem {
             page_url: self.page_url.clone(),
             local_path: self.local_path.clone(),
             added_at_epoch_secs: now_epoch_secs(),
+            author_name: self.author_name.clone(),
+            author_url: self.author_url.clone(),
+            download_location: self.download_location.clone(),
         }
     }
 
@@ -77,6 +85,9 @@ impl WallpaperItem {
             local_path: entry.local_path.clone(),
             category: None,
             file_ext: ext,
+            author_name: entry.author_name.clone(),
+            author_url: entry.author_url.clone(),
+            download_location: entry.download_location.clone(),
         }
     }
 }
@@ -106,6 +117,7 @@ pub struct FeedQuery {
     pub purity: String,
     pub api_key: Option<String>,
     pub collections_only: bool,
+    pub theme_tone: Option<ThemeTone>,
 }
 
 impl Default for FeedQuery {
@@ -120,6 +132,7 @@ impl Default for FeedQuery {
             purity: "100".to_string(),
             api_key: None,
             collections_only: false,
+            theme_tone: None,
         }
     }
 }
@@ -136,7 +149,7 @@ impl FeedQuery {
 
     pub fn cache_key(&self, provider_id: &str) -> String {
         format!(
-            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|col={}|key={}",
+            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|col={}|key={}|tone={:?}",
             self.keyword.trim().to_ascii_lowercase(),
             self.page.max(1),
             self.min_width,
@@ -146,6 +159,7 @@ impl FeedQuery {
             self.purity,
             self.collections_only,
             self.api_key.as_deref().is_some_and(|k| !k.is_empty()),
+            self.theme_tone,
         )
     }
 }

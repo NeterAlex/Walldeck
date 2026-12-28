@@ -59,3 +59,19 @@ pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
         .spawn()?;
     Ok(())
 }
+
+/// Opens an `http://` or `https://` URL in the user's default browser.
+/// Rejects any other URI scheme for safety.
+pub fn open_url_in_browser(url: &str) -> Result<(), PlatformError> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(PlatformError::Win32 {
+            context: "open_url_in_browser",
+            message: "only http/https URLs are allowed".to_string(),
+        });
+    }
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", trimmed])
+        .spawn()?;
+    Ok(())
+}

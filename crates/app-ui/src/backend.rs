@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use app_core::{
     BingProvider, CacheStats, CoreError, DiskCache, EvictionReport, FeedPage, FeedQuery,
-    LocalFolderProvider, NetRuntime, ProxyConfig, WallhavenProvider, WallpaperItem,
-    WallpaperProvider,
+    LocalFolderProvider, NetRuntime, PexelsProvider, ProxyConfig, UnsplashProvider,
+    WallhavenProvider, WallpaperItem, WallpaperProvider, mean_luminance_from_file,
 };
 use app_platform::{
-    DesktopWallpaperClient, MonitorInfo, WallpaperFit, WallpaperTarget, set_autostart,
+    DesktopWallpaperClient, MonitorInfo, WallpaperFit, WallpaperTarget, open_url_in_browser,
+    set_autostart,
 };
 use app_store::{AppConfig, WallpaperFitMode};
 
@@ -28,6 +29,8 @@ pub trait AppBackend: Send + Sync + 'static {
     fn is_user_busy_fullscreen(&self) -> bool;
     fn fetch_bing(&self, query: &FeedQuery) -> Result<FeedPage, CoreError>;
     fn fetch_wallhaven(&self, query: &FeedQuery) -> Result<FeedPage, CoreError>;
+    fn fetch_pexels(&self, query: &FeedQuery) -> Result<FeedPage, CoreError>;
+    fn fetch_unsplash(&self, query: &FeedQuery) -> Result<FeedPage, CoreError>;
     fn fetch_local(&self, query: &FeedQuery) -> Result<FeedPage, CoreError>;
     fn set_local_folders(&self, folders: Vec<PathBuf>);
     fn ensure_thumbnail(&self, item: &WallpaperItem, limit_bytes: u64) -> Result<PathBuf, CoreError>;
@@ -43,12 +46,17 @@ pub trait AppBackend: Send + Sync + 'static {
         path: &Path,
         fit: WallpaperFitMode,
     ) -> Result<(), CoreError>;
+    /// Hook executed after a wallpaper is applied (e.g. Unsplash download tracking).
+    fn on_wallpaper_applied(&self, item: &WallpaperItem, config: &AppConfig);
+    /// Fast Rec. 709 luminance probe (`0.0..=1.0`) for theme-linked wallpaper selection.
+    fn probe_luminance(&self, item: &WallpaperItem, thumb_limit_bytes: u64) -> Option<f32>;
     fn cache_stats(&self, protected: &HashSet<PathBuf>) -> CacheStats;
     fn clear_cache(&self, protected: &HashSet<PathBuf>) -> (EvictionReport, EvictionReport);
     fn reload_proxy(&self, config: &AppConfig) -> Result<(), CoreError>;
     fn clear_feed_caches(&self);
     fn apply_autostart(&self, enabled: bool) -> Result<(), CoreError>;
     fn open_logs_dir(&self, logs_dir: &Path) -> Result<(), CoreError>;
+    fn open_external_url(&self, url: &str) -> Result<(), CoreError>;
 }
 
 pub struct ProductionBackend {
@@ -56,6 +64,8 @@ pub struct ProductionBackend {
     net: NetRuntime,
     bing: BingProvider,
     wallhaven: WallhavenProvider,
+    pexels: PexelsProvider,
+    unsplash: UnsplashProvider,
     local: LocalFolderProvider,
     disk_cache: DiskCache,
     monitors_cache: Mutex<Vec<MonitorInfo>>,
@@ -74,12 +84,16 @@ impl ProductionBackend {
         });
         let bing = BingProvider::new(net.clone());
         let wallhaven = WallhavenProvider::new(net.clone());
+        let pexels = PexelsProvider::new(net.clone());
+        let unsplash = UnsplashProvider::new(net.clone());
         let local = LocalFolderProvider::new(initial_config.local_folder_paths.clone());
         Self {
             wallpaper,
             net,
             bing,
             wallhaven,
+            pexels,
+            unsplash,
             local,
             disk_cache,
             monitors_cache: Mutex::new(monitors),
@@ -124,6 +138,18 @@ impl AppBackend for ProductionBackend {
         self.net.block_on(async move { p.search(&q).await })?
     }
 
+    fn fetch_pexels(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
+        let p = self.pexels.clone();
+        let q = query.clone();
+        self.net.block_on(async move { p.fetch_featured(&q).await })?
+    }
+
+    fn fetch_unsplash(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
+        let p = self.unsplash.clone();
+        let q = query.clone();
+        self.net.block_on(async move { p.fetch_featured(&q).await })?
+    }
+
     fn fetch_local(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
         let items = self.local.scan(query);
         Ok(FeedPage {
@@ -164,6 +190,27 @@ impl AppBackend for ProductionBackend {
         Ok(())
     }
 
+    fn on_wallpaper_applied(&self, item: &WallpaperItem, config: &AppConfig) {
+        if item.provider_id == "unsplash"
+            && let Some(url) = item.download_location.clone()
+            && !config.unsplash_access_key.trim().is_empty()
+        {
+            let provider = self.unsplash.clone();
+            let key = config.unsplash_access_key.trim().to_string();
+            // Fire-and-log on the dedicated Tokio thread so UI never blocks.
+            self.net.handle().spawn(async move {
+                if let Err(err) = provider.trigger_download_event(&url, &key).await {
+                    tracing::warn!(error = %err, "failed to report Unsplash download event");
+                }
+            });
+        }
+    }
+
+    fn probe_luminance(&self, item: &WallpaperItem, thumb_limit_bytes: u64) -> Option<f32> {
+        let thumb_path = self.ensure_thumbnail(item, thumb_limit_bytes).ok()?;
+        mean_luminance_from_file(&thumb_path)
+    }
+
     fn cache_stats(&self, protected: &HashSet<PathBuf>) -> CacheStats {
         self.disk_cache.stats(protected)
     }
@@ -178,14 +225,15 @@ impl AppBackend for ProductionBackend {
     fn reload_proxy(&self, config: &AppConfig) -> Result<(), CoreError> {
         let proxy = ProxyConfig::from_store(config.proxy_mode, &config.custom_proxy_url);
         self.net.reload_proxy(&proxy)?;
-        self.bing.clear_cache();
-        self.wallhaven.clear_cache();
+        self.clear_feed_caches();
         Ok(())
     }
 
     fn clear_feed_caches(&self) {
         self.bing.clear_cache();
         self.wallhaven.clear_cache();
+        self.pexels.clear_cache();
+        self.unsplash.clear_cache();
     }
 
     fn apply_autostart(&self, enabled: bool) -> Result<(), CoreError> {
@@ -196,6 +244,11 @@ impl AppBackend for ProductionBackend {
 
     fn open_logs_dir(&self, logs_dir: &Path) -> Result<(), CoreError> {
         app_store::open_logs_dir(logs_dir)?;
+        Ok(())
+    }
+
+    fn open_external_url(&self, url: &str) -> Result<(), CoreError> {
+        open_url_in_browser(url)?;
         Ok(())
     }
 }

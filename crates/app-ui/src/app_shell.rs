@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_core::{
-    DiskCache, FeedQuery, NetRuntime, ProxyConfig, RotationScheduler, WallpaperItem,
-    pick_next_candidate,
+    DiskCache, FeedQuery, NetRuntime, ProxyConfig, RotationScheduler, ThemeTone, WallpaperItem,
+    pick_candidate_for_tone, pick_next_candidate,
 };
 use app_platform::{
     DesktopWallpaperHost, MonitorInfo, TrayEvent, TrayHandle, TrayMenuState, WallpaperTarget,
@@ -22,7 +22,7 @@ use crate::assets::WalldeckAssets;
 use crate::backend::{ProductionBackend, SharedBackend};
 use crate::event_queue::{WakeSender, wake_channel};
 use crate::image_cache::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache};
-use crate::theme::apply_theme;
+use crate::theme::{apply_theme, apply_window_backdrop, backdrop_to_window_bg, resolve_is_dark};
 use crate::views::{BannerKind, BannerMessage, MainWindow};
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
@@ -273,16 +273,42 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             });
                         }
                         AppCommand::SystemThemeChanged => {
-                            cx.update(|cx| {
-                                let mode = shared_loop
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .config
-                                    .theme_mode;
+                            let (sync_wp, is_light) = cx.update(|cx| {
+                                let (mode, backdrop, sync_wp) = {
+                                    let g = shared_loop.lock().unwrap_or_else(|e| e.into_inner());
+                                    (
+                                        g.config.theme_mode,
+                                        g.config.backdrop_mode,
+                                        g.config.sync_wallpaper_with_theme,
+                                    )
+                                };
+                                let is_light = !resolve_is_dark(mode);
                                 if mode == ThemeMode::System {
                                     apply_theme(mode, cx);
+                                    if let Some(ws) =
+                                        slot_loop.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                    {
+                                        let _ = ws.handle.update(cx, |_, window, _| {
+                                            apply_window_backdrop(backdrop, !is_light, window);
+                                        });
+                                    }
                                 }
+                                (sync_wp, is_light)
                             });
+                            if sync_wp {
+                                let tone = ThemeTone::from_is_light(is_light);
+                                tracing::info!(tone = ?tone, "System theme changed; rotating to matching wallpaper tone");
+                                rotate_once(
+                                    &shared_loop,
+                                    &backend_loop,
+                                    &tray_loop,
+                                    &slot_loop,
+                                    false,
+                                    Some(tone),
+                                    cx,
+                                )
+                                .await;
+                            }
                         }
                         AppCommand::SyncTray => {
                             let menu = shared_loop
@@ -394,6 +420,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                 &tray_loop,
                                 &slot_loop,
                                 false,
+                                None,
                                 cx,
                             )
                             .await;
@@ -405,6 +432,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                 &tray_loop,
                                 &slot_loop,
                                 false,
+                                None,
                                 cx,
                             )
                             .await;
@@ -422,6 +450,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                     &tray_loop,
                                     &slot_loop,
                                     true,
+                                    None,
                                     cx,
                                 )
                                 .await;
@@ -488,6 +517,12 @@ fn open_or_focus_window(
             return;
         }
 
+        let (backdrop_mode, theme_mode) = {
+            let g = shared_clone.lock().unwrap_or_else(|e| e.into_inner());
+            (g.config.backdrop_mode, g.config.theme_mode)
+        };
+        let is_dark = resolve_is_dark(theme_mode);
+
         let open_res = cx.update(|cx| {
             let l1_cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
             let cache_clone = l1_cache.clone();
@@ -498,6 +533,7 @@ fn open_or_focus_window(
                     cx,
                 ))),
                 window_min_size: Some(Size::new(px(860.0), px(560.0))),
+                window_background: backdrop_to_window_bg(backdrop_mode),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Walldeck".into()),
                     appears_transparent: false,
@@ -506,6 +542,7 @@ fn open_or_focus_window(
                 ..Default::default()
             };
             let task = gpui_kit::open_window(options, cx, move |window, cx| {
+                apply_window_backdrop(backdrop_mode, is_dark, window);
                 cx.new(|cx| {
                     MainWindow::new(
                         shared_clone,
@@ -566,9 +603,23 @@ async fn rotate_once(
     tray: &Arc<TrayHandle>,
     slot: &Arc<Mutex<Option<WindowSlot>>>,
     is_scheduled: bool,
+    desired_tone: Option<ThemeTone>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    let (source, skip_fullscreen, fit, limit_bytes, blacklist, current_key, protected, seed, query, favorites) = {
+    let (
+        cfg_snapshot,
+        source,
+        skip_fullscreen,
+        fit,
+        limit_bytes,
+        thumb_limit_bytes,
+        blacklist,
+        current_key,
+        protected,
+        seed,
+        query,
+        favorites,
+    ) = {
         let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
         let primary = guard
             .monitors
@@ -578,13 +629,35 @@ async fn rotate_once(
         let mut q = primary.map(FeedQuery::for_monitor).unwrap_or_default();
         q.sorting = guard.config.wallhaven_sorting;
         q.purity = guard.config.wallhaven_purity.clone();
-        q.api_key = (!guard.config.wallhaven_api_key.is_empty())
-            .then(|| guard.config.wallhaven_api_key.clone());
+        q.theme_tone = desired_tone;
+        if let Some(tone) = desired_tone
+            && !matches!(
+                guard.config.rotation_source,
+                RotationSource::Local | RotationSource::Favorites | RotationSource::Bing
+            )
+        {
+            q.keyword = tone
+                .effective_keyword(
+                    &guard.config.light_wallpaper_keyword,
+                    &guard.config.dark_wallpaper_keyword,
+                )
+                .to_string();
+        }
+        q.api_key = match guard.config.rotation_source {
+            RotationSource::Pexels => (!guard.config.pexels_api_key.is_empty())
+                .then(|| guard.config.pexels_api_key.clone()),
+            RotationSource::Unsplash => (!guard.config.unsplash_access_key.is_empty())
+                .then(|| guard.config.unsplash_access_key.clone()),
+            _ => (!guard.config.wallhaven_api_key.is_empty())
+                .then(|| guard.config.wallhaven_api_key.clone()),
+        };
         (
+            guard.config.clone(),
             guard.config.rotation_source,
             guard.config.skip_fullscreen,
             guard.config.default_fit,
             guard.config.original_cache_limit_mb * 1024 * 1024,
+            guard.config.thumb_cache_limit_mb * 1024 * 1024,
             guard.state.blacklist.clone(),
             guard.state.current.as_ref().map(|c| c.entry.key.clone()),
             guard.state.protected_paths(),
@@ -623,19 +696,33 @@ async fn rotate_once(
             let candidates = match source {
                 RotationSource::Bing => bg_backend.fetch_bing(&query)?.items,
                 RotationSource::Wallhaven => bg_backend.fetch_wallhaven(&query)?.items,
+                RotationSource::Pexels => bg_backend.fetch_pexels(&query)?.items,
+                RotationSource::Unsplash => bg_backend.fetch_unsplash(&query)?.items,
                 RotationSource::Local => bg_backend.fetch_local(&query)?.items,
                 RotationSource::Favorites => favorites,
             };
-            let picked = pick_next_candidate(
-                &candidates,
-                &blacklist,
-                current_key.as_deref(),
-                seed,
-            )
+            let picked = if let Some(tone) = desired_tone
+                && matches!(
+                    source,
+                    RotationSource::Bing | RotationSource::Local | RotationSource::Favorites
+                )
+            {
+                pick_candidate_for_tone(
+                    &candidates,
+                    &blacklist,
+                    current_key.as_deref(),
+                    tone,
+                    seed,
+                    |item| bg_backend.probe_luminance(item, thumb_limit_bytes),
+                )
+            } else {
+                pick_next_candidate(&candidates, &blacklist, current_key.as_deref(), seed)
+            }
             .cloned()
             .ok_or(app_core::CoreError::EmptyFeed)?;
             let path = bg_backend.ensure_original(&picked, limit_bytes, &protected)?;
             bg_backend.apply_wallpaper(WallpaperTarget::All, &path, fit)?;
+            bg_backend.on_wallpaper_applied(&picked, &cfg_snapshot);
             Ok::<(WallpaperItem, std::path::PathBuf), app_core::CoreError>((picked, path))
         })
         .await;

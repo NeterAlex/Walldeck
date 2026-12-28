@@ -102,6 +102,9 @@ impl BingProvider {
             local_path: None,
             category: Some("Bing 每日".to_string()),
             file_ext: "jpg".to_string(),
+            author_name: None,
+            author_url: None,
+            download_location: None,
         }
     }
 

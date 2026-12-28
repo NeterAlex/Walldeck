@@ -7,8 +7,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app_core::{
-    BingProvider, DiskCache, FeedQuery, LocalFolderProvider, NetRuntime, ProxyConfig, RetryPolicy,
-    WallhavenProvider, WallpaperProvider,
+    BingProvider, CoreError, DiskCache, FeedQuery, LocalFolderProvider, NetRuntime,
+    PexelsProvider, ProxyConfig, RetryPolicy, UnsplashProvider, WallhavenProvider,
+    WallpaperProvider,
 };
 use app_store::WallhavenSorting;
 use image::{Rgb, RgbImage};
@@ -304,5 +305,164 @@ fn live_bing_fetch_via_system_proxy() {
         .unwrap()
         .unwrap();
     assert!(!page.items.is_empty());
+    net.shutdown();
+}
+
+#[test]
+fn pexels_requires_byok_and_maps_attribution() {
+    let saw_auth = Arc::new(AtomicUsize::new(0));
+    let saw_auth_clone = saw_auth.clone();
+
+    let server = spawn_mock_server(move |path, raw, _hit| {
+        if raw.to_ascii_lowercase().contains("authorization: px-key") {
+            saw_auth_clone.fetch_add(1, Ordering::SeqCst);
+        }
+        assert!(path.starts_with("/v1/curated"), "unexpected path: {path}");
+        let body = r#"{
+            "page": 1,
+            "next_page": "https://api.pexels.com/v1/curated?page=2",
+            "photos": [{
+                "id": 9001,
+                "width": 3840,
+                "height": 2160,
+                "url": "https://www.pexels.com/photo/9001/",
+                "photographer": "Jane Doe",
+                "photographer_url": "https://www.pexels.com/@janedoe",
+                "alt": "Calm Ocean",
+                "src": {
+                    "original": "https://images.pexels.com/photos/9001/original.jpg",
+                    "large": "https://images.pexels.com/photos/9001/large.jpg"
+                }
+            }, {
+                "id": 9002,
+                "width": 1080,
+                "height": 1920,
+                "url": "https://www.pexels.com/photo/9002/",
+                "photographer": "Bob",
+                "photographer_url": "",
+                "alt": "Portrait",
+                "src": { "original": "https://images.pexels.com/photos/9002/p.jpg", "large": "" }
+            }]
+        }"#;
+        ("200 OK", "application/json", "", body.as_bytes().to_vec())
+    });
+
+    let net = direct_net();
+    let provider = PexelsProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
+
+    let missing = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&FeedQuery::default()).await }
+        })
+        .unwrap();
+    assert!(matches!(missing, Err(CoreError::ApiKeyRequired(_))));
+
+    let query = FeedQuery {
+        api_key: Some("px-key".into()),
+        min_width: 1920,
+        min_height: 1080,
+        ..FeedQuery::default()
+    };
+    let page = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&query).await }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(saw_auth.load(Ordering::SeqCst), 1);
+    assert_eq!(page.items.len(), 1, "portrait photo must be filtered out");
+    assert_eq!(page.items[0].author_name.as_deref(), Some("Jane Doe"));
+    assert_eq!(page.items[0].title, "Calm Ocean");
+    assert!(page.has_more);
+
+    net.shutdown();
+}
+
+#[test]
+fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
+    let dl_hits = Arc::new(AtomicUsize::new(0));
+    let dl_hits_clone = dl_hits.clone();
+    let base_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let base_clone = base_holder.clone();
+
+    let server = spawn_mock_server(move |path, raw, _hit| {
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("authorization: client-id un-key"),
+            "missing Client-ID header: {raw}"
+        );
+        if path.starts_with("/photos/u1/download") {
+            dl_hits_clone.fetch_add(1, Ordering::SeqCst);
+            return ("200 OK", "application/json", "", br#"{"url":"ok"}"#.to_vec());
+        }
+        let base = base_clone.lock().unwrap().clone();
+        let body = format!(
+            r#"[{{
+                "id": "u1",
+                "width": 4000,
+                "height": 2250,
+                "description": null,
+                "alt_description": "Mist over mountains",
+                "urls": {{
+                    "raw": "https://images.unsplash.com/photo-u1",
+                    "full": "https://images.unsplash.com/photo-u1-full",
+                    "regular": "https://images.unsplash.com/photo-u1-reg",
+                    "small": "https://images.unsplash.com/photo-u1-sm"
+                }},
+                "links": {{
+                    "html": "https://unsplash.com/photos/u1",
+                    "download_location": "{base}/photos/u1/download?ixid=1"
+                }},
+                "user": {{
+                    "name": "Alex Chen",
+                    "links": {{ "html": "https://unsplash.com/@alex" }}
+                }}
+            }}]"#
+        );
+        ("200 OK", "application/json", "", body.into_bytes())
+    });
+    *base_holder.lock().unwrap() = server.base_url.clone();
+
+    let net = direct_net();
+    let provider = UnsplashProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
+
+    let missing = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&FeedQuery::default()).await }
+        })
+        .unwrap();
+    assert!(matches!(missing, Err(CoreError::ApiKeyRequired(_))));
+
+    let query = FeedQuery {
+        api_key: Some("un-key".into()),
+        min_width: 1920,
+        min_height: 1080,
+        ..FeedQuery::default()
+    };
+    let page = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&query).await }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.author_name.as_deref(), Some("Alex Chen"));
+    assert!(item.page_url.contains("utm_source=walldeck"));
+    assert!(item.author_url.as_deref().unwrap().contains("utm_source=walldeck"));
+
+    let dl_loc = item.download_location.clone().unwrap();
+    net.block_on({
+        let p = provider.clone();
+        async move { p.trigger_download_event(&dl_loc, "un-key").await }
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(dl_hits.load(Ordering::SeqCst), 1);
+
     net.shutdown();
 }

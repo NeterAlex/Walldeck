@@ -7,7 +7,7 @@ use app_platform::{MonitorInfo, WallpaperTarget};
 use app_store::{
     AppConfig, AppPaths, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
     MIN_THUMB_CACHE_MB, ProxyMode, RotationInterval, RotationSource, ThemeMode, WallpaperFitMode,
-    WallhavenSorting, now_epoch_secs,
+    WallhavenSorting, WindowBackdropMode, now_epoch_secs,
 };
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -24,7 +24,10 @@ use crate::app_shell::{AppCommand, SharedAppData};
 use crate::backend::SharedBackend;
 use crate::event_queue::WakeSender;
 use crate::image_cache::L1ImageCache;
-use crate::theme::apply_theme;
+use crate::theme::{
+    apply_theme, apply_window_backdrop, resolve_is_dark, root_bg_with_backdrop,
+    sidebar_bg_with_backdrop,
+};
 use crate::views::gallery::render_gallery;
 use crate::views::monitor_picker::render_monitor_picker;
 use crate::views::settings::render_settings;
@@ -35,6 +38,8 @@ const MAX_CONCURRENT_THUMBS: usize = 6;
 pub enum NavTab {
     Bing,
     Wallhaven,
+    Pexels,
+    Unsplash,
     Local,
     Favorites,
     History,
@@ -45,6 +50,8 @@ impl NavTab {
     pub const ALL: &'static [Self] = &[
         Self::Bing,
         Self::Wallhaven,
+        Self::Pexels,
+        Self::Unsplash,
         Self::Local,
         Self::Favorites,
         Self::History,
@@ -55,6 +62,8 @@ impl NavTab {
         match self {
             Self::Bing => "Bing 每日",
             Self::Wallhaven => "Wallhaven",
+            Self::Pexels => "Pexels",
+            Self::Unsplash => "Unsplash",
             Self::Local => "本地图库",
             Self::Favorites => "我的收藏",
             Self::History => "历史记录",
@@ -66,6 +75,8 @@ impl NavTab {
         match self {
             Self::Bing => "tab-bing",
             Self::Wallhaven => "tab-wallhaven",
+            Self::Pexels => "tab-pexels",
+            Self::Unsplash => "tab-unsplash",
             Self::Local => "tab-local",
             Self::Favorites => "tab-favorites",
             Self::History => "tab-history",
@@ -76,12 +87,19 @@ impl NavTab {
     fn icon_path(self) -> &'static str {
         match self {
             Self::Bing => "icons/image.svg",
-            Self::Wallhaven => "icons/images.svg",
+            Self::Wallhaven | Self::Pexels | Self::Unsplash => "icons/images.svg",
             Self::Local => "icons/folder.svg",
             Self::Favorites => "icons/heart.svg",
             Self::History => "icons/clock.svg",
             Self::Settings => "icons/settings.svg",
         }
+    }
+
+    pub fn is_feed(self) -> bool {
+        matches!(
+            self,
+            Self::Bing | Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
+        )
     }
 }
 
@@ -121,6 +139,10 @@ pub struct MainWindow {
     // Controls
     pub(crate) search_input: Entity<InputState>,
     pub(crate) wallhaven_key_input: Entity<InputState>,
+    pub(crate) pexels_key_input: Entity<InputState>,
+    pub(crate) unsplash_key_input: Entity<InputState>,
+    pub(crate) light_kw_input: Entity<InputState>,
+    pub(crate) dark_kw_input: Entity<InputState>,
     pub(crate) local_folder_input: Entity<InputState>,
     pub(crate) proxy_url_input: Entity<InputState>,
     pub(crate) thumb_limit_slider: Entity<SliderState>,
@@ -147,6 +169,26 @@ impl MainWindow {
         let wallhaven_key_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
             s.set_value(cfg.wallhaven_api_key.clone(), window, cx);
+            s
+        });
+        let pexels_key_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(cfg.pexels_api_key.clone(), window, cx);
+            s
+        });
+        let unsplash_key_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(cfg.unsplash_access_key.clone(), window, cx);
+            s
+        });
+        let light_kw_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(cfg.light_wallpaper_keyword.clone(), window, cx);
+            s
+        });
+        let dark_kw_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(cfg.dark_wallpaper_keyword.clone(), window, cx);
             s
         });
         let local_folder_input = cx.new(|cx| InputState::new(window, cx));
@@ -217,6 +259,10 @@ impl MainWindow {
             cache_stats,
             search_input,
             wallhaven_key_input,
+            pexels_key_input,
+            unsplash_key_input,
+            light_kw_input,
+            dark_kw_input,
             local_folder_input,
             proxy_url_input,
             thumb_limit_slider,
@@ -353,9 +399,7 @@ impl MainWindow {
                 .state
                 .protected_paths();
             self.cache_stats = self.backend.cache_stats(&protected);
-        } else if matches!(tab, NavTab::Bing | NavTab::Wallhaven | NavTab::Local)
-            && !self.pages.contains_key(&tab)
-        {
+        } else if tab.is_feed() && !self.pages.contains_key(&tab) {
             self.load_tab(tab, 1, false, cx);
             return;
         }
@@ -363,10 +407,7 @@ impl MainWindow {
     }
 
     pub fn reload_active_tab(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.active_tab,
-            NavTab::Bing | NavTab::Wallhaven | NavTab::Local
-        ) {
+        if self.active_tab.is_feed() {
             self.load_tab(self.active_tab, 1, false, cx);
         } else {
             cx.notify();
@@ -379,7 +420,7 @@ impl MainWindow {
         }
     }
 
-    fn build_query(&self, page: u32, cx: &App) -> FeedQuery {
+    fn build_query(&self, tab: NavTab, page: u32, cx: &App) -> FeedQuery {
         let cfg = self.config_snapshot();
         let monitors = self.monitors_snapshot();
         let primary = monitors.iter().find(|m| m.is_primary).or(monitors.first());
@@ -394,15 +435,21 @@ impl MainWindow {
         query.page = page.max(1);
         query.sorting = self.wallhaven_sorting;
         query.purity = cfg.wallhaven_purity;
-        query.api_key = (!cfg.wallhaven_api_key.is_empty()).then_some(cfg.wallhaven_api_key);
+        query.api_key = match tab {
+            NavTab::Pexels => (!cfg.pexels_api_key.is_empty()).then_some(cfg.pexels_api_key),
+            NavTab::Unsplash => {
+                (!cfg.unsplash_access_key.is_empty()).then_some(cfg.unsplash_access_key)
+            }
+            _ => (!cfg.wallhaven_api_key.is_empty()).then_some(cfg.wallhaven_api_key),
+        };
         query
     }
 
     pub fn load_tab(&mut self, tab: NavTab, page: u32, append: bool, cx: &mut Context<Self>) {
-        if !matches!(tab, NavTab::Bing | NavTab::Wallhaven | NavTab::Local) {
+        if !tab.is_feed() {
             return;
         }
-        let query = self.build_query(page, cx);
+        let query = self.build_query(tab, page, cx);
         let backend = self.backend.clone();
         self.loading = true;
         if !append {
@@ -417,6 +464,8 @@ impl MainWindow {
                     match tab {
                         NavTab::Bing => backend.fetch_bing(&query),
                         NavTab::Wallhaven => backend.fetch_wallhaven(&query),
+                        NavTab::Pexels => backend.fetch_pexels(&query),
+                        NavTab::Unsplash => backend.fetch_unsplash(&query),
                         NavTab::Local => backend.fetch_local(&query),
                         _ => unreachable!(),
                     }
@@ -451,7 +500,8 @@ impl MainWindow {
                             text: err.user_message(),
                             show_network_actions: err.is_network_or_proxy()
                                 || err.is_rate_limited()
-                                || tab != NavTab::Local,
+                                || (tab != NavTab::Local
+                                    && !matches!(err, app_core::CoreError::ApiKeyRequired(_))),
                         });
                     }
                 }
@@ -532,9 +582,10 @@ impl MainWindow {
         target: WallpaperTarget,
         cx: &mut Context<Self>,
     ) {
-        let (limit_bytes, fit, protected) = {
+        let (cfg_snapshot, limit_bytes, fit, protected) = {
             let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             (
+                guard.config.clone(),
                 guard.config.original_cache_limit_mb * 1024 * 1024,
                 guard.config.default_fit,
                 guard.state.protected_paths(),
@@ -560,6 +611,7 @@ impl MainWindow {
                 .spawn(async move {
                     let path = backend.ensure_original(&item_dl, limit_bytes, &protected)?;
                     backend.apply_wallpaper(target, &path, fit)?;
+                    backend.on_wallpaper_applied(&item_dl, &cfg_snapshot);
                     Ok::<PathBuf, app_core::CoreError>(path)
                 })
                 .await;
@@ -721,6 +773,77 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn save_pexels_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.pexels_key_input.read(cx).value().trim().to_string();
+        self.update_config(|c| c.pexels_api_key = key, cx);
+        self.backend.clear_feed_caches();
+        self.pages.remove(&NavTab::Pexels);
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "Pexels API Key 已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn save_unsplash_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.unsplash_key_input.read(cx).value().trim().to_string();
+        self.update_config(|c| c.unsplash_access_key = key, cx);
+        self.backend.clear_feed_caches();
+        self.pages.remove(&NavTab::Unsplash);
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "Unsplash Access Key 已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_backdrop_mode(
+        &mut self,
+        mode: WindowBackdropMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(|c| c.backdrop_mode = mode, cx);
+        let is_dark = resolve_is_dark(self.config_snapshot().theme_mode);
+        apply_window_backdrop(mode, is_dark, window);
+        cx.notify();
+    }
+
+    pub(crate) fn set_sync_wallpaper_with_theme(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.sync_wallpaper_with_theme = enabled, cx);
+    }
+
+    pub(crate) fn save_theme_keywords(&mut self, cx: &mut Context<Self>) {
+        let light_kw = self.light_kw_input.read(cx).value().trim().to_string();
+        let dark_kw = self.dark_kw_input.read(cx).value().trim().to_string();
+        self.update_config(
+            |c| {
+                c.light_wallpaper_keyword = light_kw;
+                c.dark_wallpaper_keyword = dark_kw;
+            },
+            cx,
+        );
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "深浅色壁纸搜索偏好已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_attribution_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Err(err) = self.backend.open_external_url(url) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: err.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
+    }
+
     pub(crate) fn add_local_folder_from_input(&mut self, cx: &mut Context<Self>) {
         let raw = self.local_folder_input.read(cx).value().trim().to_string();
         if raw.is_empty() {
@@ -872,7 +995,8 @@ impl MainWindow {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar_bg = cx.theme().sidebar;
+        let backdrop = self.config_snapshot().backdrop_mode;
+        let sidebar_bg = sidebar_bg_with_backdrop(cx.theme().sidebar, backdrop);
         let border = cx.theme().border;
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
@@ -949,10 +1073,7 @@ impl MainWindow {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let fg = cx.theme().foreground;
-        let show_search = matches!(
-            self.active_tab,
-            NavTab::Bing | NavTab::Wallhaven | NavTab::Local
-        );
+        let show_search = self.active_tab.is_feed();
 
         let mut right = div().flex().flex_row().items_center().gap_2();
 
@@ -1137,16 +1258,43 @@ impl MainWindow {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted_fg = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let current_title = self
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .state
-            .current
-            .as_ref()
-            .map(|c| format!("当前：{}", c.entry.title))
-            .unwrap_or_else(|| "当前：尚未应用壁纸".to_string());
+        let (current_label, attr_link) = {
+            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(curr) = &guard.state.current {
+                let text = if let Some(author) = &curr.entry.author_name {
+                    format!("当前：{} · Photo by {author}", curr.entry.title)
+                } else {
+                    format!("当前：{}", curr.entry.title)
+                };
+                let link = curr
+                    .entry
+                    .author_url
+                    .clone()
+                    .or_else(|| (!curr.entry.page_url.is_empty()).then(|| curr.entry.page_url.clone()));
+                (text, link)
+            } else {
+                ("当前：尚未应用壁纸".to_string(), None)
+            }
+        };
         let (l1_count, l1_bytes) = self.l1_stats(cx);
+
+        let mut left = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(current_label);
+        if let Some(url) = attr_link {
+            left = left.child(
+                Button::new("status-attribution-link")
+                    .ghost()
+                    .xsmall()
+                    .label("查看出处")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_attribution_url(&url, cx);
+                    })),
+            );
+        }
 
         div()
             .w_full()
@@ -1159,7 +1307,7 @@ impl MainWindow {
             .justify_between()
             .text_xs()
             .text_color(muted_fg)
-            .child(current_title)
+            .child(left)
             .child(format!(
                 "L1 缓存：{l1_count} 张 ({}) · L2 缩略图：{}",
                 CacheStats::format_mb(l1_bytes as u64),
@@ -1170,7 +1318,8 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bg = cx.theme().background;
+        let backdrop = self.config_snapshot().backdrop_mode;
+        let bg = root_bg_with_backdrop(cx.theme().background, backdrop);
         let fg = cx.theme().foreground;
         let banner = self.banner.clone();
         let picker_item = self.monitor_picker_item.clone();

@@ -4,16 +4,20 @@ pub mod model;
 pub mod provider;
 pub mod rate_limit;
 pub mod scheduler;
+pub mod theme_sync;
 
 pub use cache::{CacheStats, DiskCache, EvictionReport, stable_hash_hex};
 pub use http::{NetRuntime, ProxyConfig, build_reqwest_client};
 pub use model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 pub use provider::{
-    BingProvider, BoxFuture, LocalFolderProvider, WallhavenProvider, WallpaperProvider,
-    scan_local_folders,
+    BingProvider, BoxFuture, LocalFolderProvider, PexelsProvider, UnsplashProvider,
+    WallhavenProvider, WallpaperProvider, scan_local_folders,
 };
 pub use rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
 pub use scheduler::{RotationScheduler, RotationSkipReason, pick_next_candidate};
+pub use theme_sync::{
+    ThemeTone, luminance_matches_tone, mean_luminance_from_file, pick_candidate_for_tone,
+};
 
 use thiserror::Error;
 

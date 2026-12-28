@@ -7,7 +7,7 @@ pub mod state;
 pub use config::{
     AppConfig, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
     MIN_THUMB_CACHE_MB, ProxyMode, RotationInterval, RotationSource, ThemeMode, WallpaperFitMode,
-    WallhavenSorting,
+    WallhavenSorting, WindowBackdropMode,
 };
 pub use logging::{DEFAULT_MAX_LOG_BYTES, DEFAULT_MAX_LOG_FILES, init_logging, open_logs_dir};
 pub use paths::AppPaths;

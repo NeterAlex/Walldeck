@@ -16,7 +16,7 @@ const SIDEBAR_WIDTH_PX: f32 = 216.0;
 const CONTENT_PADDING_PX: f32 = 40.0;
 const CARD_GAP_PX: f32 = 16.0;
 const MIN_CARD_WIDTH_PX: f32 = 250.0;
-const CARD_FOOTER_HEIGHT_PX: f32 = 66.0;
+const CARD_FOOTER_HEIGHT_PX: f32 = 78.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
@@ -244,10 +244,33 @@ fn render_card(
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(fg)
-                        .truncate()
-                        .child(item.title.clone()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(fg)
+                                .truncate()
+                                .child(item.title.clone()),
+                        )
+                        .when_some(item.author_name.clone(), |d, author| {
+                            let src = match item.provider_id.as_str() {
+                                "pexels" => "Pexels",
+                                "unsplash" => "Unsplash",
+                                _ => item.provider_id.as_str(),
+                            };
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("attr-{key}")))
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .truncate()
+                                    .test_support()
+                                    .aria_label(format!("Photo by {author} · {src}"))
+                                    .child(format!("Photo by {author} · {src}")),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -324,6 +347,18 @@ fn render_empty_state(
                 "可以尝试更换搜索关键词、关闭屏幕筛选或检查代理设置",
                 Some("重新加载"),
                 None,
+            ),
+            NavTab::Pexels => (
+                "尚未加载 Pexels 壁纸",
+                "请先在设置中填写个人 Pexels API Key（BYOK 模式，遵守归属署名规范）",
+                Some("前往设置填写 Key"),
+                Some(NavTab::Settings),
+            ),
+            NavTab::Unsplash => (
+                "尚未加载 Unsplash 壁纸",
+                "请先在设置中填写个人 Unsplash Access Key（BYOK 模式，应用时自动上报下载事件）",
+                Some("前往设置填写 Key"),
+                Some(NavTab::Settings),
             ),
             NavTab::Local => (
                 "尚未添加本地壁纸",

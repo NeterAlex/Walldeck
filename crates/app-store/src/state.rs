@@ -31,6 +31,12 @@ pub struct WallpaperEntry {
     pub page_url: String,
     pub local_path: Option<PathBuf>,
     pub added_at_epoch_secs: u64,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub author_url: Option<String>,
+    #[serde(default)]
+    pub download_location: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +225,9 @@ mod tests {
             page_url: String::new(),
             local_path: Some(PathBuf::from(format!("C:\\wp\\{id}.jpg"))),
             added_at_epoch_secs: 1,
+            author_name: None,
+            author_url: None,
+            download_location: None,
         }
     }
 

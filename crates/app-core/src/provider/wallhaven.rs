@@ -118,10 +118,18 @@ impl WallhavenProvider {
             url.push_str(&format!("&ratios={}", encode_query_component(ratio.trim())));
         }
         let kw = query.keyword.trim();
+        let tone_kw = if kw.is_empty() {
+            query.theme_tone.map(|t| t.effective_keyword("", ""))
+        } else {
+            None
+        };
         if !kw.is_empty() {
             url.push_str(&format!("&q={}", encode_query_component(kw)));
+        } else if let Some(tk) = tone_kw {
+            url.push_str(&format!("&q={}", encode_query_component(tk)));
         }
-        if query.sorting == app_store::WallhavenSorting::Toplist && kw.is_empty() {
+        if query.sorting == app_store::WallhavenSorting::Toplist && kw.is_empty() && tone_kw.is_none()
+        {
             url.push_str("&topRange=1M");
         }
         url
@@ -260,6 +268,9 @@ impl WallhavenProvider {
                     local_path: None,
                     category: (!w.category.is_empty()).then_some(w.category),
                     file_ext: ext,
+                    author_name: None,
+                    author_url: None,
+                    download_location: None,
                 }
             })
             .collect();

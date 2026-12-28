@@ -137,6 +137,9 @@ pub fn scan_local_folders(
             local_path: Some(path),
             category: Some("本地图库".to_string()),
             file_ext: ext.to_string(),
+            author_name: None,
+            author_url: None,
+            download_location: None,
         });
     }
 
