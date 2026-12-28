@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.1](https://github.com/NeterAlex/Walldeck/compare/v0.5.0...v0.5.1) (2026-12-28)
+
+
+### 🐛 问题修复
+
+* unify Bing search cache and guard stale tab loads ([4b3ccc8](https://github.com/NeterAlex/Walldeck/commit/4b3ccc8fd8569bd800e2b64147dd8e0804194c72))
+
+
+### ♻️ 重构与架构
+
+* merge Bing daily and archive into a unified Bing page ([df4daf7](https://github.com/NeterAlex/Walldeck/commit/df4daf707a81bd4e8b7eccd27d781a2c4a9eb8c4))
+
 ## [0.5.0](https://github.com/NeterAlex/Walldeck/compare/v0.4.1...v0.5.0) (2026-12-28)
 
 
