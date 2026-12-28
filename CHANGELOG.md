@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/NeterAlex/Walldeck/compare/v0.3.0...v0.4.0) (2026-12-28)
+
+
+### ✨ 新功能
+
+* upgrade main window and gallery UI craft ([ba2e9ad](https://github.com/NeterAlex/Walldeck/commit/ba2e9ada0deba85f4a10422b07bdacb74ab7b627))
+
+
+### 🐛 问题修复
+
+* polish CSD controls, narrow topbar, and DWM theme sync ([1ccdb6e](https://github.com/NeterAlex/Walldeck/commit/1ccdb6e10ae0bb769cd56ea9caf951b63f88239a))
+
 ## [0.3.0](https://github.com/NeterAlex/Walldeck/compare/v0.2.0...v0.3.0) (2026-12-28)
 
 
