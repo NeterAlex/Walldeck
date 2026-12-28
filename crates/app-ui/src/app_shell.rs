@@ -10,7 +10,8 @@ use app_platform::{
 use app_store::{FileConfigRepository, FileStateRepository};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, GraphicalEnvironment, QuitMode, Size,
-    TitlebarOptions, WindowBounds, WindowOptions, WindowingRequest, px,
+    Styled as _, TitlebarOptions, WindowBounds, WindowOptions, WindowingRequest, px,
+    transparent_black,
 };
 
 use crate::assets::WalldeckAssets;
@@ -190,7 +191,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                 cx.update(|cx| {
                                     apply_theme(config.theme_mode, cx);
                                     if let Some(window_slot) = slot_loop.lock().unwrap_or_else(|error| error.into_inner()).as_ref() {
-                                        let _ = window_slot.handle.update(cx, |_, window, _| apply_window_backdrop(config.backdrop_mode, is_dark, window));
+                                        let _ = window_slot.handle.update(cx, |_, window, cx| apply_window_backdrop(config.backdrop_mode, is_dark, window, cx));
                                     }
                                 });
                             }
@@ -379,9 +380,30 @@ fn open_or_focus_window(
                 }),
                 ..Default::default()
             };
-            let task = gpui_kit::open_window(options, cx, move |window, cx| {
-                apply_window_backdrop(backdrop_mode, is_dark, window);
-                cx.new(|cx| MainWindow::new(service, cache_for_view, Some(command_tx), window, cx))
+            let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let built_for_closure = built.clone();
+            let window_task = cx.open_window(options, move |window, cx| {
+                let view =
+                    cx.new(|cx| MainWindow::new(service, cache_for_view, Some(command_tx), window, cx));
+                *built_for_closure.borrow_mut() = Some(view.clone());
+                let root = cx.new(|cx| {
+                    let mut root = gpui_kit::base::Root::new(view, window, cx);
+                    if backdrop_mode != app_domain::WindowBackdropMode::None {
+                        // Override `gpui-component`'s opaque Root plugin fill from frame 1.
+                        root.style().background = Some(transparent_black().into());
+                    }
+                    root
+                });
+                apply_window_backdrop(backdrop_mode, is_dark, window, cx);
+                root
+            });
+            let task = cx.spawn(async move |_| {
+                let handle = window_task.await?;
+                let view = built
+                    .borrow_mut()
+                    .take()
+                    .expect("open_window ran its build closure");
+                Ok::<(AnyWindowHandle, Entity<MainWindow>), anyhow::Error>((handle.into(), view))
             });
             (l1_cache, task)
         });

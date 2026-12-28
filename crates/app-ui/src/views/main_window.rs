@@ -1169,7 +1169,7 @@ impl MainWindow {
     ) {
         self.update_config(|c| c.backdrop_mode = mode, cx);
         let is_dark = resolve_is_dark(self.config_snapshot().theme_mode);
-        apply_window_backdrop(mode, is_dark, window);
+        apply_window_backdrop(mode, is_dark, window, cx);
         cx.notify();
     }
 
@@ -1376,7 +1376,7 @@ impl MainWindow {
         self.update_config(|c| c.theme_mode = mode, cx);
         apply_theme(mode, cx);
         let backdrop = self.config_snapshot().backdrop_mode;
-        apply_window_backdrop(backdrop, resolve_is_dark(mode), window);
+        apply_window_backdrop(backdrop, resolve_is_dark(mode), window, cx);
         cx.notify();
     }
 

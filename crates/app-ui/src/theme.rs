@@ -3,7 +3,7 @@ use app_platform::{
     BackdropKind, apply_system_backdrop, read_apps_use_light_theme, set_immersive_dark_mode,
 };
 use gpui_kit::component::theme::{Theme, ThemeMode as ComponentThemeMode};
-use gpui_kit::{App, Hsla, Window, WindowBackgroundAppearance};
+use gpui_kit::{App, Hsla, Styled as _, Window, WindowBackgroundAppearance, transparent_black};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 /// Resolves whether the UI should render in dark mode.
@@ -38,10 +38,29 @@ pub fn backdrop_to_window_bg(mode: WindowBackdropMode) -> WindowBackgroundAppear
     }
 }
 
-/// Applies Windows 11 system backdrop material and dark-mode title bar attribute.
-/// Safe no-op in headless test windows where `HasWindowHandle` returns `Err`.
-pub fn apply_window_backdrop(mode: WindowBackdropMode, is_dark: bool, window: &mut Window) {
+/// Applies Windows 11 system backdrop material, clears `gpui-component`'s opaque
+/// `Root` background when a backdrop is active, and syncs title bar dark mode.
+/// Safe no-op for the Win32 calls in headless test windows where `HasWindowHandle` returns `Err`.
+pub fn apply_window_backdrop(
+    mode: WindowBackdropMode,
+    is_dark: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     window.set_background_appearance(backdrop_to_window_bg(mode));
+    if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
+        root.update(cx, |root, cx| {
+            // `gpui-component`'s `RootPlugin::style` paints an opaque `tokens.background`
+            // behind our content; overriding `Root`'s own style runs after plugins and lets
+            // the DWM backdrop show through without mutating global theme tokens used by overlays.
+            root.style().background = if mode == WindowBackdropMode::None {
+                None
+            } else {
+                Some(transparent_black().into())
+            };
+            cx.notify();
+        });
+    }
     let Ok(handle) = window.window_handle() else {
         return;
     };
