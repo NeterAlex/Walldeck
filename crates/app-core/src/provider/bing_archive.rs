@@ -228,10 +228,10 @@ impl BingArchiveProvider {
 
 pub(crate) fn extract_ohr_id(url: &str) -> Option<&str> {
     let after = url.split("OHR.").nth(1)?;
-    let end = after
-        .find("_UHD")
-        .or_else(|| after.find("_1920x1080"))
-        .or_else(|| after.find('&'))
+    let end = ["_UHD", "_1920x1080", "_1366x768", ".jpg", "&"]
+        .into_iter()
+        .filter_map(|delim| after.find(delim))
+        .min()
         .unwrap_or(after.len());
     (end > 0).then_some(&after[..end])
 }

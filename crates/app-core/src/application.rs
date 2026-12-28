@@ -106,7 +106,8 @@ impl FeedGateway for ProviderGateway {
                 let official_for_join = official.clone();
                 let mut official_q = query.clone();
                 official_q.page = 1;
-                official_q.keyword.clear();
+                official_q.archive_year = None;
+                official_q.archive_month = None;
                 let archive_q = query.clone();
                 let (official_res, archive_res) = self.net.block_on(async move {
                     tokio::join!(
@@ -114,30 +115,11 @@ impl FeedGateway for ProviderGateway {
                         archive.fetch_featured(&archive_q)
                     )
                 })?;
-                let kw = query.keyword.trim().to_lowercase();
-                let filter_official = |items: Vec<CoreWallpaperItem>| -> Vec<CoreWallpaperItem> {
-                    if kw.is_empty() {
-                        items
-                    } else {
-                        items
-                            .into_iter()
-                            .filter(|item| item.title.to_lowercase().contains(&kw))
-                            .collect()
-                    }
-                };
                 match (official_res, archive_res) {
                     (Ok(off_page), Ok(arch_page)) => {
                         let mut seen_ids = HashSet::new();
                         let mut merged = Vec::new();
-                        for item in filter_official(off_page.items) {
-                            let dedup_id = extract_ohr_id(&item.full_url)
-                                .unwrap_or(&item.key)
-                                .to_string();
-                            if seen_ids.insert(dedup_id) {
-                                merged.push(item);
-                            }
-                        }
-                        for item in arch_page.items {
+                        for item in off_page.items.into_iter().chain(arch_page.items) {
                             let dedup_id = extract_ohr_id(&item.full_url)
                                 .unwrap_or(&item.key)
                                 .to_string();
@@ -157,18 +139,21 @@ impl FeedGateway for ProviderGateway {
                             error = %arch_err,
                             "Bing archive unavailable for current month; falling back to official feed"
                         );
-                        let mut items = filter_official(off_page.items);
+                        let mut items = off_page.items;
                         let mut p2_q = query.clone();
                         p2_q.page = 2;
-                        p2_q.keyword.clear();
+                        p2_q.archive_year = None;
+                        p2_q.archive_month = None;
                         let official_p2 = official.clone();
+                        let mut p2_from_cache = false;
                         if let Ok(Ok(p2)) = self
                             .net
                             .block_on(async move { official_p2.fetch_featured(&p2_q).await })
                         {
+                            p2_from_cache = p2.from_cache;
                             let mut seen: HashSet<String> =
                                 items.iter().map(|i| i.key.clone()).collect();
-                            for item in filter_official(p2.items) {
+                            for item in p2.items {
                                 if seen.insert(item.key.clone()) {
                                     items.push(item);
                                 }
@@ -178,10 +163,16 @@ impl FeedGateway for ProviderGateway {
                             items,
                             page: 1,
                             has_more: true,
-                            from_cache: off_page.from_cache,
+                            from_cache: off_page.from_cache && p2_from_cache,
                         })
                     }
-                    (Err(_), Ok(arch_page)) => Ok(arch_page),
+                    (Err(off_err), Ok(arch_page)) => {
+                        tracing::warn!(
+                            error = %off_err,
+                            "official Bing feed unavailable for current month; using archive"
+                        );
+                        Ok(arch_page)
+                    }
                     (Err(off_err), Err(_)) => Err(off_err),
                 }
             }

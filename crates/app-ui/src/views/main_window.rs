@@ -201,6 +201,7 @@ pub struct MainWindow {
     pub(crate) archive_month: u32,
     pub(crate) archive_picker: Option<ArchivePickerKind>,
     pub(crate) pages: HashMap<NavTab, (Vec<WallpaperItem>, u32, bool)>,
+    tab_load_seq: HashMap<NavTab, u64>,
     pub(crate) thumb_paths: HashMap<String, PathBuf>,
     pub(crate) thumb_in_flight: HashSet<String>,
     pub(crate) thumb_failed: HashSet<String>,
@@ -364,6 +365,7 @@ impl MainWindow {
             archive_month,
             archive_picker: None,
             pages: HashMap::new(),
+            tab_load_seq: HashMap::new(),
             thumb_paths: HashMap::new(),
             thumb_in_flight: HashSet::new(),
             thumb_failed: HashSet::new(),
@@ -508,6 +510,7 @@ impl MainWindow {
         self.active_tab = NavTab::Settings;
         self.settings_category = category;
         self.monitor_picker_item = None;
+        self.archive_picker = None;
         self.close_preview(None, cx);
         self.settings_search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -614,8 +617,12 @@ impl MainWindow {
             return;
         }
         let query = self.build_query(tab, page, cx);
-        let req_archive_ym = (tab == NavTab::Bing)
-            .then_some((self.archive_year, self.archive_month));
+        let req_seq = self
+            .tab_load_seq
+            .entry(tab)
+            .and_modify(|seq| *seq += 1)
+            .or_insert(1);
+        let req_seq = *req_seq;
         let service = self.service.clone();
         self.loading = true;
         if !append {
@@ -642,10 +649,8 @@ impl MainWindow {
                 .await;
 
             let _ = this.update(cx, |view, cx| {
-                // Ignore stale archive responses after rapid year/month switching.
-                if let Some(ym) = req_archive_ym
-                    && ym != (view.archive_year, view.archive_month)
-                {
+                // Ignore stale responses after rapid search, sort, refresh, or month switching.
+                if view.tab_load_seq.get(&tab).copied() != Some(req_seq) {
                     return;
                 }
                 let is_active = view.active_tab == tab;
@@ -996,9 +1001,11 @@ impl MainWindow {
                 && self.preview.is_none()
                 && self.monitor_picker_item.is_none() =>
             {
+                self.archive_picker = None;
                 let focus = self.search_input.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
                 cx.stop_propagation();
+                cx.notify();
             }
             key if key.eq_ignore_ascii_case("f")
                 && event.keystroke.modifiers.control

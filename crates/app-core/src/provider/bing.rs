@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,12 +32,18 @@ struct BingImage {
     copyrightlink: String,
 }
 
+#[derive(Debug, Clone)]
+struct BingEntry {
+    item: WallpaperItem,
+    search_text: String,
+}
+
 #[derive(Clone)]
 pub struct BingProvider {
     net: NetRuntime,
     base_url: String,
     market: String,
-    cache: Arc<Mutex<TtlCache<FeedPage>>>,
+    cache: Arc<Mutex<TtlCache<Vec<BingEntry>>>>,
 }
 
 impl BingProvider {
@@ -61,7 +68,7 @@ impl BingProvider {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    fn build_item(&self, img: BingImage) -> WallpaperItem {
+    fn build_entry(&self, img: BingImage) -> BingEntry {
         let base = &self.base_url;
         let uhd_url = format!(
             "{base}{}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160",
@@ -87,69 +94,81 @@ impl BingProvider {
                 .trim()
                 .to_string()
         };
+        let search_text = format!("{title} {}", img.copyright).to_lowercase();
         let id = format!("{}_{}", img.startdate, &img.hsh[..img.hsh.len().min(8)]);
-        WallpaperItem {
-            key: format!("bing:{id}"),
-            provider_id: "bing".to_string(),
-            id,
-            title,
-            width: 3840,
-            height: 2160,
-            thumb_url,
-            full_url: uhd_url,
-            fallback_full_url: Some(fallback_url),
-            page_url: img.copyrightlink,
-            local_path: None,
-            category: Some("Bing".to_string()),
-            file_ext: "jpg".to_string(),
-            author_name: None,
-            author_url: None,
-            download_location: None,
+        BingEntry {
+            item: WallpaperItem {
+                key: format!("bing:{id}"),
+                provider_id: "bing".to_string(),
+                id,
+                title,
+                width: 3840,
+                height: 2160,
+                thumb_url,
+                full_url: uhd_url,
+                fallback_full_url: Some(fallback_url),
+                page_url: img.copyrightlink,
+                local_path: None,
+                category: Some("Bing".to_string()),
+                file_ext: "jpg".to_string(),
+                author_name: None,
+                author_url: None,
+                download_location: None,
+            },
+            search_text,
         }
     }
 
-    async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
-        let page = query.page.max(1);
-        let cache_key = query.cache_key("bing");
-        if let Some(mut cached) = self
+    async fn fetch_entries(&self, idx: u32) -> Result<(Vec<BingEntry>, bool), CoreError> {
+        let cache_key = format!("idx={idx}");
+        if let Some(cached) = self
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&cache_key, Instant::now())
         {
-            cached.from_cache = true;
-            return Ok(cached);
+            return Ok((cached, true));
         }
 
-        let idx = if page <= 1 { 0 } else { 7 };
         let url = format!(
             "{}/HPImageArchive.aspx?format=js&idx={idx}&n=8&mkt={}",
             self.base_url, self.market
         );
         let resp: BingArchiveResponse = self.net.get_json(&url, None).await?;
-        let kw = query.keyword.trim().to_ascii_lowercase();
-        let mut items: Vec<WallpaperItem> = resp
+        let mut seen = HashSet::new();
+        let entries: Vec<BingEntry> = resp
             .images
             .into_iter()
-            .map(|img| self.build_item(img))
-            .filter(|item| kw.is_empty() || item.title.to_ascii_lowercase().contains(&kw))
+            .map(|img| self.build_entry(img))
+            .filter(|entry| seen.insert(entry.item.key.clone()))
             .collect();
 
-        // Deduplicate by key while preserving order.
-        let mut seen = std::collections::HashSet::new();
-        items.retain(|i| seen.insert(i.key.clone()));
+        if !entries.is_empty() {
+            self.cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(cache_key, entries.clone(), Instant::now());
+        }
+        Ok((entries, false))
+    }
 
-        let feed = FeedPage {
+    async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
+        let page = query.page.max(1);
+        let idx = if page <= 1 { 0 } else { 7 };
+        let (entries, from_cache) = self.fetch_entries(idx).await?;
+        let kw = query.keyword.trim().to_lowercase();
+        let items: Vec<WallpaperItem> = entries
+            .into_iter()
+            .filter(|entry| kw.is_empty() || entry.search_text.contains(&kw))
+            .map(|entry| entry.item)
+            .collect();
+
+        Ok(FeedPage {
             items,
             page,
             has_more: page == 1,
-            from_cache: false,
-        };
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cache_key, feed.clone(), Instant::now());
-        Ok(feed)
+            from_cache,
+        })
     }
 }
 
