@@ -123,6 +123,17 @@ impl DiskCache {
         Ok(dest)
     }
 
+    /// Returns the existing local or L3 cached original path without downloading.
+    pub fn existing_original_path(&self, item: &WallpaperItem) -> Option<PathBuf> {
+        if let Some(local_src) = &item.local_path
+            && local_src.is_file()
+        {
+            return Some(local_src.clone());
+        }
+        let dest = self.original_path_for(&item.key, &item.file_ext);
+        dest.is_file().then_some(dest)
+    }
+
     /// Ensures the full-resolution wallpaper exists locally in L3 (or returns local source path).
     pub fn ensure_original(
         &self,

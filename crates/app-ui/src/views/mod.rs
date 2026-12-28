@@ -1,6 +1,7 @@
 pub mod gallery;
 pub mod main_window;
 pub mod monitor_picker;
+pub mod preview;
 pub mod settings;
 
 pub use main_window::{BannerKind, BannerMessage, MainWindow, NavTab};

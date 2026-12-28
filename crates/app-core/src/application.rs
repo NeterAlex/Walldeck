@@ -453,6 +453,10 @@ impl ApplicationService {
         self.disk_cache.ensure_thumbnail(&self.net, item, limit_bytes)
     }
 
+    pub fn existing_original_path(&self, item: &CoreWallpaperItem) -> Option<PathBuf> {
+        self.disk_cache.existing_original_path(item)
+    }
+
     pub fn ensure_original(
         &self,
         item: &CoreWallpaperItem,

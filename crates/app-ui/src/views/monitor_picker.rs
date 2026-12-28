@@ -79,6 +79,7 @@ pub fn render_monitor_picker(
         .absolute()
         .inset_0()
         .bg(gpui_kit::rgba(0x00000088))
+        .occlude()
         .flex()
         .items_center()
         .justify_center()

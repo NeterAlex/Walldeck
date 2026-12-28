@@ -29,9 +29,13 @@ pub struct L1ImageCache {
 
 impl L1ImageCache {
     pub fn new(max_bytes: usize, cx: &mut App) -> Entity<Self> {
+        Self::with_limits(max_bytes, DEFAULT_MAX_ENTRIES, cx)
+    }
+
+    pub fn with_limits(max_bytes: usize, max_entries: usize, cx: &mut App) -> Entity<Self> {
         let cache = cx.new(|_| Self {
             max_bytes: max_bytes.max(1024 * 1024),
-            max_entries: DEFAULT_MAX_ENTRIES,
+            max_entries: max_entries.max(1),
             total_bytes: 0,
             items: VecDeque::new(),
         });

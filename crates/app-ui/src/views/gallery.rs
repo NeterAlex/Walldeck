@@ -5,9 +5,9 @@ use gpui_kit::base::v_virtual_list;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Context, InteractiveElement as _, ObjectFit, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
-    div, img, px, size,
+    Context, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    TestSupportExt as _, Window, div, img, px, size,
 };
 
 use crate::theme::FluentTokens;
@@ -144,6 +144,7 @@ fn render_card(
     };
     let dims = item.dimensions_label();
     let key = item.key.clone();
+    let item_for_preview = item.clone();
     let item_for_apply = item.clone();
     let item_for_download = item.clone();
     let item_for_fav = item.clone();
@@ -200,6 +201,9 @@ fn render_card(
         .overflow_hidden()
         .test_support()
         .hover(|style| style.border_color(tokens.muted))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_preview(item_for_preview.clone(), window, cx);
+        }))
         .child(preview);
 
     if !badge.is_empty() {
@@ -299,7 +303,9 @@ fn render_card(
         .text_size(px(11.0))
         .text_color(gpui_kit::rgba(0x1a1a1aff))
         .tooltip(ui_tooltip("设为壁纸"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
             this.on_click_apply_item(item_for_apply.clone(), cx);
         }))
         .child(Icon::default().path("icons/monitor.svg").xsmall())
@@ -323,7 +329,9 @@ fn render_card(
         } else {
             "下载原图"
         }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
             this.download_wallpaper(item_for_download.clone(), cx);
         }))
         .child(
@@ -350,7 +358,9 @@ fn render_card(
         .items_center()
         .justify_center()
         .tooltip(ui_tooltip(if is_fav { "取消收藏" } else { "收藏" }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
             this.toggle_favorite_item(item_for_fav.clone(), cx);
         }))
         .child(
@@ -376,7 +386,9 @@ fn render_card(
         .items_center()
         .justify_center()
         .tooltip(ui_tooltip("拉黑"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
             this.blacklist_item(&key_for_ban, cx);
         }))
         .child(
@@ -412,7 +424,9 @@ fn render_card(
                 .items_center()
                 .justify_center()
                 .tooltip(ui_tooltip("查看出处"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
                     this.open_attribution_url(&url, cx);
                 }))
                 .child(

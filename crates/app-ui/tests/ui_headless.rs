@@ -586,3 +586,121 @@ async fn phase2_byok_attribution_and_backdrop_settings(cx: &mut TestAppContext) 
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[gpui_kit::test]
+async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("preview");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let monitors = vec![
+        MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 3840,
+            height: 2160,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        },
+        MonitorInfo {
+            id: "mon-2".into(),
+            index: 2,
+            width: 2560,
+            height: 1440,
+            left: 3840,
+            top: 0,
+            is_primary: false,
+        },
+    ];
+    let backend = Arc::new(FakeBackend::new(
+        monitors,
+        vec![
+            sample_item("bing", "p1", "Morning Ridge", 3840, 2160),
+            sample_item("bing", "p2", "Dusk Canyon", 3840, 2160),
+        ],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:p1").is_some() && window.try_find("card-bing:p2").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        // Inner action button must not open preview overlay.
+        window.click("fav-bing:p1", cx);
+        assert!(window.try_find("preview-overlay").is_none());
+
+        // Clicking card opens preview overlay with counter and metadata.
+        window.click("card-bing:p1", cx);
+        assert!(window.try_find("preview-overlay").is_some());
+        assert_eq!(window.find("preview-title").label(), Some("Morning Ridge"));
+        assert_eq!(window.find("preview-counter").label(), Some("1 / 2"));
+
+        // ArrowRight/ArrowLeft navigate between visible items.
+        window.press("right", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Dusk Canyon"));
+        assert_eq!(window.find("preview-counter").label(), Some("2 / 2"));
+
+        window.press("left", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Morning Ridge"));
+
+        // Multi-monitor picker opens above preview; Escape closes picker first, then preview.
+        window.click("preview-apply-btn", cx);
+        assert!(window.try_find("monitor-picker-overlay").is_some());
+        assert!(window.try_find("preview-overlay").is_some());
+
+        window.press("escape", cx);
+        assert!(window.try_find("monitor-picker-overlay").is_none());
+        assert!(window.try_find("preview-overlay").is_some());
+
+        window.press("escape", cx);
+        assert!(window.try_find("preview-overlay").is_none());
+
+        // Switching tabs closes an open preview.
+        window.click("card-bing:p1", cx);
+        assert!(window.try_find("preview-overlay").is_some());
+    })
+    .unwrap();
+
+    view.update(cx, |v, cx| v.switch_tab(NavTab::Settings, cx));
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("preview-overlay").is_none()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("tab-bing", cx);
+
+        // Blacklisting inside preview advances to next item, then closes when none remain.
+        window.click("card-bing:p1", cx);
+        window.click("preview-ban-btn", cx);
+        assert!(window.try_find("preview-overlay").is_some());
+        assert_eq!(window.find("preview-title").label(), Some("Dusk Canyon"));
+
+        window.click("preview-ban-btn", cx);
+        assert!(window.try_find("preview-overlay").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}

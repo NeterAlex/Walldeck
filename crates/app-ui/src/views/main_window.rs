@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use app_core::{ApplicationService, CacheStats, FeedQuery, WallpaperItem};
 use app_domain::{
@@ -15,24 +16,36 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, px,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    px,
 };
 
 use crate::app_shell::AppCommand;
 use crate::download::save_download_copy;
 use crate::event_queue::WakeSender;
-use crate::image_cache::L1ImageCache;
+use crate::image_cache::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache};
 use crate::theme::{
     FluentTokens, apply_theme, apply_window_backdrop, fluent_tokens, resolve_is_dark,
     root_bg_with_backdrop, sidebar_bg_with_backdrop,
 };
 use crate::views::gallery::render_gallery;
 use crate::views::monitor_picker::render_monitor_picker;
+use crate::views::preview::render_preview_overlay;
 use crate::views::settings::render_settings;
 
 const MAX_CONCURRENT_THUMBS: usize = 6;
+const PREVIEW_FETCH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone)]
+pub(crate) struct PreviewState {
+    pub(crate) item: WallpaperItem,
+    pub(crate) resolved_original: Option<PathBuf>,
+    pub(crate) loading_original: bool,
+    pub(crate) original_error: Option<String>,
+    pub(crate) request_id: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavTab {
@@ -153,6 +166,8 @@ pub struct MainWindow {
     pub(crate) service: Arc<ApplicationService>,
     pub(crate) command_tx: Option<WakeSender<AppCommand>>,
     pub(crate) l1_cache: Entity<L1ImageCache>,
+    pub(crate) preview_cache: Entity<L1ImageCache>,
+    pub(crate) preview_focus: FocusHandle,
     pub(crate) gallery_scroll: VirtualListScrollHandle,
 
     pub(crate) active_tab: NavTab,
@@ -165,6 +180,8 @@ pub struct MainWindow {
     pub(crate) thumb_failed: HashSet<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
     pub(crate) banner: Option<BannerMessage>,
+    pub(crate) preview: Option<PreviewState>,
+    preview_request_id: u64,
     pub(crate) monitor_picker_item: Option<WallpaperItem>,
     pub(crate) cache_stats: CacheStats,
 
@@ -275,10 +292,15 @@ impl MainWindow {
             },
         ));
 
+        let preview_cache = L1ImageCache::with_limits(DEFAULT_L1_LIMIT_BYTES, 1, cx);
+        let preview_focus = cx.focus_handle();
+
         let mut view = Self {
             service,
             command_tx,
             l1_cache,
+            preview_cache,
+            preview_focus,
             gallery_scroll: VirtualListScrollHandle::new(),
             active_tab: NavTab::Bing,
             loading: false,
@@ -290,6 +312,8 @@ impl MainWindow {
             thumb_failed: HashSet::new(),
             downloads_in_flight: HashSet::new(),
             banner: None,
+            preview: None,
+            preview_request_id: 0,
             monitor_picker_item: None,
             cache_stats,
             search_input,
@@ -406,6 +430,7 @@ impl MainWindow {
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         self.monitor_picker_item = None;
+        self.close_preview(None, cx);
         if tab == NavTab::Settings {
             self.cache_stats = self.service.cache_stats();
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
@@ -638,6 +663,183 @@ impl MainWindow {
     pub fn cancel_monitor_picker(&mut self, cx: &mut Context<Self>) {
         self.monitor_picker_item = None;
         cx.notify();
+    }
+
+    pub(crate) fn open_preview(
+        &mut self,
+        item: WallpaperItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.item.key == item.key)
+        {
+            self.preview_focus.focus(window, cx);
+            return;
+        }
+
+        self.preview_request_id = self.preview_request_id.wrapping_add(1);
+        let request_id = self.preview_request_id;
+        self.preview_cache.update(cx, |cache, cx| {
+            let _ = cache.clear_all(Some(window), cx);
+        });
+
+        let existing = self.service.existing_original_path(&item);
+        let loading_original = existing.is_none();
+        self.preview = Some(PreviewState {
+            item: item.clone(),
+            resolved_original: existing,
+            loading_original,
+            original_error: None,
+            request_id,
+        });
+        self.preview_focus.focus(window, cx);
+        cx.notify();
+
+        if !loading_original {
+            return;
+        }
+
+        let snapshot = self.service.snapshot();
+        let original_limit_bytes = snapshot.config.original_cache_limit_mb * 1024 * 1024;
+        let protected_paths = snapshot.state.protected_paths();
+        let service = self.service.clone();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_FETCH_DEBOUNCE).await;
+            let still_active = this
+                .update(cx, |view, _| {
+                    view.preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.request_id == request_id)
+                })
+                .unwrap_or(false);
+            if !still_active {
+                return;
+            }
+
+            let item_for_fetch = item.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    service.ensure_original(&item_for_fetch, original_limit_bytes, &protected_paths)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                let Some(preview) = view.preview.as_mut() else {
+                    return;
+                };
+                if preview.request_id != request_id {
+                    return;
+                }
+                preview.loading_original = false;
+                match result {
+                    Ok(path) => {
+                        preview.resolved_original = Some(path);
+                        preview.original_error = None;
+                    }
+                    Err(error) => {
+                        tracing::debug!(key = %item.key, %error, "preview original load failed");
+                        preview.original_error = Some("原图加载失败，当前显示缩略图".to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn close_preview(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.preview_request_id = self.preview_request_id.wrapping_add(1);
+        let had_preview = self.preview.take().is_some();
+        if had_preview {
+            self.preview_cache.update(cx, |cache, cx| {
+                let _ = cache.clear_all(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn preview_position(&self) -> Option<(usize, usize)> {
+        let key = self.preview.as_ref()?.item.key.as_str();
+        let items = self.visible_items();
+        let idx = items.iter().position(|item| item.key == key)?;
+        Some((idx, items.len()))
+    }
+
+    pub(crate) fn step_preview(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current_key) = self.preview.as_ref().map(|p| p.item.key.clone()) else {
+            return;
+        };
+        let items = self.visible_items();
+        let Some(idx) = items.iter().position(|item| item.key == current_key) else {
+            self.close_preview(Some(window), cx);
+            return;
+        };
+        let next_idx = idx as isize + delta;
+        if next_idx < 0 || next_idx as usize >= items.len() {
+            return;
+        }
+        let target = items[next_idx as usize].clone();
+        self.open_preview(target, window, cx);
+    }
+
+    pub(crate) fn blacklist_preview_item(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.preview.as_ref().map(|p| p.item.key.clone()) else {
+            return;
+        };
+        let prev_idx = self
+            .visible_items()
+            .iter()
+            .position(|item| item.key == key)
+            .unwrap_or(0);
+        self.blacklist_item(&key, cx);
+        let remaining = self.visible_items();
+        if remaining.is_empty() {
+            self.close_preview(Some(window), cx);
+        } else {
+            let next_item = remaining[prev_idx.min(remaining.len() - 1)].clone();
+            self.open_preview(next_item, window, cx);
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "escape" if self.monitor_picker_item.is_some() => {
+                self.cancel_monitor_picker(cx);
+                cx.stop_propagation();
+            }
+            "escape" if self.preview.is_some() => {
+                self.close_preview(Some(window), cx);
+                cx.stop_propagation();
+            }
+            "left" if self.preview.is_some() && self.monitor_picker_item.is_none() => {
+                self.step_preview(-1, window, cx);
+                cx.stop_propagation();
+            }
+            "right" if self.preview.is_some() && self.monitor_picker_item.is_none() => {
+                self.step_preview(1, window, cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
     }
 
     fn apply_item_to_target(
@@ -1697,6 +1899,8 @@ impl Render for MainWindow {
         let bg = root_bg_with_backdrop(tokens.canvas, backdrop);
         let fg = tokens.text;
         let banner = self.banner.clone();
+        let preview = self.preview.clone();
+        let preview_pos = preview.as_ref().and_then(|_| self.preview_position());
         let picker_item = self.monitor_picker_item.clone();
         let monitors = self.monitors_snapshot();
 
@@ -1751,8 +1955,13 @@ impl Render for MainWindow {
             .text_color(fg)
             .flex()
             .flex_row()
+            .on_key_down(cx.listener(Self::handle_key_down))
             .child(self.render_sidebar(backdrop, tokens, cx))
             .child(main_col);
+
+        if let Some(preview_state) = preview {
+            root = root.child(render_preview_overlay(self, &preview_state, preview_pos, cx));
+        }
 
         if let Some(item) = picker_item {
             root = root.child(render_monitor_picker(&item, &monitors, cx));
