@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.1](https://github.com/NeterAlex/Walldeck/compare/v0.4.0...v0.4.1) (2026-12-28)
+
+
+### 🐛 问题修复
+
+* **ci:** split release-please steps to avoid draft release loop ([be57bf2](https://github.com/NeterAlex/Walldeck/commit/be57bf21b29805c7e15b801ce72f41b66a5c35bb))
+* enable DWM frame extension and clear Acrylic backdrop conflict ([0224af6](https://github.com/NeterAlex/Walldeck/commit/0224af685847c52d8e6e0a4d18b5f57f01d0ef5e))
+* override gpui-component Root background to expose system backdrops ([72dc005](https://github.com/NeterAlex/Walldeck/commit/72dc0057a741139a3c36bdc2be859e959d57c29e))
+* strip WS_SYSMENU to hide duplicate DWM caption buttons ([c13c4c8](https://github.com/NeterAlex/Walldeck/commit/c13c4c8218be8c3711e95b759fc496dec34ca3de))
+
 ## [0.4.0](https://github.com/NeterAlex/Walldeck/compare/v0.3.0...v0.4.0) (2026-12-28)
 
 
