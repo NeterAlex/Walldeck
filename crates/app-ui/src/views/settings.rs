@@ -413,8 +413,8 @@ pub(crate) fn render_settings(
                 label,
                 cfg.theme_mode == mode,
                 tokens,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_theme_mode(mode, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.set_theme_mode(mode, window, cx);
                 }),
             )
         })
@@ -1246,6 +1246,8 @@ pub(crate) fn render_settings(
         .w(px(220.0))
         .h_full()
         .flex_none()
+        .border_r_1()
+        .border_color(tokens.border)
         .px_3()
         .pt_1()
         .pb_4()

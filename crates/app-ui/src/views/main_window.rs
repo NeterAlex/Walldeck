@@ -1367,9 +1367,16 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(crate) fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+    pub(crate) fn set_theme_mode(
+        &mut self,
+        mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.update_config(|c| c.theme_mode = mode, cx);
         apply_theme(mode, cx);
+        let backdrop = self.config_snapshot().backdrop_mode;
+        apply_window_backdrop(backdrop, resolve_is_dark(mode), window);
         cx.notify();
     }
 
@@ -1438,13 +1445,13 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(crate) fn toggle_light_dark_theme(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_light_dark_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if resolve_is_dark(self.config_snapshot().theme_mode) {
             ThemeMode::Light
         } else {
             ThemeMode::Dark
         };
-        self.set_theme_mode(next, cx);
+        self.set_theme_mode(next, window, cx);
     }
 
     fn render_sidebar(
@@ -1695,18 +1702,17 @@ impl MainWindow {
         };
         let paused = snapshot.scheduler.paused;
         let rotation_label = if !cfg.rotation_enabled {
-            "轮换: 关".to_string()
+            "关"
         } else if paused {
-            "轮换: 暂停".to_string()
+            "暂停"
         } else {
-            let interval = match cfg.rotation_interval {
+            match cfg.rotation_interval {
                 RotationInterval::Min15 => "15m",
                 RotationInterval::Min30 => "30m",
                 RotationInterval::Hour1 => "1h",
                 RotationInterval::Hour4 => "4h",
                 RotationInterval::Daily => "24h",
-            };
-            format!("轮换: {interval}")
+            }
         };
 
         let thumb_el = if let Some(path) = thumb_path {
@@ -1927,6 +1933,7 @@ impl MainWindow {
         &self,
         is_dark: bool,
         is_maximized: bool,
+        window: &Window,
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1934,6 +1941,7 @@ impl MainWindow {
         let show_sorting = self.active_tab == NavTab::Wallhaven;
         let show_search = self.active_tab.supports_search();
         let show_screen_filter = self.active_tab.is_feed() && self.active_tab != NavTab::Bing;
+        let show_kbd_hint = f32::from(window.viewport_size().width) >= 1060.0;
 
         let mut left = div()
             .h_full()
@@ -2021,7 +2029,7 @@ impl MainWindow {
                         .test_support()
                         .aria_label(label)
                         .h(px(24.0))
-                        .px(px(9.0))
+                        .px(px(7.0))
                         .rounded(px(999.0))
                         .bg(if active {
                             tokens.segment_active
@@ -2056,7 +2064,7 @@ impl MainWindow {
 
         let drag_left = div()
             .flex_1()
-            .min_w(px(12.0))
+            .min_w(px(6.0))
             .h_full()
             .window_control_area(WindowControlArea::Drag);
 
@@ -2064,8 +2072,9 @@ impl MainWindow {
             let has_search = !self.search_input.read(cx).value().is_empty();
             let mut search = div()
                 .h(px(32.0))
-                .w(px(260.0))
-                .max_w(px(320.0))
+                .flex_1()
+                .min_w(px(110.0))
+                .max_w(px(280.0))
                 .px(px(10.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
@@ -2104,7 +2113,7 @@ impl MainWindow {
                         }))
                         .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
                 );
-            } else {
+            } else if show_kbd_hint {
                 search = search.child(
                     div()
                         .px(px(5.0))
@@ -2123,7 +2132,7 @@ impl MainWindow {
 
         let drag_right = div()
             .flex_1()
-            .min_w(px(12.0))
+            .min_w(px(6.0))
             .h_full()
             .window_control_area(WindowControlArea::Drag);
 
@@ -2214,8 +2223,8 @@ impl MainWindow {
                 } else {
                     "切换深色模式"
                 }))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_light_dark_theme(cx);
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_light_dark_theme(window, cx);
                 }))
                 .child(
                     Icon::default()
@@ -2269,17 +2278,13 @@ impl MainWindow {
                     .w(px(32.0))
                     .h(px(28.0))
                     .rounded(px(7.0))
-                    .hover(|style| style.bg(tokens.hover))
+                    .text_color(tokens.muted)
+                    .hover(|style| style.bg(tokens.hover).text_color(tokens.text))
                     .flex()
                     .items_center()
                     .justify_center()
                     .window_control_area(WindowControlArea::Min)
-                    .child(
-                        Icon::default()
-                            .path("icons/window-minimize.svg")
-                            .xsmall()
-                            .text_color(tokens.muted),
-                    ),
+                    .child(Icon::default().path("icons/window-minimize.svg").xsmall()),
             )
             .child(
                 div()
@@ -2289,7 +2294,8 @@ impl MainWindow {
                     .w(px(32.0))
                     .h(px(28.0))
                     .rounded(px(7.0))
-                    .hover(|style| style.bg(tokens.hover))
+                    .text_color(tokens.muted)
+                    .hover(|style| style.bg(tokens.hover).text_color(tokens.text))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2301,8 +2307,7 @@ impl MainWindow {
                             } else {
                                 "icons/window-maximize.svg"
                             })
-                            .xsmall()
-                            .text_color(tokens.muted),
+                            .xsmall(),
                     ),
             )
             .child(
@@ -2313,17 +2318,13 @@ impl MainWindow {
                     .w(px(32.0))
                     .h(px(28.0))
                     .rounded(px(7.0))
+                    .text_color(tokens.muted)
                     .hover(|style| style.bg(rgba(0xe81123ff)).text_color(rgba(0xffffffff)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .window_control_area(WindowControlArea::Close)
-                    .child(
-                        Icon::default()
-                            .path("icons/window-close.svg")
-                            .xsmall()
-                            .text_color(tokens.muted),
-                    ),
+                    .child(Icon::default().path("icons/window-close.svg").xsmall()),
             );
 
         let mut bar = div()
@@ -2478,7 +2479,7 @@ impl Render for MainWindow {
                     .border_1()
                     .border_color(tokens.border)
             })
-            .child(self.render_topbar(is_dark, is_maximized, tokens, cx));
+            .child(self.render_topbar(is_dark, is_maximized, window, tokens, cx));
 
         if let Some(b) = banner {
             panel = panel.child(div().mx_4().mt_1().child(self.render_banner(&b, cx)));

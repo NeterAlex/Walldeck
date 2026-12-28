@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use app_core::WallpaperItem;
 use gpui_kit::base::v_virtual_list;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     Context, FontWeight, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
@@ -48,7 +48,7 @@ pub fn render_gallery(
 
     let items = view.visible_items();
     if items.is_empty() {
-        if view.loading {
+        if view.loading && view.active_tab.is_feed() {
             return render_skeleton_grid(cols, img_h, tokens);
         }
         return render_empty_state(view, tokens, cx);
@@ -561,8 +561,8 @@ fn render_empty_state(
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
-    let muted_fg = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
+    let muted_fg = tokens.muted;
+    let fg = tokens.text;
     let (title, desc, action_label, action_tab) = match view.active_tab {
         NavTab::Bing => (
             "暂无 Bing 每日壁纸",
