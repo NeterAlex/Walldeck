@@ -112,9 +112,33 @@ impl DiskCache {
             generate_local_thumbnail(local_src, &dest)?;
         } else if !item.thumb_url.is_empty() {
             let url = item.thumb_url.clone();
+            let fallback = item.fallback_full_url.clone();
             let dest_clone = dest.clone();
             let net_clone = net.clone();
-            net.block_on(async move { net_clone.download_to_file(&url, &dest_clone).await })??;
+            let res = net.block_on(async move {
+                net_clone.download_to_file(&url, &dest_clone).await
+            })?;
+            if let Err(primary_err) = res {
+                if let Some(fb) = fallback {
+                    let tmp_src = self
+                        .thumbs_dir
+                        .join(format!(".{}.fb.tmp", stable_hash_hex(&item.key)));
+                    let tmp_clone = tmp_src.clone();
+                    let net_clone = net.clone();
+                    let fb_res = net
+                        .block_on(async move { net_clone.download_to_file(&fb, &tmp_clone).await })?;
+                    if fb_res.is_ok() {
+                        let gen_res = generate_local_thumbnail(&tmp_src, &dest);
+                        let _ = fs::remove_file(&tmp_src);
+                        gen_res?;
+                    } else {
+                        let _ = fs::remove_file(&tmp_src);
+                        return Err(primary_err);
+                    }
+                } else {
+                    return Err(primary_err);
+                }
+            }
         } else {
             return Err(CoreError::Decode("wallpaper has no thumbnail source".into()));
         }

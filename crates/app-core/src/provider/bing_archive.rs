@@ -46,6 +46,12 @@ struct ArchiveImage {
     copyrightlink: String,
 }
 
+#[derive(Debug, Clone)]
+struct ArchiveEntry {
+    item: WallpaperItem,
+    search_text: String,
+}
+
 /// Monthly Bing historical wallpaper archive backed by `Zhu-junwei/bing-wallpaper-archive`
 /// with automatic jsDelivr mirror fallback and bounded in-memory caching.
 #[derive(Clone)]
@@ -53,7 +59,7 @@ pub struct BingArchiveProvider {
     net: NetRuntime,
     primary_base_url: String,
     fallback_base_url: Option<String>,
-    cache: Arc<Mutex<TtlCache<Vec<WallpaperItem>>>>,
+    cache: Arc<Mutex<TtlCache<Vec<ArchiveEntry>>>>,
 }
 
 impl BingArchiveProvider {
@@ -70,21 +76,27 @@ impl BingArchiveProvider {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    fn build_item(img: ArchiveImage) -> WallpaperItem {
-        let raw_url = if img.url.starts_with("http://") || img.url.starts_with("https://") {
-            img.url
+    fn build_entry(img: ArchiveImage) -> Option<ArchiveEntry> {
+        let trimmed_url = img.url.trim();
+        let trimmed_base = img.urlbase.trim();
+        if trimmed_url.is_empty() && trimmed_base.is_empty() {
+            return None;
+        }
+        let raw_url = if trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://") {
+            trimmed_url.to_string()
+        } else if !trimmed_url.is_empty() {
+            format!("{BING_ORIGIN}{trimmed_url}")
         } else {
-            format!("{BING_ORIGIN}{}", img.url)
+            format!("{BING_ORIGIN}{trimmed_base}_1920x1080.jpg")
         };
-        let has_uhd = !img.urlbase.is_empty() && img.enddate.as_str() >= UHD_START_ENDDATE;
+        let has_uhd = !trimmed_base.is_empty() && img.enddate.as_str() >= UHD_START_ENDDATE;
         let (width, height, thumb_url, full_url, fallback_full_url) = if has_uhd {
             (
                 3840,
                 2160,
-                format!("{BING_ORIGIN}{}_UHD.jpg&pid=hp&w=640&h=360", img.urlbase),
+                format!("{BING_ORIGIN}{trimmed_base}_UHD.jpg&pid=hp&w=640&h=360"),
                 format!(
-                    "{BING_ORIGIN}{}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160",
-                    img.urlbase
+                    "{BING_ORIGIN}{trimmed_base}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160"
                 ),
                 Some(raw_url),
             )
@@ -102,12 +114,12 @@ impl BingArchiveProvider {
                 .trim()
                 .to_string()
         };
+        let search_text = format!("{title} {}", img.copyright).to_lowercase();
 
-        let tail = img
-            .urlbase
+        let tail = trimmed_base
             .rsplit("OHR.")
             .next()
-            .filter(|s| !s.is_empty() && s.len() < img.urlbase.len())
+            .filter(|s| !s.is_empty() && s.len() < trimmed_base.len())
             .unwrap_or(&img.enddate);
         let sanitized_tail: String = tail
             .chars()
@@ -116,27 +128,34 @@ impl BingArchiveProvider {
             .collect();
         let id = format!("{}_{}", img.enddate, sanitized_tail);
 
-        WallpaperItem {
-            key: format!("bing-archive:{id}"),
-            provider_id: "bing-archive".to_string(),
-            id,
-            title,
-            width,
-            height,
-            thumb_url,
-            full_url,
-            fallback_full_url,
-            page_url: img.copyrightlink,
-            local_path: None,
-            category: Some("Bing 往期".to_string()),
-            file_ext: "jpg".to_string(),
-            author_name: None,
-            author_url: None,
-            download_location: None,
-        }
+        Some(ArchiveEntry {
+            item: WallpaperItem {
+                key: format!("bing-archive:{id}"),
+                provider_id: "bing-archive".to_string(),
+                id,
+                title,
+                width,
+                height,
+                thumb_url,
+                full_url,
+                fallback_full_url,
+                page_url: img.copyrightlink,
+                local_path: None,
+                category: Some("Bing 往期".to_string()),
+                file_ext: "jpg".to_string(),
+                author_name: None,
+                author_url: None,
+                download_location: None,
+            },
+            search_text,
+        })
     }
 
-    async fn fetch_month(&self, year: i32, month: u32) -> Result<(Vec<WallpaperItem>, bool), CoreError> {
+    async fn fetch_month(
+        &self,
+        year: i32,
+        month: u32,
+    ) -> Result<(Vec<ArchiveEntry>, bool), CoreError> {
         let month_key = format!("{year:04}-{month:02}");
         if let Some(cached) = self
             .cache
@@ -167,20 +186,22 @@ impl BingArchiveProvider {
         };
 
         let mut seen = HashSet::new();
-        let mut items: Vec<WallpaperItem> = resp
+        let mut entries: Vec<ArchiveEntry> = resp
             .images
             .into_iter()
-            .map(Self::build_item)
-            .filter(|item| seen.insert(item.key.clone()))
+            .filter_map(Self::build_entry)
+            .filter(|entry| seen.insert(entry.item.key.clone()))
             .collect();
         // Ensure newest-first ordering inside each month even if upstream order changes.
-        items.sort_by(|a, b| b.id.cmp(&a.id));
+        entries.sort_by(|a, b| b.item.id.cmp(&a.item.id));
 
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(month_key, items.clone(), Instant::now());
-        Ok((items, false))
+        if !entries.is_empty() {
+            self.cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(month_key, entries.clone(), Instant::now());
+        }
+        Ok((entries, false))
     }
 
     async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
@@ -189,16 +210,13 @@ impl BingArchiveProvider {
             (Some(y), Some(m)) => clamp_year_month(y, m, max_ym),
             _ => max_ym,
         };
-        let (all_items, from_cache) = self.fetch_month(requested.0, requested.1).await?;
-        let kw = query.keyword.trim().to_ascii_lowercase();
-        let items: Vec<WallpaperItem> = if kw.is_empty() {
-            all_items
-        } else {
-            all_items
-                .into_iter()
-                .filter(|item| item.title.to_ascii_lowercase().contains(&kw))
-                .collect()
-        };
+        let (entries, from_cache) = self.fetch_month(requested.0, requested.1).await?;
+        let kw = query.keyword.trim().to_lowercase();
+        let items: Vec<WallpaperItem> = entries
+            .into_iter()
+            .filter(|entry| kw.is_empty() || entry.search_text.contains(&kw))
+            .map(|entry| entry.item)
+            .collect();
         Ok(FeedPage {
             items,
             page: 1,

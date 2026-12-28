@@ -657,13 +657,16 @@ impl MainWindow {
                 .await;
 
             let _ = this.update(cx, |view, cx| {
-                // Ignore stale responses after rapid year/month switching.
+                // Ignore stale archive responses after rapid year/month switching.
                 if let Some(ym) = req_archive_ym
                     && ym != (view.archive_year, view.archive_month)
                 {
                     return;
                 }
-                view.loading = false;
+                let is_active = view.active_tab == tab;
+                if is_active {
+                    view.loading = false;
+                }
                 match result {
                     Ok(feed) => {
                         if append
@@ -685,14 +688,16 @@ impl MainWindow {
                     }
                     Err(err) => {
                         tracing::warn!(tab = ?tab, error = %err, "feed load failed");
-                        view.banner = Some(BannerMessage {
-                            kind: BannerKind::Error,
-                            text: err.user_message(),
-                            show_network_actions: err.is_network_or_proxy()
-                                || err.is_rate_limited()
-                                || (tab != NavTab::Local
-                                    && !matches!(err, app_core::CoreError::ApiKeyRequired(_))),
-                        });
+                        if is_active {
+                            view.banner = Some(BannerMessage {
+                                kind: BannerKind::Error,
+                                text: err.user_message(),
+                                show_network_actions: err.is_network_or_proxy()
+                                    || err.is_rate_limited()
+                                    || (tab != NavTab::Local
+                                        && !matches!(err, app_core::CoreError::ApiKeyRequired(_))),
+                            });
+                        }
                     }
                 }
                 cx.notify();
@@ -833,6 +838,7 @@ impl MainWindow {
             return;
         }
 
+        self.archive_picker = None;
         self.preview_request_id = self.preview_request_id.wrapping_add(1);
         let request_id = self.preview_request_id;
         self.preview_cache.update(cx, |cache, cx| {
@@ -906,6 +912,7 @@ impl MainWindow {
     }
 
     pub(crate) fn close_preview(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.archive_picker = None;
         self.preview_request_id = self.preview_request_id.wrapping_add(1);
         let had_preview = self.preview.take().is_some();
         if had_preview {
@@ -1772,6 +1779,7 @@ impl MainWindow {
         let (source_label, source_link, thumb_path) = if let Some(curr) = &snapshot.state.current {
             let label = match curr.entry.provider_id.as_str() {
                 "bing" => "Bing 每日",
+                "bing-archive" => "Bing 往期",
                 "wallhaven" => "Wallhaven",
                 "pexels" => "Pexels",
                 "unsplash" => "Unsplash",

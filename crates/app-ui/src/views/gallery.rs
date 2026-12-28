@@ -119,13 +119,15 @@ pub fn render_gallery(
         .child(list_el);
 
     if has_more {
-        let is_archive = view.active_tab == NavTab::BingArchive;
-        let max_ym = current_year_month();
-        let (prev_y, prev_m) =
-            shift_year_month(view.archive_year, view.archive_month, -1, max_ym);
         let btn_label: SharedString = if is_loading {
             "加载中...".into()
-        } else if is_archive {
+        } else if view.active_tab == NavTab::BingArchive {
+            let (prev_y, prev_m) = shift_year_month(
+                view.archive_year,
+                view.archive_month,
+                -1,
+                current_year_month(),
+            );
             format!("查看 {prev_y} 年 {prev_m} 月").into()
         } else {
             "加载更多".into()
@@ -580,7 +582,7 @@ fn render_empty_state(
         ),
         NavTab::BingArchive => (
             "暂无该月 Bing 壁纸",
-            "可切换其他年份或月份，或检查网络与代理设置后重试",
+            "可调整搜索关键词、切换其他年份或月份，或检查网络与代理设置后重试",
             Some("重新加载"),
             None,
         ),
