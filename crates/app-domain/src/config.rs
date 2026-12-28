@@ -73,7 +73,7 @@ impl RotationSource {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bing => "Bing 每日",
+            Self::Bing => "Bing",
             Self::Wallhaven => "Wallhaven 热门",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",

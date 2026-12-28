@@ -64,7 +64,6 @@ impl FeedGateway for FakeBackend {
                 }
                 self.bing_items.clone()
             }
-            FeedSource::BingArchive => Vec::new(),
             FeedSource::Wallhaven => {
                 vec![sample_item("wallhaven", "wh1", "Cyber Dawn", 3840, 2160)]
             }

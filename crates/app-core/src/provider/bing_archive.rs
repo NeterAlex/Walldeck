@@ -110,7 +110,7 @@ impl BingArchiveProvider {
             img.copyright
                 .split('(')
                 .next()
-                .unwrap_or("Bing 往期壁纸")
+                .unwrap_or("Bing 壁纸")
                 .trim()
                 .to_string()
         };
@@ -141,7 +141,7 @@ impl BingArchiveProvider {
                 fallback_full_url,
                 page_url: img.copyrightlink,
                 local_path: None,
-                category: Some("Bing 往期".to_string()),
+                category: Some("Bing".to_string()),
                 file_ext: "jpg".to_string(),
                 author_name: None,
                 author_url: None,
@@ -226,6 +226,16 @@ impl BingArchiveProvider {
     }
 }
 
+pub(crate) fn extract_ohr_id(url: &str) -> Option<&str> {
+    let after = url.split("OHR.").nth(1)?;
+    let end = after
+        .find("_UHD")
+        .or_else(|| after.find("_1920x1080"))
+        .or_else(|| after.find('&'))
+        .unwrap_or(after.len());
+    (end > 0).then_some(&after[..end])
+}
+
 pub fn clamp_year_month(year: i32, month: u32, max_ym: (i32, u32)) -> (i32, u32) {
     let m = month.clamp(1, 12);
     if (year, m) < BING_ARCHIVE_MIN_YM {
@@ -250,7 +260,7 @@ impl WallpaperProvider for BingArchiveProvider {
     }
 
     fn name(&self) -> &'static str {
-        "Bing 往期"
+        "Bing"
     }
 
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {

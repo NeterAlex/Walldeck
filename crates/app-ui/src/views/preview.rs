@@ -30,8 +30,7 @@ pub(crate) fn render_preview_overlay(
     let can_next = total > 1 && index + 1 < total;
 
     let provider_label = match item.provider_id.as_str() {
-        "bing" => "Bing 每日",
-        "bing-archive" => "Bing 往期",
+        "bing" | "bing-archive" => "Bing",
         "wallhaven" => "Wallhaven",
         "pexels" => "Pexels",
         "unsplash" => "Unsplash",

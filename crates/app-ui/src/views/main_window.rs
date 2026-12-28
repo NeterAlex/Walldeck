@@ -60,7 +60,6 @@ pub(crate) enum ArchivePickerKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavTab {
     Bing,
-    BingArchive,
     Wallhaven,
     Pexels,
     Unsplash,
@@ -73,7 +72,6 @@ pub enum NavTab {
 impl NavTab {
     pub const ALL: &'static [Self] = &[
         Self::Bing,
-        Self::BingArchive,
         Self::Wallhaven,
         Self::Pexels,
         Self::Unsplash,
@@ -85,8 +83,7 @@ impl NavTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bing => "Bing 每日",
-            Self::BingArchive => "Bing 往期",
+            Self::Bing => "Bing",
             Self::Wallhaven => "Wallhaven",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
@@ -100,7 +97,6 @@ impl NavTab {
     pub fn id_str(self) -> &'static str {
         match self {
             Self::Bing => "tab-bing",
-            Self::BingArchive => "tab-bing-archive",
             Self::Wallhaven => "tab-wallhaven",
             Self::Pexels => "tab-pexels",
             Self::Unsplash => "tab-unsplash",
@@ -114,7 +110,6 @@ impl NavTab {
     fn icon_path(self) -> &'static str {
         match self {
             Self::Bing => "icons/sparkles.svg",
-            Self::BingArchive => "icons/calendar.svg",
             Self::Wallhaven => "icons/images.svg",
             Self::Pexels => "icons/camera.svg",
             Self::Unsplash => "icons/compass.svg",
@@ -128,23 +123,14 @@ impl NavTab {
     pub fn is_feed(self) -> bool {
         matches!(
             self,
-            Self::Bing
-                | Self::BingArchive
-                | Self::Wallhaven
-                | Self::Pexels
-                | Self::Unsplash
-                | Self::Local
+            Self::Bing | Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
         )
     }
 
     fn supports_search(self) -> bool {
         matches!(
             self,
-            Self::BingArchive
-                | Self::Wallhaven
-                | Self::Pexels
-                | Self::Unsplash
-                | Self::Local
+            Self::Bing | Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
         )
     }
 }
@@ -553,7 +539,7 @@ impl MainWindow {
     }
 
     pub fn load_next_page(&mut self, cx: &mut Context<Self>) {
-        if self.active_tab == NavTab::BingArchive {
+        if self.active_tab == NavTab::Bing {
             self.step_archive_month(-1, cx);
             return;
         }
@@ -581,17 +567,17 @@ impl MainWindow {
         let (clamped_y, clamped_m) = clamp_year_month(year, month, max_ym);
         self.archive_picker = None;
         if (clamped_y, clamped_m) == (self.archive_year, self.archive_month)
-            && self.pages.contains_key(&NavTab::BingArchive)
+            && self.pages.contains_key(&NavTab::Bing)
         {
             cx.notify();
             return;
         }
         self.archive_year = clamped_y;
         self.archive_month = clamped_m;
-        self.pages.remove(&NavTab::BingArchive);
+        self.pages.remove(&NavTab::Bing);
         self.gallery_scroll
             .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
-        self.load_tab(NavTab::BingArchive, 1, false, cx);
+        self.load_tab(NavTab::Bing, 1, false, cx);
     }
 
     fn build_query(&self, tab: NavTab, page: u32, cx: &App) -> FeedQuery {
@@ -609,7 +595,7 @@ impl MainWindow {
         query.page = page.max(1);
         query.sorting = self.wallhaven_sorting;
         query.purity = cfg.wallhaven_purity;
-        if tab == NavTab::BingArchive {
+        if tab == NavTab::Bing {
             query.archive_year = Some(self.archive_year);
             query.archive_month = Some(self.archive_month);
         }
@@ -628,7 +614,7 @@ impl MainWindow {
             return;
         }
         let query = self.build_query(tab, page, cx);
-        let req_archive_ym = (tab == NavTab::BingArchive)
+        let req_archive_ym = (tab == NavTab::Bing)
             .then_some((self.archive_year, self.archive_month));
         let service = self.service.clone();
         self.loading = true;
@@ -644,7 +630,6 @@ impl MainWindow {
                     service.fetch(
                         match tab {
                             NavTab::Bing => FeedSource::Bing,
-                            NavTab::BingArchive => FeedSource::BingArchive,
                             NavTab::Wallhaven => FeedSource::Wallhaven,
                             NavTab::Pexels => FeedSource::Pexels,
                             NavTab::Unsplash => FeedSource::Unsplash,
@@ -1625,7 +1610,6 @@ impl MainWindow {
         );
         for tab in [
             NavTab::Bing,
-            NavTab::BingArchive,
             NavTab::Wallhaven,
             NavTab::Pexels,
             NavTab::Unsplash,
@@ -1778,8 +1762,7 @@ impl MainWindow {
         let snapshot = self.service.snapshot();
         let (source_label, source_link, thumb_path) = if let Some(curr) = &snapshot.state.current {
             let label = match curr.entry.provider_id.as_str() {
-                "bing" => "Bing 每日",
-                "bing-archive" => "Bing 往期",
+                "bing" | "bing-archive" => "Bing",
                 "wallhaven" => "Wallhaven",
                 "pexels" => "Pexels",
                 "unsplash" => "Unsplash",
@@ -2033,10 +2016,9 @@ impl MainWindow {
     ) -> impl IntoElement {
         let is_settings = self.active_tab == NavTab::Settings;
         let show_sorting = self.active_tab == NavTab::Wallhaven;
-        let show_archive_pager = self.active_tab == NavTab::BingArchive;
+        let show_archive_pager = self.active_tab == NavTab::Bing;
         let show_search = self.active_tab.supports_search();
-        let show_screen_filter = self.active_tab.is_feed()
-            && !matches!(self.active_tab, NavTab::Bing | NavTab::BingArchive);
+        let show_screen_filter = self.active_tab.is_feed() && self.active_tab != NavTab::Bing;
         let show_kbd_hint = f32::from(window.viewport_size().width) >= 1060.0;
 
         let mut left = div()
@@ -2711,9 +2693,9 @@ impl MainWindow {
     ) -> impl IntoElement {
         let max_ym = current_year_month();
         let left_offset = if self.sidebar_collapsed {
-            px(136.0)
+            px(100.0)
         } else {
-            px(96.0)
+            px(60.0)
         };
 
         let mut grid = div().flex().flex_col().gap(px(4.0));
@@ -2897,7 +2879,7 @@ impl Render for MainWindow {
         };
         panel = panel.child(body);
 
-        if self.active_tab == NavTab::BingArchive
+        if self.active_tab == NavTab::Bing
             && let Some(kind) = self.archive_picker
         {
             panel = panel.child(self.render_archive_picker(kind, tokens, cx));

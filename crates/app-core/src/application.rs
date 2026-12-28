@@ -6,12 +6,14 @@ use std::time::Instant;
 use app_domain::{
     AppConfig, AppError, AppPaths, AppState, ConfigRepository, FeedSource, HistoryRecord,
     MonitorInfo, RotationSource, StateRepository, SystemActions, ThemeTone, WallpaperEntry,
-    WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget, now_epoch_secs,
+    WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget, current_year_month,
+    now_epoch_secs,
 };
 
 use crate::cache::{CacheStats, DiskCache, EvictionReport};
 use crate::http::{NetRuntime, ProxyConfig, build_reqwest_client};
 use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
+use crate::provider::bing_archive::extract_ohr_id;
 use crate::provider::{
     BingArchiveProvider, BingProvider, LocalFolderProvider, PexelsProvider, UnsplashProvider,
     WallhavenProvider, WallpaperProvider,
@@ -82,16 +84,106 @@ impl FeedGateway for ProviderGateway {
         let query = query.clone();
         match source {
             FeedSource::Bing => {
-                let provider = self.bing.clone();
-                let query = query.clone();
-                self.net
-                    .block_on(async move { provider.fetch_featured(&query).await })?
-            }
-            FeedSource::BingArchive => {
-                let provider = self.bing_archive.clone();
-                let query = query.clone();
-                self.net
-                    .block_on(async move { provider.fetch_featured(&query).await })?
+                let official = self.bing.clone();
+                let Some((year, month)) = query.archive_year.zip(query.archive_month) else {
+                    // Auto-rotation leaves year/month unset: stay strictly on official Bing.
+                    return self
+                        .net
+                        .block_on(async move { official.fetch_featured(&query).await })?;
+                };
+
+                let max_ym = current_year_month();
+                if (year, month) < max_ym {
+                    let archive = self.bing_archive.clone();
+                    return self
+                        .net
+                        .block_on(async move { archive.fetch_featured(&query).await })?;
+                }
+
+                // Current month: merge official Bing first for instant freshness, filling the
+                // rest of the month from the archive (falling back cleanly if either fails).
+                let archive = self.bing_archive.clone();
+                let official_for_join = official.clone();
+                let mut official_q = query.clone();
+                official_q.page = 1;
+                official_q.keyword.clear();
+                let archive_q = query.clone();
+                let (official_res, archive_res) = self.net.block_on(async move {
+                    tokio::join!(
+                        official_for_join.fetch_featured(&official_q),
+                        archive.fetch_featured(&archive_q)
+                    )
+                })?;
+                let kw = query.keyword.trim().to_lowercase();
+                let filter_official = |items: Vec<CoreWallpaperItem>| -> Vec<CoreWallpaperItem> {
+                    if kw.is_empty() {
+                        items
+                    } else {
+                        items
+                            .into_iter()
+                            .filter(|item| item.title.to_lowercase().contains(&kw))
+                            .collect()
+                    }
+                };
+                match (official_res, archive_res) {
+                    (Ok(off_page), Ok(arch_page)) => {
+                        let mut seen_ids = HashSet::new();
+                        let mut merged = Vec::new();
+                        for item in filter_official(off_page.items) {
+                            let dedup_id = extract_ohr_id(&item.full_url)
+                                .unwrap_or(&item.key)
+                                .to_string();
+                            if seen_ids.insert(dedup_id) {
+                                merged.push(item);
+                            }
+                        }
+                        for item in arch_page.items {
+                            let dedup_id = extract_ohr_id(&item.full_url)
+                                .unwrap_or(&item.key)
+                                .to_string();
+                            if seen_ids.insert(dedup_id) {
+                                merged.push(item);
+                            }
+                        }
+                        Ok(FeedPage {
+                            items: merged,
+                            page: 1,
+                            has_more: arch_page.has_more,
+                            from_cache: off_page.from_cache && arch_page.from_cache,
+                        })
+                    }
+                    (Ok(off_page), Err(arch_err)) => {
+                        tracing::warn!(
+                            error = %arch_err,
+                            "Bing archive unavailable for current month; falling back to official feed"
+                        );
+                        let mut items = filter_official(off_page.items);
+                        let mut p2_q = query.clone();
+                        p2_q.page = 2;
+                        p2_q.keyword.clear();
+                        let official_p2 = official.clone();
+                        if let Ok(Ok(p2)) = self
+                            .net
+                            .block_on(async move { official_p2.fetch_featured(&p2_q).await })
+                        {
+                            let mut seen: HashSet<String> =
+                                items.iter().map(|i| i.key.clone()).collect();
+                            for item in filter_official(p2.items) {
+                                if seen.insert(item.key.clone()) {
+                                    items.push(item);
+                                }
+                            }
+                        }
+                        Ok(FeedPage {
+                            items,
+                            page: 1,
+                            has_more: true,
+                            from_cache: off_page.from_cache,
+                        })
+                    }
+                    (Err(_), Ok(arch_page)) => Ok(arch_page),
+                    (Err(off_err), Err(_)) => Err(off_err),
+                }
             }
             FeedSource::Wallhaven => {
                 let provider = self.wallhaven.clone();

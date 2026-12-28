@@ -68,7 +68,6 @@ pub enum ThemeTone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FeedSource {
     Bing,
-    BingArchive,
     Wallhaven,
     Pexels,
     Unsplash,

@@ -83,7 +83,7 @@ impl BingProvider {
             img.copyright
                 .split('(')
                 .next()
-                .unwrap_or("Bing 每日壁纸")
+                .unwrap_or("Bing 壁纸")
                 .trim()
                 .to_string()
         };
@@ -100,7 +100,7 @@ impl BingProvider {
             fallback_full_url: Some(fallback_url),
             page_url: img.copyrightlink,
             local_path: None,
-            category: Some("Bing 每日".to_string()),
+            category: Some("Bing".to_string()),
             file_ext: "jpg".to_string(),
             author_name: None,
             author_url: None,
@@ -159,7 +159,7 @@ impl WallpaperProvider for BingProvider {
     }
 
     fn name(&self) -> &'static str {
-        "Bing 每日"
+        "Bing"
     }
 
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {

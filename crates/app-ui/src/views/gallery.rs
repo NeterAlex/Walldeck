@@ -121,7 +121,7 @@ pub fn render_gallery(
     if has_more {
         let btn_label: SharedString = if is_loading {
             "加载中...".into()
-        } else if view.active_tab == NavTab::BingArchive {
+        } else if view.active_tab == NavTab::Bing {
             let (prev_y, prev_m) = shift_year_month(
                 view.archive_year,
                 view.archive_month,
@@ -575,13 +575,7 @@ fn render_empty_state(
     let fg = tokens.text;
     let (title, desc, action_label, action_tab) = match view.active_tab {
         NavTab::Bing => (
-            "暂无 Bing 每日壁纸",
-            "请检查网络连接或代理设置后点击重试",
-            Some("重新加载"),
-            None,
-        ),
-        NavTab::BingArchive => (
-            "暂无该月 Bing 壁纸",
+            "暂无 Bing 壁纸",
             "可调整搜索关键词、切换其他年份或月份，或检查网络与代理设置后重试",
             Some("重新加载"),
             None,
@@ -613,13 +607,13 @@ fn render_empty_state(
         NavTab::Favorites => (
             "收藏夹还是空的",
             "浏览图库时点击「收藏」即可保存到这里",
-            Some("浏览 Bing 每日"),
+            Some("浏览 Bing"),
             Some(NavTab::Bing),
         ),
         NavTab::History => (
             "暂无应用历史",
             "应用过壁纸后，最近 50 条记录会保留在这里以便快速回退",
-            Some("浏览 Bing 每日"),
+            Some("浏览 Bing"),
             Some(NavTab::Bing),
         ),
         NavTab::Settings => ("", "", None, None),
