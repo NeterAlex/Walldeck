@@ -30,9 +30,11 @@ pub fn backdrop_to_window_bg(mode: WindowBackdropMode) -> WindowBackgroundAppear
         WindowBackdropMode::None => WindowBackgroundAppearance::Opaque,
         WindowBackdropMode::Mica => WindowBackgroundAppearance::MicaBackdrop,
         WindowBackdropMode::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
-        // Use Transparent so GPUI does not invoke legacy SetWindowCompositionAttribute;
-        // official Win11 DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) is set right below.
-        WindowBackdropMode::Acrylic => WindowBackgroundAppearance::Transparent,
+        // Use `MicaBackdrop` (not `Transparent`) so GPUI keeps the premultiplied
+        // DirectComposition swapchain without calling legacy
+        // `SetWindowCompositionAttribute(ACCENT_ENABLE_TRANSPARENTGRADIENT)`, which
+        // overrides `DWMSBT_TRANSIENTWINDOW` (system Acrylic) set immediately below.
+        WindowBackdropMode::Acrylic => WindowBackgroundAppearance::MicaBackdrop,
     }
 }
 
@@ -68,8 +70,8 @@ pub fn apply_window_backdrop(mode: WindowBackdropMode, is_dark: bool, window: &m
 pub fn root_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.62),
-        WindowBackdropMode::Acrylic => base.alpha(0.46),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.08),
+        WindowBackdropMode::Acrylic => base.alpha(0.08),
     }
 }
 
@@ -84,8 +86,8 @@ pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
 pub fn panel_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.78),
-        WindowBackdropMode::Acrylic => base.alpha(0.64),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.52),
+        WindowBackdropMode::Acrylic => base.alpha(0.36),
     }
 }
 

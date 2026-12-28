@@ -4,8 +4,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DwmSetWindowAttribute,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
+use windows::Win32::UI::Controls::MARGINS;
 
 use crate::PlatformError;
 
@@ -28,13 +29,34 @@ impl BackdropKind {
     }
 }
 
-/// Applies a Windows 11 system backdrop via `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`.
-/// Reserved for Phase 2 visual enhancement.
+/// Applies a Windows 11 system backdrop via `DwmExtendFrameIntoClientArea` and
+/// `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`.
 pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), PlatformError> {
     if hwnd_raw == 0 {
         return Err(PlatformError::InvalidWindowHandle);
     }
     let hwnd = HWND(hwnd_raw as *mut c_void);
+    let margins = if kind == BackdropKind::None {
+        // Keep a 1px top inset so frameless Win11 windows retain native shadow/rounding.
+        MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 1,
+            cyBottomHeight: 0,
+        }
+    } else {
+        MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        }
+    };
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.map_err(|e| PlatformError::Win32 {
+        context: "DwmExtendFrameIntoClientArea",
+        message: e.to_string(),
+    })?;
+
     let value = kind.to_win32();
     unsafe {
         DwmSetWindowAttribute(
