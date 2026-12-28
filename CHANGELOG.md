@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/NeterAlex/Walldeck/compare/v0.4.1...v0.5.0) (2026-12-28)
+
+
+### ✨ 新功能
+
+* add monthly Bing archive page with year-month pager ([b546657](https://github.com/NeterAlex/Walldeck/commit/b54665710b5ebdd30a4da9de0c80cfec71d751c9))
+
+
+### 🐛 问题修复
+
+* harden Bing archive search, thumbnail fallback, and tab races ([c26bf52](https://github.com/NeterAlex/Walldeck/commit/c26bf5234f75445a492d8d2542afebdb56c88f33))
+
 ## [0.4.1](https://github.com/NeterAlex/Walldeck/compare/v0.4.0...v0.4.1) (2026-12-28)
 
 
