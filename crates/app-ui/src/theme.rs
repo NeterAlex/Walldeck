@@ -78,3 +78,42 @@ pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
         WindowBackdropMode::Acrylic => base.alpha(0.45),
     }
 }
+
+/// Semantic colors used by the compact gallery shell.
+#[derive(Debug, Clone, Copy)]
+pub struct FluentTokens {
+    pub sidebar: Hsla,
+    pub canvas: Hsla,
+    pub surface: Hsla,
+    pub border: Hsla,
+    pub hover: Hsla,
+    pub accent: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+}
+
+pub fn fluent_tokens(mode: ThemeMode) -> FluentTokens {
+    if resolve_is_dark(mode) {
+        FluentTokens {
+            sidebar: gpui_kit::rgba(0x202020ff).into(),
+            canvas: gpui_kit::rgba(0x181818ff).into(),
+            surface: gpui_kit::rgba(0x272727ff).into(),
+            border: gpui_kit::rgba(0xffffff14).into(),
+            hover: gpui_kit::rgba(0xffffff0f).into(),
+            accent: gpui_kit::rgba(0x60cdffff).into(),
+            text: gpui_kit::rgba(0xf3f3f3ff).into(),
+            muted: gpui_kit::rgba(0xa0a0a0ff).into(),
+        }
+    } else {
+        FluentTokens {
+            sidebar: gpui_kit::rgba(0xf3f3f3ff).into(),
+            canvas: gpui_kit::rgba(0xfafafaff).into(),
+            surface: gpui_kit::rgba(0xffffffff).into(),
+            border: gpui_kit::rgba(0x00000013).into(),
+            hover: gpui_kit::rgba(0x0000000a).into(),
+            accent: gpui_kit::rgba(0x0067c0ff).into(),
+            text: gpui_kit::rgba(0x1a1a1aff).into(),
+            muted: gpui_kit::rgba(0x616161ff).into(),
+        }
+    }
+}

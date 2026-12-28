@@ -5,22 +5,23 @@ use gpui_kit::base::v_virtual_list;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Context, InteractiveElement as _, ObjectFit, ParentElement as _, SharedString,
+    Context, InteractiveElement as _, ObjectFit, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
     div, img, px, size,
 };
 
-use crate::views::main_window::{MainWindow, NavTab};
+use crate::theme::FluentTokens;
+use crate::views::main_window::{MainWindow, NavTab, ui_tooltip};
 
-const SIDEBAR_WIDTH_PX: f32 = 216.0;
-const CONTENT_PADDING_PX: f32 = 40.0;
-const CARD_GAP_PX: f32 = 16.0;
-const MIN_CARD_WIDTH_PX: f32 = 250.0;
-const CARD_FOOTER_HEIGHT_PX: f32 = 78.0;
+const SIDEBAR_WIDTH_PX: f32 = 164.0;
+const CONTENT_PADDING_PX: f32 = 24.0;
+const CARD_GAP_PX: f32 = 8.0;
+const MIN_CARD_WIDTH_PX: f32 = 240.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
     window: &mut Window,
+    tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
@@ -30,14 +31,15 @@ pub fn render_gallery(
         return render_empty_state(view, cx);
     }
 
-    let available_w = (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH_PX - CONTENT_PADDING_PX)
-        .max(MIN_CARD_WIDTH_PX);
+    let available_w =
+        (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH_PX - CONTENT_PADDING_PX)
+            .max(MIN_CARD_WIDTH_PX);
     let cols = (((available_w + CARD_GAP_PX) / (MIN_CARD_WIDTH_PX + CARD_GAP_PX)).floor() as usize)
         .clamp(1, 5);
     let card_w = ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(200.0);
     let aspect = view.target_card_aspect();
-    let img_h = (card_w / aspect).round().max(110.0);
-    let row_h = img_h + CARD_FOOTER_HEIGHT_PX + CARD_GAP_PX;
+    let img_h = (card_w / aspect).round();
+    let row_h = img_h + CARD_GAP_PX;
     let row_count = items.len().div_ceil(cols);
 
     // Precompute row sizes for `v_virtual_list`.
@@ -72,7 +74,7 @@ pub fn render_gallery(
                     .gap(px(CARD_GAP_PX));
 
                 for item in slice {
-                    row_div = row_div.child(render_card(this, item, card_w, img_h, cx));
+                    row_div = row_div.child(render_card(this, item, card_w, img_h, tokens, cx));
                 }
                 // Fill trailing empty slots so cards keep uniform widths.
                 for pad in slice.len()..cols {
@@ -95,26 +97,25 @@ pub fn render_gallery(
         .flex_1()
         .min_h_0()
         .w_full()
+        .p_3()
         .child(list_el);
 
     if has_more {
         wrapper = wrapper.child(
-            div()
-                .w_full()
-                .pt_2()
-                .pb_1()
-                .flex()
-                .justify_center()
-                .child(
-                    Button::new("load-more-btn")
-                        .outline()
-                        .small()
-                        .label(if is_loading { "加载中..." } else { "加载更多" })
-                        .disabled(is_loading)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.load_next_page(cx);
-                        })),
-                ),
+            div().w_full().pt_1().pb_1().flex().justify_center().child(
+                Button::new("load-more-btn")
+                    .outline()
+                    .small()
+                    .label(if is_loading {
+                        "加载中..."
+                    } else {
+                        "加载更多"
+                    })
+                    .disabled(is_loading)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.load_next_page(cx);
+                    })),
+            ),
         );
     }
 
@@ -126,6 +127,7 @@ fn render_card(
     item: &WallpaperItem,
     card_w: f32,
     img_h: f32,
+    tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
@@ -133,30 +135,29 @@ fn render_card(
     let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();
-    let badge = item.resolution_badge();
+    let badge = match item.resolution_badge() {
+        "5K" => "4K",
+        "UWQHD" => "超宽",
+        "HD" => "",
+        resolution => resolution,
+    };
     let dims = item.dimensions_label();
     let key = item.key.clone();
     let item_for_apply = item.clone();
     let item_for_fav = item.clone();
     let key_for_ban = item.key.clone();
     let border_color = if is_current {
-        cx.theme().primary
+        tokens.accent
     } else {
-        cx.theme().border
+        tokens.border
     };
-    let card_bg = cx.theme().background;
-    let muted_bg = cx.theme().muted;
-    let fg = cx.theme().foreground;
-    let muted_fg = cx.theme().muted_foreground;
-    let primary_fg = cx.theme().primary_foreground;
-    let primary_bg = cx.theme().primary;
 
     let preview = if let Some(path) = thumb_path {
         div()
             .relative()
             .w_full()
             .h(px(img_h))
-            .bg(muted_bg)
+            .bg(tokens.surface)
             .overflow_hidden()
             .child(
                 img(path)
@@ -170,158 +171,223 @@ fn render_card(
             .relative()
             .w_full()
             .h(px(img_h))
-            .bg(muted_bg)
+            .bg(tokens.surface)
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(Icon::new(IconName::Loader).small().text_color(muted_fg))
-                    .child(div().text_xs().text_color(muted_fg).child("缩略图加载中")),
-            )
+            .child(Icon::new(IconName::Loader).small().text_color(tokens.muted))
     };
-
-    let preview_with_badges = preview
-        .child(
-            div()
-                .absolute()
-                .top_2()
-                .left_2()
-                .px_2()
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .bg(gpui_kit::rgba(0x0f172acc))
-                .text_xs()
-                .text_color(gpui_kit::rgba(0xf8fafcff))
-                .child(format!("{badge} · {dims}")),
-        )
-        .when_some(is_current.then_some(()), |d, ()| {
-            d.child(
-                div()
-                    .absolute()
-                    .top_2()
-                    .right_2()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(primary_bg)
-                    .text_xs()
-                    .text_color(primary_fg)
-                    .child("当前"),
-            )
-        });
 
     let apply_id = SharedString::from(format!("apply-{key}"));
     let fav_id = SharedString::from(format!("fav-{key}"));
     let ban_id = SharedString::from(format!("ban-{key}"));
     let card_id = SharedString::from(format!("card-{key}"));
-
-    div()
+    let mut card = div()
+        .relative()
+        .group("wallpaper-card")
         .id(card_id)
         .w(px(card_w))
+        .h(px(img_h))
         .flex_1()
+        .min_w_0()
         .rounded(px(8.0))
         .border_1()
         .border_color(border_color)
-        .bg(card_bg)
+        .bg(tokens.surface)
         .overflow_hidden()
-        .flex()
-        .flex_col()
         .test_support()
-        .child(preview_with_badges)
-        .child(
+        .hover(|style| style.border_color(tokens.muted))
+        .child(preview);
+
+    if !badge.is_empty() {
+        card = card.child(
             div()
-                .h(px(CARD_FOOTER_HEIGHT_PX))
-                .px_3()
-                .py_2()
+                .absolute()
+                .top_2()
+                .left_2()
+                .px(px(5.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(gpui_kit::rgba(0x101216bf))
+                .text_size(px(10.0))
+                .text_color(gpui_kit::rgba(0xf8fafcff))
+                .child(badge),
+        );
+    }
+
+    if is_fav {
+        card = card.child(
+            div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .size(px(18.0))
+                .rounded(px(4.0))
+                .bg(gpui_kit::rgba(0x101216a8))
                 .flex()
-                .flex_col()
-                .justify_between()
+                .items_center()
+                .justify_center()
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(fg)
-                                .truncate()
-                                .child(item.title.clone()),
-                        )
-                        .when_some(item.author_name.clone(), |d, author| {
-                            let src = match item.provider_id.as_str() {
-                                "pexels" => "Pexels",
-                                "unsplash" => "Unsplash",
-                                _ => item.provider_id.as_str(),
-                            };
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("attr-{key}")))
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .truncate()
-                                    .test_support()
-                                    .aria_label(format!("Photo by {author} · {src}"))
-                                    .child(format!("Photo by {author} · {src}")),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            Button::new(apply_id)
-                                .primary()
-                                .xsmall()
-                                .label("应用")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.on_click_apply_item(item_for_apply.clone(), cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new(fav_id)
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(if is_fav {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        })
-                                        .label(if is_fav { "已收藏" } else { "收藏" })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_favorite_item(item_for_fav.clone(), cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new(ban_id)
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Ban)
-                                        .label("拉黑")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.blacklist_item(&key_for_ban, cx);
-                                        })),
-                                ),
-                        ),
+                    Icon::new(IconName::StarFill)
+                        .xsmall()
+                        .text_color(gpui_kit::rgba(0xf59e0bff)),
                 ),
-        )
-        .into_any_element()
+        );
+    }
+
+    let mut details = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(44.0))
+        .px(px(8.0))
+        .bg(gpui_kit::rgba(0x101216d9))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .opacity(0.0)
+        .group_hover("wallpaper-card", |style| style.opacity(1.0));
+
+    let mut metadata = div().flex().flex_col().min_w_0().gap(px(1.0)).child(
+        div()
+            .text_size(px(11.0))
+            .text_color(gpui_kit::rgba(0xf8fafae6))
+            .child(dims),
+    );
+    if let Some(author) = item.author_name.clone() {
+        let provider = match item.provider_id.as_str() {
+            "pexels" => "Pexels",
+            "unsplash" => "Unsplash",
+            _ => item.provider_id.as_str(),
+        };
+        let attribution = format!("Photo by {author} · {provider}");
+        metadata = metadata.child(
+            div()
+                .id(SharedString::from(format!("attr-{key}")))
+                .text_size(px(10.0))
+                .text_color(gpui_kit::rgba(0xf8fafab8))
+                .truncate()
+                .test_support()
+                .aria_label(attribution.clone())
+                .child(attribution),
+        );
+    }
+
+    let apply = div()
+        .id(apply_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label("设为壁纸")
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(5.0))
+        .bg(gpui_kit::rgba(0xf8fafaff))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(px(11.0))
+        .text_color(gpui_kit::rgba(0x1a1a1aff))
+        .tooltip(ui_tooltip("设为壁纸"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.on_click_apply_item(item_for_apply.clone(), cx);
+        }))
+        .child(Icon::default().path("icons/monitor.svg").xsmall())
+        .child("应用");
+
+    let fav_action = div()
+        .id(fav_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label(if is_fav { "取消收藏" } else { "收藏" })
+        .size(px(24.0))
+        .rounded(px(5.0))
+        .bg(gpui_kit::rgba(0x26303bd9))
+        .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip(if is_fav { "取消收藏" } else { "收藏" }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_favorite_item(item_for_fav.clone(), cx);
+        }))
+        .child(
+            Icon::new(if is_fav {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            })
+            .xsmall()
+            .text_color(gpui_kit::rgba(0xf8fafaff)),
+        );
+
+    let ban_action = div()
+        .id(ban_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label("拉黑壁纸")
+        .size(px(24.0))
+        .rounded(px(5.0))
+        .bg(gpui_kit::rgba(0x26303bd9))
+        .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip("拉黑"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.blacklist_item(&key_for_ban, cx);
+        }))
+        .child(
+            Icon::new(IconName::Ban)
+                .xsmall()
+                .text_color(gpui_kit::rgba(0xf8fafaff)),
+        );
+
+    let mut actions = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(apply)
+        .child(fav_action)
+        .child(ban_action);
+    let source_url = (!item.page_url.is_empty())
+        .then(|| item.page_url.clone())
+        .or_else(|| item.author_url.clone());
+    if let Some(url) = source_url {
+        actions = actions.child(
+            div()
+                .id(SharedString::from(format!("source-{key}")))
+                .role(Role::Button)
+                .test_support()
+                .aria_label("查看出处")
+                .size(px(24.0))
+                .rounded(px(5.0))
+                .bg(gpui_kit::rgba(0x26303bd9))
+                .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(ui_tooltip("查看出处"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_attribution_url(&url, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .text_color(gpui_kit::rgba(0xf8fafaff))
+                        .child("↗"),
+                ),
+        );
+    }
+
+    details = details.child(metadata).child(actions);
+    card = card.child(details);
+    card.into_any_element()
 }
 
 fn render_empty_state(

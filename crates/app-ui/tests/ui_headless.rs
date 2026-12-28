@@ -570,7 +570,7 @@ async fn phase2_byok_attribution_and_backdrop_settings(cx: &mut TestAppContext) 
         // Scroll down the settings container so the Appearance section enters the viewport.
         window.scroll(
             "settings-scroll",
-            ScrollDelta::Lines(point(0.0, -30.0)),
+            ScrollDelta::Lines(point(0.0, -15.0)),
             cx,
         );
         window.click("backdrop-mode-Mica", cx);

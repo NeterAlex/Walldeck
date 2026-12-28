@@ -13,18 +13,23 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
+use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
 
-pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_kit::AnyElement {
+pub fn render_settings(
+    view: &MainWindow,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
     let cfg = view.config_snapshot();
     let stats = view.cache_stats.clone();
     let (l1_entries, l1_bytes) = view.l1_stats(cx);
-    let fg = cx.theme().foreground;
-    let muted_fg = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    let card_bg = cx.theme().background;
+    let fg = tokens.text;
+    let muted_fg = tokens.muted;
+    let border = tokens.border;
+    let card_bg = tokens.surface;
 
     let section = |title: &'static str, body: gpui_kit::Div| {
         div()
@@ -145,7 +150,7 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
 
     // --- Cache section ---
     let cache_sec = section(
-        "缓存与磁盘占用",
+        "存储与缓存",
         div()
             .flex()
             .flex_col()
@@ -611,10 +616,10 @@ pub fn render_settings(view: &MainWindow, cx: &mut Context<MainWindow>) -> gpui_
                 .gap_4()
                 .child(rotation_sec)
                 .child(cache_sec)
+                .child(system_sec)
                 .child(wh_sec)
                 .child(local_sec)
-                .child(proxy_sec)
-                .child(system_sec),
+                .child(proxy_sec),
         )
         .into_any_element()
 }

@@ -15,7 +15,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, px,
 };
@@ -25,8 +25,8 @@ use crate::backend::SharedBackend;
 use crate::event_queue::WakeSender;
 use crate::image_cache::L1ImageCache;
 use crate::theme::{
-    apply_theme, apply_window_backdrop, resolve_is_dark, root_bg_with_backdrop,
-    sidebar_bg_with_backdrop,
+    FluentTokens, apply_theme, apply_window_backdrop, fluent_tokens, resolve_is_dark,
+    root_bg_with_backdrop, sidebar_bg_with_backdrop,
 };
 use crate::views::gallery::render_gallery;
 use crate::views::monitor_picker::render_monitor_picker;
@@ -101,6 +101,13 @@ impl NavTab {
             Self::Bing | Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
         )
     }
+
+    fn supports_search(self) -> bool {
+        matches!(
+            self,
+            Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +122,31 @@ pub struct BannerMessage {
     pub kind: BannerKind,
     pub text: String,
     pub show_network_actions: bool,
+}
+
+struct TooltipLabel {
+    text: SharedString,
+}
+
+impl Render for TooltipLabel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(5.0))
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .text_color(cx.theme().foreground)
+            .child(self.text.clone())
+    }
+}
+
+pub(crate) fn ui_tooltip(
+    text: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| TooltipLabel { text: text.into() }).into()
 }
 
 pub struct MainWindow {
@@ -166,6 +198,9 @@ impl MainWindow {
         let cache_stats = backend.cache_stats(&protected);
 
         let search_input = cx.new(|cx| InputState::new(window, cx));
+        search_input.update(cx, |state, cx| {
+            state.set_placeholder("搜索壁纸...", window, cx);
+        });
         let wallhaven_key_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
             s.set_value(cfg.wallhaven_api_key.clone(), window, cx);
@@ -217,6 +252,8 @@ impl MainWindow {
         subs.push(cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.reload_active_tab(cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
         }));
         subs.push(cx.subscribe(
@@ -994,172 +1031,315 @@ impl MainWindow {
         }
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let backdrop = self.config_snapshot().backdrop_mode;
-        let sidebar_bg = sidebar_bg_with_backdrop(cx.theme().sidebar, backdrop);
-        let border = cx.theme().border;
-        let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
-        let monitors = self.monitors_snapshot();
-        let mon_summary = if monitors.len() > 1 {
-            format!("{} 屏在线", monitors.len())
-        } else if let Some(m) = monitors.first() {
-            format!("{}×{} · {}", m.width, m.height, m.aspect_label())
-        } else {
-            "未检测到显示器".to_string()
-        };
-        let paused = self
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .scheduler
-            .paused;
-        let cfg = self.config_snapshot();
-        let rot_text = if !cfg.rotation_enabled {
-            "自动轮换已关闭"
-        } else if paused {
-            "自动轮换已暂停"
-        } else {
-            "自动轮换运行中"
-        };
+    fn render_sidebar(
+        &self,
+        backdrop: app_store::WindowBackdropMode,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sidebar_bg = sidebar_bg_with_backdrop(tokens.sidebar, backdrop);
+        let border = tokens.border;
+        let mut online = div().flex().flex_col().gap(px(2.0));
+        for tab in [
+            NavTab::Bing,
+            NavTab::Wallhaven,
+            NavTab::Pexels,
+            NavTab::Unsplash,
+        ] {
+            online = online.child(self.render_nav_item(tab, tokens, cx));
+        }
 
-        let mut nav = div().flex().flex_col().gap_1().flex_1();
-        for tab in NavTab::ALL {
-            let tab = *tab;
-            let active = self.active_tab == tab;
-            let btn = Button::new(tab.id_str())
-                .w_full()
-                .justify_start()
-                .icon(Icon::default().path(tab.icon_path()))
-                .label(tab.label())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.switch_tab(tab, cx);
-                }));
-            nav = nav.child(if active { btn.primary() } else { btn.ghost() });
+        let mut personal = div().flex().flex_col().gap(px(2.0));
+        for tab in [NavTab::Local, NavTab::Favorites, NavTab::History] {
+            personal = personal.child(self.render_nav_item(tab, tokens, cx));
         }
 
         div()
-            .w(px(216.0))
+            .w(px(164.0))
             .h_full()
             .bg(sidebar_bg)
             .border_r_1()
             .border_color(border)
-            .p_3()
+            .px_2()
+            .py_2()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_lg().text_color(fg).child("Walldeck"))
-                    .child(div().text_xs().text_color(muted_fg).child("Windows 11 静态壁纸")),
-            )
-            .child(nav)
-            .child(
-                div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(border)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(fg).child(mon_summary))
-                    .child(div().text_xs().text_color(muted_fg).child(rot_text)),
-            )
+            .gap(px(6.0))
+            .child(online)
+            .child(div().mx(px(6.0)).h(px(1.0)).bg(border))
+            .child(personal)
+            .child(div().flex_1())
+            .child(self.render_nav_item(NavTab::Settings, tokens, cx))
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let fg = cx.theme().foreground;
-        let show_search = self.active_tab.is_feed();
-
-        let mut right = div().flex().flex_row().items_center().gap_2();
-
-        if self.active_tab == NavTab::Wallhaven {
-            for s in WallhavenSorting::ALL {
-                let sorting = *s;
-                let active = self.wallhaven_sorting == sorting;
-                let btn = Button::new(SharedString::from(format!("toolbar-sort-{sorting:?}")))
-                    .xsmall()
-                    .label(s.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.wallhaven_sorting = sorting;
-                        this.load_tab(NavTab::Wallhaven, 1, false, cx);
-                    }));
-                right = right.child(if active { btn.primary() } else { btn.ghost() });
-            }
-        }
-
-        if show_search {
-            right = right
-                .child(div().w(px(200.0)).child(Input::new(&self.search_input)))
-                .child(
-                    Button::new("toolbar-filter-screen")
-                        .xsmall()
-                        .label(if self.filter_by_screen {
-                            "按屏筛选: 开"
-                        } else {
-                            "按屏筛选: 关"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.filter_by_screen = !this.filter_by_screen;
-                            this.reload_active_tab(cx);
-                        })),
-                )
-                .child(
-                    Button::new("toolbar-refresh")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.reload_active_tab(cx);
-                        })),
-                );
-        }
-
-        right = right
-            .child(
-                Button::new("toolbar-prev")
-                    .ghost()
-                    .small()
-                    .label("上一张")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notify_controller(AppCommand::PrevWallpaper);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("toolbar-next")
-                    .outline()
-                    .small()
-                    .label("下一张")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notify_controller(AppCommand::NextWallpaper);
-                        cx.notify();
-                    })),
-            );
+    fn render_nav_item(
+        &self,
+        tab: NavTab,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.active_tab == tab;
+        let icon_color = if active { tokens.accent } else { tokens.muted };
+        let tab_for_click = tab;
 
         div()
+            .id(tab.id_str())
+            .role(Role::Button)
+            .test_support()
+            .aria_label(tab.label())
             .w_full()
-            .pb_3()
+            .h(px(32.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .bg(if active {
+                tokens.hover
+            } else {
+                gpui_kit::rgba(0x00000000).into()
+            })
+            .hover(|style| style.bg(tokens.hover))
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
+            .gap(px(8.0))
+            .child(div().w(px(3.0)).h(px(14.0)).rounded(px(2.0)).bg(if active {
+                tokens.accent
+            } else {
+                gpui_kit::rgba(0x00000000).into()
+            }))
+            .child(
+                div()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::default()
+                            .path(tab.icon_path())
+                            .small()
+                            .text_color(icon_color),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(tokens.text)
+                    .child(tab.label()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.switch_tab(tab_for_click, cx);
+            }))
+    }
+
+    fn render_toolbar(&self, tokens: FluentTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_sorting = self.active_tab == NavTab::Wallhaven;
+        let show_search = self.active_tab.supports_search();
+        let show_screen_filter = self.active_tab.is_feed() && self.active_tab != NavTab::Bing;
+        let mut left = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .flex_1();
+
+        if show_sorting {
+            let mut segments = div()
+                .h(px(28.0))
+                .p(px(2.0))
+                .rounded(px(6.0))
+                .bg(tokens.hover)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(1.0));
+            for s in WallhavenSorting::ALL {
+                let sorting = *s;
+                let active = self.wallhaven_sorting == sorting;
+                let label = match sorting {
+                    WallhavenSorting::Toplist => "榜单",
+                    WallhavenSorting::Hot => "热门",
+                    WallhavenSorting::DateAdded => "最新",
+                    WallhavenSorting::Random => "随机",
+                };
+                segments = segments.child(
+                    div()
+                        .id(SharedString::from(format!("toolbar-sort-{sorting:?}")))
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label(label)
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(5.0))
+                        .bg(if active {
+                            tokens.surface
+                        } else {
+                            gpui_kit::rgba(0x00000000).into()
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            tokens.border
+                        } else {
+                            gpui_kit::rgba(0x00000000).into()
+                        })
+                        .text_size(px(12.0))
+                        .text_color(if active { tokens.text } else { tokens.muted })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.wallhaven_sorting = sorting;
+                            this.load_tab(NavTab::Wallhaven, 1, false, cx);
+                        })),
+                );
+            }
+            left = left.child(segments);
+        }
+
+        if show_search {
+            let has_search = !self.search_input.read(cx).value().is_empty();
+            let mut search = div()
+                .h(px(28.0))
+                .min_w(px(160.0))
+                .max_w(px(260.0))
+                .flex_1()
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .bg(tokens.surface)
+                .border_1()
+                .border_color(tokens.border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.search_input).xsmall()),
+                );
+            if has_search {
+                search = search.child(
+                    div()
+                        .id("toolbar-search-clear")
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label("清空搜索")
+                        .size(px(20.0))
+                        .rounded(px(4.0))
+                        .hover(|style| style.bg(tokens.hover))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(ui_tooltip("清空搜索"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.search_input.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                            });
+                            this.reload_active_tab(cx);
+                        }))
+                        .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
+                );
+            }
+            left = left.child(search);
+        }
+
+        let mut right = div().flex().flex_row().items_center().gap(px(4.0));
+        if show_screen_filter {
+            let monitors = self.monitors_snapshot();
+            let primary = monitors
+                .iter()
+                .find(|monitor| monitor.is_primary)
+                .or(monitors.first());
+            let aspect = primary
+                .map(|monitor| monitor.aspect_label())
+                .unwrap_or("16:9");
+            let filter_label = aspect;
+            let active = self.filter_by_screen;
+            right = right.child(
+                div()
+                    .id("toolbar-filter-screen")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(if active {
+                        "按当前屏幕比例筛选，已启用"
+                    } else {
+                        "按当前屏幕比例筛选，已关闭"
+                    })
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(if active {
+                        tokens.hover
+                    } else {
+                        gpui_kit::rgba(0x00000000).into()
+                    })
+                    .border_1()
+                    .border_color(if active { tokens.accent } else { tokens.border })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(12.0))
+                    .text_color(if active { tokens.accent } else { tokens.muted })
+                    .tooltip(ui_tooltip("按当前屏幕分辨率与比例筛选"))
+                    .child(Icon::default().path("icons/monitor.svg").xsmall())
+                    .child(filter_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filter_by_screen = !this.filter_by_screen;
+                        this.reload_active_tab(cx);
+                    })),
+            );
+        }
+
+        if self.active_tab.is_feed() {
+            right = right.child(
+                div()
+                    .id("toolbar-refresh")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("刷新")
+                    .size(px(28.0))
+                    .rounded(px(6.0))
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(ui_tooltip("刷新"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload_active_tab(cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::RefreshCw)
+                            .small()
+                            .text_color(tokens.muted),
+                    ),
+            );
+        }
+
+        div()
+            .w_full()
+            .h(px(42.0))
+            .px_3()
+            .border_b_1()
+            .border_color(tokens.border)
+            .flex()
+            .flex_row()
+            .items_center()
             .gap_3()
+            .child(left)
+            .child(right)
             .child(
                 div()
                     .id("active-tab-title")
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(self.active_tab.label())
-                    .text_xl()
-                    .text_color(fg)
-                    .child(self.active_tab.label()),
+                    .absolute()
+                    .size(px(1.0))
+                    .opacity(0.0),
             )
-            .child(right)
     }
 
     fn render_banner(&self, banner: &BannerMessage, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1255,96 +1435,288 @@ impl MainWindow {
             .child(actions)
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted_fg = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let (current_label, attr_link) = {
+    fn render_status_bar(&self, tokens: FluentTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let cfg = self.config_snapshot();
+        let monitors = self.monitors_snapshot();
+        let primary = monitors
+            .iter()
+            .find(|monitor| monitor.is_primary)
+            .or(monitors.first());
+        let monitor_label = primary.map_or_else(
+            || "未检测到显示器".to_string(),
+            |monitor| {
+                if monitors.len() > 1 {
+                    format!(
+                        "{} 屏 · {}×{}",
+                        monitors.len(),
+                        monitor.width,
+                        monitor.height
+                    )
+                } else {
+                    format!("{}×{}", monitor.width, monitor.height)
+                }
+            },
+        );
+        let (source_label, source_link) = {
             let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(curr) = &guard.state.current {
-                let text = if let Some(author) = &curr.entry.author_name {
-                    format!("当前：{} · Photo by {author}", curr.entry.title)
-                } else {
-                    format!("当前：{}", curr.entry.title)
+                let label = match curr.entry.provider_id.as_str() {
+                    "bing" => "Bing 每日",
+                    "wallhaven" => "Wallhaven",
+                    "pexels" => "Pexels",
+                    "unsplash" => "Unsplash",
+                    "local" => "本地图库",
+                    _ => "当前壁纸",
                 };
-                let link = curr
-                    .entry
-                    .author_url
-                    .clone()
-                    .or_else(|| (!curr.entry.page_url.is_empty()).then(|| curr.entry.page_url.clone()));
-                (text, link)
+                let link = (!curr.entry.page_url.is_empty())
+                    .then(|| curr.entry.page_url.clone())
+                    .or_else(|| curr.entry.author_url.clone());
+                (label.to_string(), link)
             } else {
-                ("当前：尚未应用壁纸".to_string(), None)
+                ("尚未应用壁纸".to_string(), None)
             }
         };
-        let (l1_count, l1_bytes) = self.l1_stats(cx);
+        let paused = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scheduler
+            .paused;
 
         let mut left = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
-            .child(current_label);
-        if let Some(url) = attr_link {
-            left = left.child(
-                Button::new("status-attribution-link")
-                    .ghost()
+            .gap(px(8.0))
+            .flex_1()
+            .min_w_0()
+            .child(
+                Icon::default()
+                    .path("icons/monitor.svg")
                     .xsmall()
-                    .label("查看出处")
+                    .text_color(tokens.muted),
+            )
+            .child(div().text_color(tokens.muted).child(monitor_label))
+            .child(div().text_color(tokens.muted).child("·"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(tokens.text)
+                    .child(source_label),
+            );
+        if let Some(url) = source_link {
+            left = left.child(
+                div()
+                    .id("status-attribution-link")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("查看出处")
+                    .size(px(22.0))
+                    .rounded(px(4.0))
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(ui_tooltip("查看出处"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_attribution_url(&url, cx);
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(tokens.muted)
+                            .child("↗"),
+                    ),
             );
         }
 
+        let rotation_label = if !cfg.rotation_enabled {
+            "轮换: 关".to_string()
+        } else if paused {
+            "轮换: 暂停".to_string()
+        } else {
+            let interval = match cfg.rotation_interval {
+                app_store::RotationInterval::Min15 => "15m",
+                app_store::RotationInterval::Min30 => "30m",
+                app_store::RotationInterval::Hour1 => "1h",
+                app_store::RotationInterval::Hour4 => "4h",
+                app_store::RotationInterval::Daily => "24h",
+            };
+            format!("轮换: {interval}")
+        };
+
         div()
             .w_full()
-            .pt_2()
+            .h(px(32.0))
+            .px_3()
             .border_t_1()
-            .border_color(border)
+            .border_color(tokens.border)
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .text_xs()
-            .text_color(muted_fg)
+            .gap_3()
+            .text_size(px(12.0))
+            .text_color(tokens.muted)
             .child(left)
-            .child(format!(
-                "L1 缓存：{l1_count} 张 ({}) · L2 缩略图：{}",
-                CacheStats::format_mb(l1_bytes as u64),
-                CacheStats::format_mb(self.cache_stats.thumb_bytes),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .id("status-rotation-toggle")
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label(if paused {
+                                "恢复自动轮换"
+                            } else if cfg.rotation_enabled {
+                                "关闭自动轮换"
+                            } else {
+                                "开启自动轮换"
+                            })
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .hover(|style| style.bg(tokens.hover))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .tooltip(ui_tooltip("切换自动轮换"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let cfg = this.config_snapshot();
+                                let paused = this
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .scheduler
+                                    .paused;
+                                if paused {
+                                    this.notify_controller(AppCommand::TogglePause);
+                                    if !cfg.rotation_enabled {
+                                        this.set_rotation_enabled(true, cx);
+                                    }
+                                } else {
+                                    this.set_rotation_enabled(!cfg.rotation_enabled, cx);
+                                }
+                            }))
+                            .child(
+                                Icon::default()
+                                    .path("icons/clock.svg")
+                                    .xsmall()
+                                    .text_color(tokens.muted),
+                            )
+                            .child(rotation_label),
+                    )
+                    .child(div().w(px(1.0)).h(px(16.0)).bg(tokens.border))
+                    .child(
+                        div()
+                            .id("toolbar-prev")
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label("上一张壁纸")
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .hover(|style| style.bg(tokens.hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(ui_tooltip("上一张"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notify_controller(AppCommand::PrevWallpaper);
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(IconName::ChevronLeft)
+                                    .xsmall()
+                                    .text_color(tokens.muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("toolbar-next")
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label("下一张壁纸")
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .hover(|style| style.bg(tokens.hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(ui_tooltip("下一张"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notify_controller(AppCommand::NextWallpaper);
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .xsmall()
+                                    .text_color(tokens.muted),
+                            ),
+                    ),
+            )
     }
 }
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let backdrop = self.config_snapshot().backdrop_mode;
-        let bg = root_bg_with_backdrop(cx.theme().background, backdrop);
-        let fg = cx.theme().foreground;
+        let config = self.config_snapshot();
+        let backdrop = config.backdrop_mode;
+        let tokens = fluent_tokens(config.theme_mode);
+        let bg = root_bg_with_backdrop(tokens.canvas, backdrop);
+        let fg = tokens.text;
         let banner = self.banner.clone();
         let picker_item = self.monitor_picker_item.clone();
         let monitors = self.monitors_snapshot();
 
         let body = if self.active_tab == NavTab::Settings {
-            render_settings(self, cx)
+            render_settings(self, tokens, cx)
         } else {
-            render_gallery(self, window, cx)
+            render_gallery(self, window, tokens, cx)
         };
 
-        let mut main_col = div()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .p_5()
-            .flex()
-            .flex_col()
-            .child(self.render_toolbar(cx));
+        let mut main_col = div().flex_1().h_full().min_w_0().flex().flex_col();
 
-        if let Some(b) = banner {
-            main_col = main_col.child(self.render_banner(&b, cx));
+        if self.active_tab.is_feed() {
+            main_col = main_col.child(self.render_toolbar(tokens, cx));
+        } else {
+            main_col = main_col.child(
+                div()
+                    .id("active-tab-title")
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(self.active_tab.label())
+                    .absolute()
+                    .size(px(1.0))
+                    .opacity(0.0),
+            );
         }
 
-        main_col = main_col.child(body).child(self.render_status_bar(cx));
+        if let Some(b) = banner {
+            main_col = main_col.child(div().mx_3().mt_2().child(self.render_banner(&b, cx)));
+        }
+
+        let body = if self.active_tab == NavTab::Settings {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .p_3()
+                .child(body)
+                .into_any_element()
+        } else {
+            body
+        };
+        main_col = main_col
+            .child(body)
+            .child(self.render_status_bar(tokens, cx));
 
         let mut root = div()
             .relative()
@@ -1353,7 +1725,7 @@ impl Render for MainWindow {
             .text_color(fg)
             .flex()
             .flex_row()
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(backdrop, tokens, cx))
             .child(main_col);
 
         if let Some(item) = picker_item {
