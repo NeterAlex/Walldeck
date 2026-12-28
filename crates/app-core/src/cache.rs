@@ -1,0 +1,379 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+
+use crate::http::NetRuntime;
+use crate::model::WallpaperItem;
+use crate::CoreError;
+
+const MAX_THUMB_WIDTH: u32 = 640;
+const THUMB_JPEG_QUALITY: u8 = 82;
+
+/// Deterministic 64-bit FNV-1a hex digest used for cache file names.
+pub fn stable_hash_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in input.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub thumb_bytes: u64,
+    pub thumb_count: usize,
+    pub original_bytes: u64,
+    pub original_count: usize,
+    pub protected_original_bytes: u64,
+}
+
+impl CacheStats {
+    pub fn total_bytes(&self) -> u64 {
+        self.thumb_bytes + self.original_bytes
+    }
+
+    pub fn format_mb(bytes: u64) -> String {
+        if bytes >= 1024 * 1024 * 1024 {
+            format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+        } else {
+            format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvictionReport {
+    pub removed_files: usize,
+    pub freed_bytes: u64,
+}
+
+/// Manages L2 disk thumbnails (`cache/thumbs/`) and L3 downloaded originals (`wallpapers/`).
+#[derive(Debug, Clone)]
+pub struct DiskCache {
+    pub thumbs_dir: PathBuf,
+    pub wallpapers_dir: PathBuf,
+}
+
+impl DiskCache {
+    pub fn new(thumbs_dir: PathBuf, wallpapers_dir: PathBuf) -> Self {
+        Self {
+            thumbs_dir,
+            wallpapers_dir,
+        }
+    }
+
+    pub fn thumb_path_for(&self, key: &str) -> PathBuf {
+        self.thumbs_dir
+            .join(format!("{}.jpg", stable_hash_hex(key)))
+    }
+
+    pub fn original_path_for(&self, key: &str, ext: &str) -> PathBuf {
+        let safe_ext = match ext.to_ascii_lowercase().as_str() {
+            "png" => "png",
+            "webp" => "webp",
+            _ => "jpg",
+        };
+        let sanitized: String = key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.wallpapers_dir
+            .join(format!("{sanitized}_{}.{safe_ext}", &stable_hash_hex(key)[..6]))
+    }
+
+    /// Returns an L2 cached thumbnail path, generating or downloading it if missing.
+    pub fn ensure_thumbnail(
+        &self,
+        net: &NetRuntime,
+        item: &WallpaperItem,
+        thumb_limit_bytes: u64,
+    ) -> Result<PathBuf, CoreError> {
+        let dest = self.thumb_path_for(&item.key);
+        if dest.is_file() {
+            touch_file(&dest);
+            return Ok(dest);
+        }
+
+        if let Some(local_src) = &item.local_path
+            && local_src.is_file()
+        {
+            generate_local_thumbnail(local_src, &dest)?;
+        } else if !item.thumb_url.is_empty() {
+            let url = item.thumb_url.clone();
+            let dest_clone = dest.clone();
+            let net_clone = net.clone();
+            net.block_on(async move { net_clone.download_to_file(&url, &dest_clone).await })??;
+        } else {
+            return Err(CoreError::Decode("wallpaper has no thumbnail source".into()));
+        }
+
+        let _ = self.evict_thumbs_lru(thumb_limit_bytes);
+        Ok(dest)
+    }
+
+    /// Ensures the full-resolution wallpaper exists locally in L3 (or returns local source path).
+    pub fn ensure_original(
+        &self,
+        net: &NetRuntime,
+        item: &WallpaperItem,
+        original_limit_bytes: u64,
+        protected: &HashSet<PathBuf>,
+    ) -> Result<PathBuf, CoreError> {
+        if let Some(local_src) = &item.local_path
+            && local_src.is_file()
+        {
+            return Ok(local_src.clone());
+        }
+
+        let dest = self.original_path_for(&item.key, &item.file_ext);
+        if dest.is_file() {
+            touch_file(&dest);
+            return Ok(dest);
+        }
+
+        let primary = item.full_url.clone();
+        let fallback = item.fallback_full_url.clone();
+        let dest_clone = dest.clone();
+        let net_clone = net.clone();
+
+        let res = net.block_on(async move {
+            match net_clone.download_to_file(&primary, &dest_clone).await {
+                Ok(n) => Ok(n),
+                Err(first_err) => {
+                    if let Some(fb) = fallback {
+                        tracing::warn!(
+                            error = %first_err,
+                            fallback = %fb,
+                            "primary wallpaper download failed; trying fallback"
+                        );
+                        net_clone.download_to_file(&fb, &dest_clone).await
+                    } else {
+                        Err(first_err)
+                    }
+                }
+            }
+        })?;
+        res?;
+
+        let mut next_protected = protected.clone();
+        next_protected.insert(dest.clone());
+        let _ = self.evict_originals_lru(original_limit_bytes, &next_protected);
+        Ok(dest)
+    }
+
+    pub fn evict_thumbs_lru(&self, limit_bytes: u64) -> EvictionReport {
+        evict_dir_lru(&self.thumbs_dir, limit_bytes, None)
+    }
+
+    pub fn evict_originals_lru(
+        &self,
+        limit_bytes: u64,
+        protected: &HashSet<PathBuf>,
+    ) -> EvictionReport {
+        evict_dir_lru(&self.wallpapers_dir, limit_bytes, Some(protected))
+    }
+
+    pub fn clear_thumbs(&self) -> EvictionReport {
+        evict_dir_lru(&self.thumbs_dir, 0, None)
+    }
+
+    pub fn clear_unprotected_originals(&self, protected: &HashSet<PathBuf>) -> EvictionReport {
+        evict_dir_lru(&self.wallpapers_dir, 0, Some(protected))
+    }
+
+    pub fn stats(&self, protected: &HashSet<PathBuf>) -> CacheStats {
+        let (thumb_bytes, thumb_count, _) = dir_usage(&self.thumbs_dir, None);
+        let (original_bytes, original_count, protected_original_bytes) =
+            dir_usage(&self.wallpapers_dir, Some(protected));
+        CacheStats {
+            thumb_bytes,
+            thumb_count,
+            original_bytes,
+            original_count,
+            protected_original_bytes,
+        }
+    }
+}
+
+fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| CoreError::Decode("thumbnail path has no parent".into()))?;
+    fs::create_dir_all(parent)?;
+
+    let img = image::open(src).map_err(|e| CoreError::Decode(e.to_string()))?;
+    let thumb = if img.width() > MAX_THUMB_WIDTH {
+        let new_h = ((img.height() as f64) * (MAX_THUMB_WIDTH as f64 / img.width() as f64))
+            .round()
+            .max(1.0) as u32;
+        img.resize_exact(MAX_THUMB_WIDTH, new_h, FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgb = thumb.to_rgb8();
+
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        dest.file_name().and_then(|s| s.to_str()).unwrap_or("thumb"),
+        std::process::id()
+    ));
+    let encode_res = (|| -> Result<(), CoreError> {
+        let file = File::create(&tmp)?;
+        let mut writer = BufWriter::new(file);
+        let mut enc = JpegEncoder::new_with_quality(&mut writer, THUMB_JPEG_QUALITY);
+        enc.encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| CoreError::Decode(e.to_string()))?;
+        drop(writer);
+        Ok(())
+    })();
+
+    if let Err(err) = encode_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    fs::rename(&tmp, dest).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        CoreError::Io(err)
+    })?;
+    Ok(())
+}
+
+fn touch_file(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+fn dir_usage(dir: &Path, protected: Option<&HashSet<PathBuf>>) -> (u64, usize, u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0, 0);
+    };
+    let mut total = 0u64;
+    let mut count = 0usize;
+    let mut prot_bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total += len;
+        count += 1;
+        if let Some(p) = protected
+            && p.contains(&path)
+        {
+            prot_bytes += len;
+        }
+    }
+    (total, count, prot_bytes)
+}
+
+fn evict_dir_lru(
+    dir: &Path,
+    limit_bytes: u64,
+    protected: Option<&HashSet<PathBuf>>,
+) -> EvictionReport {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return EvictionReport::default();
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime, bool)> = Vec::new();
+    let mut total = 0u64;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let is_prot = protected.is_some_and(|set| set.contains(&path));
+        total += len;
+        files.push((path, len, mtime, is_prot));
+    }
+
+    if total <= limit_bytes {
+        return EvictionReport::default();
+    }
+
+    files.sort_by_key(|(_, _, mtime, _)| *mtime);
+    let mut report = EvictionReport::default();
+
+    for (path, len, _, is_prot) in files {
+        if total <= limit_bytes {
+            break;
+        }
+        if is_prot {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            report.removed_files += 1;
+            report.freed_bytes += len;
+        }
+    }
+
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn evicts_oldest_unprotected_files_respecting_protected_set() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("walldeck_cache_{nanos}"));
+        let thumbs = dir.join("thumbs");
+        let originals = dir.join("wallpapers");
+        fs::create_dir_all(&thumbs).unwrap();
+        fs::create_dir_all(&originals).unwrap();
+
+        let p1 = originals.join("old_fav.jpg");
+        let p2 = originals.join("old_temp.jpg");
+        let p3 = originals.join("new_temp.jpg");
+        fs::write(&p1, vec![1u8; 500]).unwrap();
+        fs::write(&p2, vec![2u8; 500]).unwrap();
+        fs::write(&p3, vec![3u8; 500]).unwrap();
+
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::OpenOptions::new().write(true).open(&p1).unwrap().set_modified(t0).unwrap();
+        fs::OpenOptions::new().write(true).open(&p2).unwrap().set_modified(t0 + Duration::from_secs(10)).unwrap();
+        fs::OpenOptions::new().write(true).open(&p3).unwrap().set_modified(t0 + Duration::from_secs(20)).unwrap();
+
+        let mut protected = HashSet::new();
+        protected.insert(p1.clone());
+
+        let cache = DiskCache::new(thumbs, originals);
+        let report = cache.evict_originals_lru(1000, &protected);
+        assert_eq!(report.removed_files, 1);
+        assert!(p1.exists(), "protected favorite must remain");
+        assert!(!p2.exists(), "oldest unprotected file must be evicted");
+        assert!(p3.exists(), "newer file must remain");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

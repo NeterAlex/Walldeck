@@ -1,0 +1,117 @@
+use app_core::WallpaperItem;
+use app_platform::{MonitorInfo, WallpaperTarget};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::{
+    Context, InteractiveElement as _, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+};
+
+use crate::views::main_window::MainWindow;
+
+pub fn render_monitor_picker(
+    item: &WallpaperItem,
+    monitors: &[MonitorInfo],
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+
+    let bg = cx.theme().background;
+    let border = cx.theme().border;
+    let fg = cx.theme().foreground;
+    let muted_fg = cx.theme().muted_foreground;
+
+    let mut target_buttons = div().flex().flex_col().gap_2();
+
+    let item_all = item.clone();
+    target_buttons = target_buttons.child(
+        Button::new("picker-target-all")
+            .primary()
+            .w_full()
+            .label("设为全部屏幕")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm_monitor_target(item_all.clone(), WallpaperTarget::All, cx);
+            })),
+    );
+
+    for m in monitors {
+        let item_mon = item.clone();
+        let mon_id = m.id.clone();
+        let label = format!(
+            "设为显示器 {}（{} × {}{}）",
+            m.index,
+            m.width,
+            m.height,
+            if m.is_primary { " · 主屏" } else { "" }
+        );
+        let btn_id = SharedString::from(format!("picker-target-monitor-{}", m.index));
+        target_buttons = target_buttons.child(
+            Button::new(btn_id)
+                .outline()
+                .w_full()
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_monitor_target(
+                        item_mon.clone(),
+                        WallpaperTarget::Monitor(mon_id.clone()),
+                        cx,
+                    );
+                })),
+        );
+    }
+
+    let item_span = item.clone();
+    target_buttons = target_buttons.child(
+        Button::new("picker-target-span")
+            .outline()
+            .w_full()
+            .label("跨屏拼接 (Span)")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm_monitor_target(item_span.clone(), WallpaperTarget::Span, cx);
+            })),
+    );
+
+    div()
+        .id("monitor-picker-overlay")
+        .role(Role::Dialog)
+        .test_support()
+        .aria_label("选择应用屏幕")
+        .absolute()
+        .inset_0()
+        .bg(gpui_kit::rgba(0x00000088))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(380.0))
+                .p_5()
+                .rounded(px(12.0))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_base().text_color(fg).child("选择应用屏幕"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted_fg)
+                        .child(format!("{} · {}", item.title, item.dimensions_label())),
+                )
+                .child(target_buttons)
+                .child(
+                    div().pt_1().flex().justify_end().child(
+                        Button::new("picker-cancel")
+                            .ghost()
+                            .small()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_monitor_picker(cx);
+                            })),
+                    ),
+                ),
+        )
+        .into_any_element()
+}

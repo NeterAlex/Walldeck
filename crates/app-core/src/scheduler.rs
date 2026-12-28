@@ -1,0 +1,155 @@
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use crate::model::WallpaperItem;
+
+const FULLSCREEN_DEFER_DURATION: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotationSkipReason {
+    Paused,
+    FullscreenBusy,
+    NoCandidate,
+}
+
+/// Pure timer state machine for automatic wallpaper rotation with fullscreen deferral.
+#[derive(Debug, Clone)]
+pub struct RotationScheduler {
+    pub enabled: bool,
+    pub paused: bool,
+    pub interval: Duration,
+    pub next_due: Instant,
+    pub last_skip: Option<RotationSkipReason>,
+}
+
+impl RotationScheduler {
+    pub fn new(enabled: bool, interval: Duration, now: Instant) -> Self {
+        Self {
+            enabled,
+            paused: false,
+            interval,
+            next_due: now + interval,
+            last_skip: None,
+        }
+    }
+
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.enabled && !self.paused && now >= self.next_due
+    }
+
+    pub fn update_schedule(&mut self, enabled: bool, interval: Duration, now: Instant) {
+        let interval_changed = self.interval != interval;
+        let newly_enabled = !self.enabled && enabled;
+        self.enabled = enabled;
+        self.interval = interval;
+        if interval_changed || newly_enabled {
+            self.next_due = now + interval;
+        }
+    }
+
+    pub fn toggle_pause(&mut self) -> bool {
+        self.paused = !self.paused;
+        if self.paused {
+            self.last_skip = Some(RotationSkipReason::Paused);
+        } else {
+            self.last_skip = None;
+        }
+        self.paused
+    }
+
+    pub fn defer_for_fullscreen(&mut self, now: Instant) {
+        self.last_skip = Some(RotationSkipReason::FullscreenBusy);
+        self.next_due = now + FULLSCREEN_DEFER_DURATION;
+    }
+
+    pub fn mark_applied(&mut self, now: Instant) {
+        self.last_skip = None;
+        self.next_due = now + self.interval;
+    }
+
+    pub fn mark_no_candidate(&mut self, now: Instant) {
+        self.last_skip = Some(RotationSkipReason::NoCandidate);
+        self.next_due = now + Duration::from_secs(10 * 60).min(self.interval);
+    }
+
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.next_due.saturating_duration_since(now)
+    }
+}
+
+/// Selects the next valid wallpaper, skipping blacklisted items and preferring
+/// a candidate different from `current_key`.
+pub fn pick_next_candidate<'a>(
+    candidates: &'a [WallpaperItem],
+    blacklist: &HashSet<String>,
+    current_key: Option<&str>,
+    cursor_seed: usize,
+) -> Option<&'a WallpaperItem> {
+    let eligible: Vec<&WallpaperItem> = candidates
+        .iter()
+        .filter(|item| !blacklist.contains(&item.key))
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    let non_current: Vec<&WallpaperItem> = eligible
+        .iter()
+        .copied()
+        .filter(|item| current_key != Some(item.key.as_str()))
+        .collect();
+    let pool = if non_current.is_empty() {
+        &eligible
+    } else {
+        &non_current
+    };
+    Some(pool[cursor_seed % pool.len()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str) -> WallpaperItem {
+        WallpaperItem {
+            key: format!("bing:{id}"),
+            provider_id: "bing".into(),
+            id: id.into(),
+            title: id.into(),
+            width: 3840,
+            height: 2160,
+            thumb_url: String::new(),
+            full_url: String::new(),
+            fallback_full_url: None,
+            page_url: String::new(),
+            local_path: None,
+            category: None,
+            file_ext: "jpg".into(),
+        }
+    }
+
+    #[test]
+    fn defers_when_fullscreen_and_resets_after_apply() {
+        let t0 = Instant::now();
+        let mut sched = RotationScheduler::new(true, Duration::from_secs(3600), t0);
+        assert!(!sched.is_due(t0 + Duration::from_secs(3599)));
+        assert!(sched.is_due(t0 + Duration::from_secs(3600)));
+
+        sched.defer_for_fullscreen(t0 + Duration::from_secs(3600));
+        assert_eq!(sched.last_skip, Some(RotationSkipReason::FullscreenBusy));
+        assert!(!sched.is_due(t0 + Duration::from_secs(3600 + 299)));
+        assert!(sched.is_due(t0 + Duration::from_secs(3600 + 300)));
+
+        sched.mark_applied(t0 + Duration::from_secs(3900));
+        assert_eq!(sched.last_skip, None);
+        assert_eq!(sched.remaining(t0 + Duration::from_secs(3900)), Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn candidate_picker_skips_blacklist_and_current() {
+        let list = vec![item("1"), item("2"), item("3")];
+        let mut bl = HashSet::new();
+        bl.insert("bing:2".into());
+        let picked = pick_next_candidate(&list, &bl, Some("bing:1"), 0).unwrap();
+        assert_eq!(picked.id, "3");
+    }
+}

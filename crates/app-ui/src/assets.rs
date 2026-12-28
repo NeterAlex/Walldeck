@@ -1,0 +1,62 @@
+use std::borrow::Cow;
+
+use gpui_kit::{AssetSource, Result, SharedString};
+
+/// Minimal inline SVG asset source (replaces `gpui-kit`'s full Lucide bundle).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WalldeckAssets;
+
+const ASSETS: &[(&str, &[u8])] = &[
+    ("icons/ban.svg", include_bytes!("../../../assets/icons/ban.svg")),
+    ("icons/check.svg", include_bytes!("../../../assets/icons/check.svg")),
+    ("icons/chevron-down.svg", include_bytes!("../../../assets/icons/chevron-down.svg")),
+    ("icons/chevron-left.svg", include_bytes!("../../../assets/icons/chevron-left.svg")),
+    ("icons/chevron-right.svg", include_bytes!("../../../assets/icons/chevron-right.svg")),
+    ("icons/chevron-up.svg", include_bytes!("../../../assets/icons/chevron-up.svg")),
+    ("icons/clock.svg", include_bytes!("../../../assets/icons/clock.svg")),
+    ("icons/eye-off.svg", include_bytes!("../../../assets/icons/eye-off.svg")),
+    ("icons/eye.svg", include_bytes!("../../../assets/icons/eye.svg")),
+    ("icons/folder-open.svg", include_bytes!("../../../assets/icons/folder-open.svg")),
+    ("icons/folder.svg", include_bytes!("../../../assets/icons/folder.svg")),
+    ("icons/heart.svg", include_bytes!("../../../assets/icons/heart.svg")),
+    ("icons/image.svg", include_bytes!("../../../assets/icons/image.svg")),
+    ("icons/images.svg", include_bytes!("../../../assets/icons/images.svg")),
+    ("icons/info.svg", include_bytes!("../../../assets/icons/info.svg")),
+    ("icons/loader.svg", include_bytes!("../../../assets/icons/loader.svg")),
+    ("icons/minus.svg", include_bytes!("../../../assets/icons/minus.svg")),
+    ("icons/monitor.svg", include_bytes!("../../../assets/icons/monitor.svg")),
+    ("icons/pause.svg", include_bytes!("../../../assets/icons/pause.svg")),
+    ("icons/play.svg", include_bytes!("../../../assets/icons/play.svg")),
+    ("icons/plus.svg", include_bytes!("../../../assets/icons/plus.svg")),
+    ("icons/refresh-cw.svg", include_bytes!("../../../assets/icons/refresh-cw.svg")),
+    ("icons/search.svg", include_bytes!("../../../assets/icons/search.svg")),
+    ("icons/settings.svg", include_bytes!("../../../assets/icons/settings.svg")),
+    ("icons/skip-back.svg", include_bytes!("../../../assets/icons/skip-back.svg")),
+    ("icons/skip-forward.svg", include_bytes!("../../../assets/icons/skip-forward.svg")),
+    ("icons/star-fill.svg", include_bytes!("../../../assets/icons/star-fill.svg")),
+    ("icons/star.svg", include_bytes!("../../../assets/icons/star.svg")),
+    ("icons/trash.svg", include_bytes!("../../../assets/icons/trash.svg")),
+    ("icons/triangle-alert.svg", include_bytes!("../../../assets/icons/triangle-alert.svg")),
+    ("icons/window-close.svg", include_bytes!("../../../assets/icons/window-close.svg")),
+    ("icons/window-maximize.svg", include_bytes!("../../../assets/icons/window-maximize.svg")),
+    ("icons/window-minimize.svg", include_bytes!("../../../assets/icons/window-minimize.svg")),
+    ("icons/window-restore.svg", include_bytes!("../../../assets/icons/window-restore.svg")),
+    ("icons/x.svg", include_bytes!("../../../assets/icons/x.svg")),
+];
+
+impl AssetSource for WalldeckAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = ASSETS.iter().find(|(key, _)| *key == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        Ok(None)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(ASSETS
+            .iter()
+            .filter(|(key, _)| key.starts_with(path))
+            .map(|(key, _)| SharedString::from(*key))
+            .collect())
+    }
+}
