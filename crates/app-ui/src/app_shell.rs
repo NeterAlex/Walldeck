@@ -367,14 +367,14 @@ fn open_or_focus_window(
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    Size::new(px(1160.0), px(760.0)),
+                    Size::new(px(1200.0), px(760.0)),
                     cx,
                 ))),
                 window_min_size: Some(Size::new(px(860.0), px(560.0))),
                 window_background: backdrop_to_window_bg(backdrop_mode),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Walldeck".into()),
-                    appears_transparent: false,
+                    title: None,
+                    appears_transparent: true,
                     traffic_light_position: None,
                 }),
                 ..Default::default()

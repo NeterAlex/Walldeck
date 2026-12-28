@@ -1,5 +1,7 @@
-use app_platform::{BackdropKind, apply_system_backdrop, read_apps_use_light_theme, set_immersive_dark_mode};
 use app_domain::{ThemeMode, WindowBackdropMode};
+use app_platform::{
+    BackdropKind, apply_system_backdrop, read_apps_use_light_theme, set_immersive_dark_mode,
+};
 use gpui_kit::component::theme::{Theme, ThemeMode as ComponentThemeMode};
 use gpui_kit::{App, Hsla, Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
@@ -66,20 +68,28 @@ pub fn apply_window_backdrop(mode: WindowBackdropMode, is_dark: bool, window: &m
 pub fn root_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.72),
-        WindowBackdropMode::Acrylic => base.alpha(0.56),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.62),
+        WindowBackdropMode::Acrylic => base.alpha(0.46),
     }
 }
 
 pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.58),
-        WindowBackdropMode::Acrylic => base.alpha(0.45),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.0),
+        WindowBackdropMode::Acrylic => base.alpha(0.0),
     }
 }
 
-/// Semantic colors used by the compact gallery shell and grouped settings UI.
+pub fn panel_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
+    match mode {
+        WindowBackdropMode::None => base,
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.78),
+        WindowBackdropMode::Acrylic => base.alpha(0.64),
+    }
+}
+
+/// Semantic colors used across the unified frame, elevated content panel, gallery, and settings.
 #[derive(Debug, Clone, Copy)]
 pub struct FluentTokens {
     pub sidebar: Hsla,
@@ -89,6 +99,8 @@ pub struct FluentTokens {
     pub hover: Hsla,
     pub segment_track: Hsla,
     pub segment_active: Hsla,
+    pub primary_bg: Hsla,
+    pub primary_fg: Hsla,
     pub accent: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
@@ -97,29 +109,33 @@ pub struct FluentTokens {
 pub fn fluent_tokens(mode: ThemeMode) -> FluentTokens {
     if resolve_is_dark(mode) {
         FluentTokens {
-            sidebar: gpui_kit::rgba(0x202020ff).into(),
-            canvas: gpui_kit::rgba(0x181818ff).into(),
-            surface: gpui_kit::rgba(0x272727ff).into(),
+            sidebar: gpui_kit::rgba(0x141416ff).into(),
+            canvas: gpui_kit::rgba(0x1c1c1fff).into(),
+            surface: gpui_kit::rgba(0x252529ff).into(),
             border: gpui_kit::rgba(0xffffff14).into(),
-            hover: gpui_kit::rgba(0xffffff0f).into(),
+            hover: gpui_kit::rgba(0xffffff0e).into(),
             segment_track: gpui_kit::rgba(0xffffff10).into(),
-            segment_active: gpui_kit::rgba(0x3c3c3cff).into(),
+            segment_active: gpui_kit::rgba(0x34343aff).into(),
+            primary_bg: gpui_kit::rgba(0xf4f4f5ff).into(),
+            primary_fg: gpui_kit::rgba(0x18181bff).into(),
             accent: gpui_kit::rgba(0x60cdffff).into(),
-            text: gpui_kit::rgba(0xf3f3f3ff).into(),
-            muted: gpui_kit::rgba(0xa0a0a0ff).into(),
+            text: gpui_kit::rgba(0xf4f4f5ff).into(),
+            muted: gpui_kit::rgba(0x9ca3afff).into(),
         }
     } else {
         FluentTokens {
-            sidebar: gpui_kit::rgba(0xf3f3f3ff).into(),
-            canvas: gpui_kit::rgba(0xf6f7f9ff).into(),
+            sidebar: gpui_kit::rgba(0xf0f1f4ff).into(),
+            canvas: gpui_kit::rgba(0xfafbfcff).into(),
             surface: gpui_kit::rgba(0xffffffff).into(),
             border: gpui_kit::rgba(0x00000012).into(),
-            hover: gpui_kit::rgba(0x0000000a).into(),
-            segment_track: gpui_kit::rgba(0x0000000c).into(),
+            hover: gpui_kit::rgba(0x0000000b).into(),
+            segment_track: gpui_kit::rgba(0x0000000e).into(),
             segment_active: gpui_kit::rgba(0xffffffff).into(),
+            primary_bg: gpui_kit::rgba(0x18181bff).into(),
+            primary_fg: gpui_kit::rgba(0xffffffff).into(),
             accent: gpui_kit::rgba(0x0067c0ff).into(),
-            text: gpui_kit::rgba(0x1a1a1aff).into(),
-            muted: gpui_kit::rgba(0x616161ff).into(),
+            text: gpui_kit::rgba(0x18181bff).into(),
+            muted: gpui_kit::rgba(0x6b7280ff).into(),
         }
     }
 }

@@ -16,10 +16,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    Window, div, px,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, TestSupportExt as _, Window, WindowControlArea, div, img, px, rgba,
 };
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
@@ -28,8 +28,8 @@ use crate::download::save_download_copy;
 use crate::event_queue::WakeSender;
 use crate::image_cache::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache};
 use crate::theme::{
-    FluentTokens, apply_theme, apply_window_backdrop, fluent_tokens, resolve_is_dark,
-    root_bg_with_backdrop, sidebar_bg_with_backdrop,
+    FluentTokens, apply_theme, apply_window_backdrop, fluent_tokens, panel_bg_with_backdrop,
+    resolve_is_dark, root_bg_with_backdrop, sidebar_bg_with_backdrop,
 };
 use crate::views::gallery::render_gallery;
 use crate::views::monitor_picker::render_monitor_picker;
@@ -100,8 +100,10 @@ impl NavTab {
 
     fn icon_path(self) -> &'static str {
         match self {
-            Self::Bing => "icons/image.svg",
-            Self::Wallhaven | Self::Pexels | Self::Unsplash => "icons/images.svg",
+            Self::Bing => "icons/sparkles.svg",
+            Self::Wallhaven => "icons/images.svg",
+            Self::Pexels => "icons/camera.svg",
+            Self::Unsplash => "icons/compass.svg",
             Self::Local => "icons/folder.svg",
             Self::Favorites => "icons/heart.svg",
             Self::History => "icons/clock.svg",
@@ -180,6 +182,7 @@ pub struct MainWindow {
 
     pub(crate) active_tab: NavTab,
     pub(crate) settings_category: SettingsCategory,
+    pub(crate) sidebar_collapsed: bool,
     pub(crate) proxy_mode_selection: ProxyMode,
     pub(crate) folder_picker_open: bool,
     pub(crate) loading: bool,
@@ -338,6 +341,7 @@ impl MainWindow {
             gallery_scroll: VirtualListScrollHandle::new(),
             active_tab: NavTab::Bing,
             settings_category: SettingsCategory::Appearance,
+            sidebar_collapsed: false,
             proxy_mode_selection: cfg.proxy_mode,
             folder_picker_open: false,
             loading: false,
@@ -907,6 +911,18 @@ impl MainWindow {
                 self.step_preview(1, window, cx);
                 cx.stop_propagation();
             }
+            key if key.eq_ignore_ascii_case("k")
+                && event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.platform
+                && self.active_tab.supports_search()
+                && self.preview.is_none()
+                && self.monitor_picker_item.is_none() =>
+            {
+                let focus = self.search_input.read(cx).focus_handle(cx);
+                focus.focus(window, cx);
+                cx.stop_propagation();
+            }
             key if key.eq_ignore_ascii_case("f")
                 && event.keystroke.modifiers.control
                 && !event.keystroke.modifiers.alt
@@ -1417,6 +1433,20 @@ impl MainWindow {
         }
     }
 
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_light_dark_theme(&mut self, cx: &mut Context<Self>) {
+        let next = if resolve_is_dark(self.config_snapshot().theme_mode) {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.set_theme_mode(next, cx);
+    }
+
     fn render_sidebar(
         &self,
         backdrop: WindowBackdropMode,
@@ -1424,116 +1454,553 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sidebar_bg = sidebar_bg_with_backdrop(tokens.sidebar, backdrop);
-        let border = tokens.border;
-        let mut online = div().flex().flex_col().gap(px(2.0));
+        let snapshot = self.service.snapshot();
+        let fav_count = snapshot.state.favorites.len();
+        let hist_count = snapshot.state.history.len();
+
+        let brand_header = div()
+            .w_full()
+            .h(px(48.0))
+            .px_3()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        img("brand/walldeck-32.png")
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text)
+                            .child("Walldeck"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-collapse-btn")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("收起侧栏")
+                    .size(px(26.0))
+                    .rounded(px(7.0))
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(ui_tooltip("收起侧栏"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_sidebar(cx);
+                    }))
+                    .child(
+                        Icon::default()
+                            .path("icons/panel-left.svg")
+                            .small()
+                            .text_color(tokens.muted),
+                    ),
+            );
+
+        let mut online = div().flex().flex_col().gap(px(2.0)).child(
+            div()
+                .px(px(10.0))
+                .pb(px(3.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.muted)
+                .child("在线图源"),
+        );
         for tab in [
             NavTab::Bing,
             NavTab::Wallhaven,
             NavTab::Pexels,
             NavTab::Unsplash,
         ] {
-            online = online.child(self.render_nav_item(tab, tokens, cx));
+            online = online.child(self.render_nav_item(tab, None, tokens, cx));
         }
 
-        let mut personal = div().flex().flex_col().gap(px(2.0));
-        for tab in [NavTab::Local, NavTab::Favorites, NavTab::History] {
-            personal = personal.child(self.render_nav_item(tab, tokens, cx));
-        }
+        let mut personal = div().flex().flex_col().gap(px(2.0)).child(
+            div()
+                .px(px(10.0))
+                .pb(px(3.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.muted)
+                .child("个人"),
+        );
+        personal = personal
+            .child(self.render_nav_item(NavTab::Local, None, tokens, cx))
+            .child(self.render_nav_item(
+                NavTab::Favorites,
+                (fav_count > 0).then_some(fav_count),
+                tokens,
+                cx,
+            ))
+            .child(self.render_nav_item(
+                NavTab::History,
+                (hist_count > 0).then_some(hist_count),
+                tokens,
+                cx,
+            ));
 
         div()
-            .w(px(164.0))
+            .id("app-sidebar")
+            .w(px(184.0))
             .h_full()
+            .flex_none()
             .bg(sidebar_bg)
-            .border_r_1()
-            .border_color(border)
-            .px_2()
-            .py_2()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(online)
-            .child(div().mx(px(6.0)).h(px(1.0)).bg(border))
-            .child(personal)
-            .child(div().flex_1())
-            .child(self.render_nav_item(NavTab::Settings, tokens, cx))
+            .child(brand_header)
+            .child(
+                div()
+                    .flex_1()
+                    .px(px(10.0))
+                    .pt_1()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(online)
+                    .child(personal)
+                    .child(div().flex_1())
+                    .child(self.render_current_card(tokens, cx))
+                    .child(self.render_nav_item(NavTab::Settings, None, tokens, cx)),
+            )
     }
 
     fn render_nav_item(
         &self,
         tab: NavTab,
+        badge_count: Option<usize>,
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.active_tab == tab;
-        let icon_color = if active { tokens.accent } else { tokens.muted };
+        let icon_color = if active { tokens.text } else { tokens.muted };
         let tab_for_click = tab;
 
-        div()
+        let mut row = div()
             .id(tab.id_str())
             .role(Role::Button)
             .test_support()
             .aria_label(tab.label())
             .w_full()
-            .h(px(32.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
+            .h(px(34.0))
+            .px(px(10.0))
+            .rounded(px(9.0))
             .bg(if active {
-                tokens.hover
+                tokens.segment_active
             } else {
-                gpui_kit::rgba(0x00000000).into()
+                rgba(0x00000000).into()
             })
-            .hover(|style| style.bg(tokens.hover))
+            .border_1()
+            .border_color(if active {
+                tokens.border
+            } else {
+                rgba(0x00000000).into()
+            })
+            .hover(|style| {
+                if active {
+                    style
+                } else {
+                    style.bg(tokens.hover)
+                }
+            })
             .flex()
             .flex_row()
             .items_center()
+            .justify_between()
             .gap(px(8.0))
-            .child(div().w(px(3.0)).h(px(14.0)).rounded(px(2.0)).bg(if active {
-                tokens.accent
-            } else {
-                gpui_kit::rgba(0x00000000).into()
-            }))
             .child(
                 div()
-                    .w(px(16.0))
-                    .h(px(16.0))
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_center()
+                    .gap(px(9.0))
+                    .min_w_0()
                     .child(
                         Icon::default()
                             .path(tab.icon_path())
                             .small()
                             .text_color(icon_color),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active { tokens.text } else { tokens.muted })
+                            .truncate()
+                            .child(tab.label()),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(tokens.text)
-                    .child(tab.label()),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.switch_tab(tab_for_click, cx);
-            }))
+            }));
+
+        if let Some(count) = badge_count {
+            row = row.child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.muted)
+                    .child(count.to_string()),
+            );
+        }
+
+        row
     }
 
-    fn render_toolbar(&self, tokens: FluentTokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_sorting = self.active_tab == NavTab::Wallhaven;
-        let show_search = self.active_tab.supports_search();
-        let show_screen_filter = self.active_tab.is_feed() && self.active_tab != NavTab::Bing;
-        let mut left = div()
+    fn render_current_card(
+        &self,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let cfg = self.config_snapshot();
+        let snapshot = self.service.snapshot();
+        let (source_label, source_link, thumb_path) = if let Some(curr) = &snapshot.state.current {
+            let label = match curr.entry.provider_id.as_str() {
+                "bing" => "Bing 每日",
+                "wallhaven" => "Wallhaven",
+                "pexels" => "Pexels",
+                "unsplash" => "Unsplash",
+                "local" => "本地图库",
+                _ => "当前壁纸",
+            };
+            let link = (!curr.entry.page_url.is_empty())
+                .then(|| curr.entry.page_url.clone())
+                .or_else(|| curr.entry.author_url.clone());
+            let thumb = self.thumb_paths.get(&curr.entry.key).cloned();
+            (label.to_string(), link, thumb)
+        } else {
+            ("尚未应用壁纸".to_string(), None, None)
+        };
+        let paused = snapshot.scheduler.paused;
+        let rotation_label = if !cfg.rotation_enabled {
+            "轮换: 关".to_string()
+        } else if paused {
+            "轮换: 暂停".to_string()
+        } else {
+            let interval = match cfg.rotation_interval {
+                RotationInterval::Min15 => "15m",
+                RotationInterval::Min30 => "30m",
+                RotationInterval::Hour1 => "1h",
+                RotationInterval::Hour4 => "4h",
+                RotationInterval::Daily => "24h",
+            };
+            format!("轮换: {interval}")
+        };
+
+        let thumb_el = if let Some(path) = thumb_path {
+            div()
+                .size(px(26.0))
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .flex_none()
+                .child(
+                    img(path)
+                        .image_cache(&self.l1_cache)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+        } else {
+            div()
+                .size(px(26.0))
+                .rounded(px(6.0))
+                .bg(tokens.segment_track)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::default()
+                        .path("icons/image.svg")
+                        .xsmall()
+                        .text_color(tokens.muted),
+                )
+        };
+
+        let mut header = div()
+            .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
-            .flex_1();
+            .justify_between()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(thumb_el)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(tokens.muted)
+                                    .child("当前壁纸"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text)
+                                    .truncate()
+                                    .child(source_label),
+                            ),
+                    ),
+            );
+        if let Some(url) = source_link {
+            header = header.child(
+                div()
+                    .id("status-attribution-link")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("查看出处")
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(ui_tooltip("查看出处"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_attribution_url(&url, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(tokens.muted)
+                            .child("↗"),
+                    ),
+            );
+        }
+
+        let controls = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id("status-rotation-toggle")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(if paused {
+                        "恢复自动轮换"
+                    } else if cfg.rotation_enabled {
+                        "关闭自动轮换"
+                    } else {
+                        "开启自动轮换"
+                    })
+                    .h(px(24.0))
+                    .px(px(7.0))
+                    .rounded(px(999.0))
+                    .bg(tokens.segment_track)
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.text)
+                    .tooltip(ui_tooltip("切换自动轮换"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let cfg = this.config_snapshot();
+                        let paused = this.service.snapshot().scheduler.paused;
+                        if paused {
+                            this.notify_controller(AppCommand::TogglePause);
+                            if !cfg.rotation_enabled {
+                                this.set_rotation_enabled(true, cx);
+                            }
+                        } else {
+                            this.set_rotation_enabled(!cfg.rotation_enabled, cx);
+                        }
+                    }))
+                    .child(
+                        Icon::default()
+                            .path("icons/clock.svg")
+                            .xsmall()
+                            .text_color(tokens.muted),
+                    )
+                    .child(rotation_label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .id("toolbar-prev")
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label("上一张壁纸")
+                            .size(px(24.0))
+                            .rounded(px(999.0))
+                            .hover(|style| style.bg(tokens.hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(ui_tooltip("上一张"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notify_controller(AppCommand::PrevWallpaper);
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(IconName::ChevronLeft)
+                                    .xsmall()
+                                    .text_color(tokens.muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("toolbar-next")
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label("下一张壁纸")
+                            .size(px(24.0))
+                            .rounded(px(999.0))
+                            .hover(|style| style.bg(tokens.hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(ui_tooltip("下一张"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notify_controller(AppCommand::NextWallpaper);
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .xsmall()
+                                    .text_color(tokens.muted),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("sidebar-current-card")
+            .w_full()
+            .p(px(8.0))
+            .rounded(px(10.0))
+            .bg(tokens.surface)
+            .border_1()
+            .border_color(tokens.border)
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(header)
+            .child(controls)
+    }
+
+    fn render_topbar(
+        &self,
+        is_dark: bool,
+        is_maximized: bool,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_settings = self.active_tab == NavTab::Settings;
+        let show_sorting = self.active_tab == NavTab::Wallhaven;
+        let show_search = self.active_tab.supports_search();
+        let show_screen_filter = self.active_tab.is_feed() && self.active_tab != NavTab::Bing;
+
+        let mut left = div()
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0));
+
+        if self.sidebar_collapsed {
+            left = left.child(
+                div()
+                    .id("sidebar-expand-btn")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("展开侧栏")
+                    .size(px(30.0))
+                    .rounded(px(999.0))
+                    .bg(tokens.segment_track)
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(ui_tooltip("展开侧栏"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_sidebar(cx);
+                    }))
+                    .child(
+                        Icon::default()
+                            .path("icons/panel-left.svg")
+                            .small()
+                            .text_color(tokens.muted),
+                    ),
+            );
+        }
+
+        // Always keep exactly one `active-tab-title` heading node across all views.
+        if is_settings {
+            left = left.child(
+                div()
+                    .id("active-tab-title")
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(self.active_tab.label())
+                    .absolute()
+                    .size(px(1.0))
+                    .opacity(0.0),
+            );
+        } else {
+            left = left.child(
+                div()
+                    .id("active-tab-title")
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(self.active_tab.label())
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens.text)
+                    .child(self.active_tab.label()),
+            );
+        }
 
         if show_sorting {
             let mut segments = div()
                 .h(px(28.0))
                 .p(px(2.0))
-                .rounded(px(6.0))
-                .bg(tokens.hover)
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1554,20 +2021,25 @@ impl MainWindow {
                         .test_support()
                         .aria_label(label)
                         .h(px(24.0))
-                        .px(px(8.0))
-                        .rounded(px(5.0))
+                        .px(px(9.0))
+                        .rounded(px(999.0))
                         .bg(if active {
-                            tokens.surface
+                            tokens.segment_active
                         } else {
-                            gpui_kit::rgba(0x00000000).into()
+                            rgba(0x00000000).into()
                         })
                         .border_1()
                         .border_color(if active {
                             tokens.border
                         } else {
-                            gpui_kit::rgba(0x00000000).into()
+                            rgba(0x00000000).into()
                         })
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
                         .text_color(if active { tokens.text } else { tokens.muted })
                         .flex()
                         .items_center()
@@ -1582,16 +2054,21 @@ impl MainWindow {
             left = left.child(segments);
         }
 
-        if show_search {
+        let drag_left = div()
+            .flex_1()
+            .min_w(px(12.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Drag);
+
+        let search_center = if show_search {
             let has_search = !self.search_input.read(cx).value().is_empty();
             let mut search = div()
-                .h(px(28.0))
-                .min_w(px(160.0))
-                .max_w(px(260.0))
-                .flex_1()
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .bg(tokens.surface)
+                .h(px(32.0))
+                .w(px(260.0))
+                .max_w(px(320.0))
+                .px(px(10.0))
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
                 .border_1()
                 .border_color(tokens.border)
                 .flex()
@@ -1603,7 +2080,7 @@ impl MainWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&self.search_input).xsmall()),
+                        .child(Input::new(&self.search_input).appearance(false).xsmall()),
                 );
             if has_search {
                 search = search.child(
@@ -1613,7 +2090,7 @@ impl MainWindow {
                         .test_support()
                         .aria_label("清空搜索")
                         .size(px(20.0))
-                        .rounded(px(4.0))
+                        .rounded(px(999.0))
                         .hover(|style| style.bg(tokens.hover))
                         .flex()
                         .items_center()
@@ -1627,11 +2104,30 @@ impl MainWindow {
                         }))
                         .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
                 );
+            } else {
+                search = search.child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(tokens.surface)
+                        .text_size(px(10.0))
+                        .text_color(tokens.muted)
+                        .child("Ctrl K"),
+                );
             }
-            left = left.child(search);
-        }
+            Some(search)
+        } else {
+            None
+        };
 
-        let mut right = div().flex().flex_row().items_center().gap(px(4.0));
+        let drag_right = div()
+            .flex_1()
+            .min_w(px(12.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Drag);
+
+        let mut quick_actions = div().flex().flex_row().items_center().gap(px(6.0));
         if show_screen_filter {
             let monitors = self.monitors_snapshot();
             let primary = monitors
@@ -1641,9 +2137,8 @@ impl MainWindow {
             let aspect = primary
                 .map(|monitor| monitor.aspect_label())
                 .unwrap_or("16:9");
-            let filter_label = aspect;
             let active = self.filter_by_screen;
-            right = right.child(
+            quick_actions = quick_actions.child(
                 div()
                     .id("toolbar-filter-screen")
                     .role(Role::Button)
@@ -1653,25 +2148,43 @@ impl MainWindow {
                     } else {
                         "按当前屏幕比例筛选，已关闭"
                     })
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(px(999.0))
                     .bg(if active {
-                        tokens.hover
+                        tokens.primary_bg
                     } else {
-                        gpui_kit::rgba(0x00000000).into()
+                        tokens.segment_track
                     })
                     .border_1()
-                    .border_color(if active { tokens.accent } else { tokens.border })
+                    .border_color(if active {
+                        tokens.primary_bg
+                    } else {
+                        tokens.border
+                    })
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(5.0))
-                    .text_size(px(12.0))
-                    .text_color(if active { tokens.accent } else { tokens.muted })
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active {
+                        tokens.primary_fg
+                    } else {
+                        tokens.muted
+                    })
                     .tooltip(ui_tooltip("按当前屏幕分辨率与比例筛选"))
-                    .child(Icon::default().path("icons/monitor.svg").xsmall())
-                    .child(filter_label)
+                    .child(
+                        Icon::default()
+                            .path("icons/monitor.svg")
+                            .xsmall()
+                            .text_color(if active {
+                                tokens.primary_fg
+                            } else {
+                                tokens.muted
+                            }),
+                    )
+                    .child(aspect)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.filter_by_screen = !this.filter_by_screen;
                         this.reload_active_tab(cx);
@@ -1679,15 +2192,53 @@ impl MainWindow {
             );
         }
 
+        quick_actions = quick_actions.child(
+            div()
+                .id("topbar-theme-toggle")
+                .role(Role::Button)
+                .test_support()
+                .aria_label(if is_dark {
+                    "切换到浅色模式"
+                } else {
+                    "切换到深色模式"
+                })
+                .size(px(30.0))
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
+                .hover(|style| style.bg(tokens.hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(ui_tooltip(if is_dark {
+                    "切换浅色模式"
+                } else {
+                    "切换深色模式"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_light_dark_theme(cx);
+                }))
+                .child(
+                    Icon::default()
+                        .path(if is_dark {
+                            "icons/sun.svg"
+                        } else {
+                            "icons/moon.svg"
+                        })
+                        .small()
+                        .text_color(tokens.text),
+                ),
+        );
+
         if self.active_tab.is_feed() {
-            right = right.child(
+            quick_actions = quick_actions.child(
                 div()
                     .id("toolbar-refresh")
                     .role(Role::Button)
                     .test_support()
                     .aria_label("刷新")
-                    .size(px(28.0))
-                    .rounded(px(6.0))
+                    .size(px(30.0))
+                    .rounded(px(999.0))
+                    .bg(tokens.segment_track)
                     .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .items_center()
@@ -1699,33 +2250,99 @@ impl MainWindow {
                     .child(
                         Icon::new(IconName::RefreshCw)
                             .small()
-                            .text_color(tokens.muted),
+                            .text_color(tokens.text),
                     ),
             );
         }
 
-        div()
-            .w_full()
-            .h(px(42.0))
-            .px_3()
-            .border_b_1()
-            .border_color(tokens.border)
+        let win_controls = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
-            .child(left)
-            .child(right)
+            .gap(px(2.0))
+            .pl(px(6.0))
             .child(
                 div()
-                    .id("active-tab-title")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(self.active_tab.label())
-                    .absolute()
-                    .size(px(1.0))
-                    .opacity(0.0),
+                    .id("win-minimize")
+                    .role(Role::Button)
+                    .aria_label("最小化")
+                    .w(px(32.0))
+                    .h(px(28.0))
+                    .rounded(px(7.0))
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .window_control_area(WindowControlArea::Min)
+                    .child(
+                        Icon::default()
+                            .path("icons/window-minimize.svg")
+                            .xsmall()
+                            .text_color(tokens.muted),
+                    ),
             )
+            .child(
+                div()
+                    .id("win-maximize")
+                    .role(Role::Button)
+                    .aria_label(if is_maximized { "还原" } else { "最大化" })
+                    .w(px(32.0))
+                    .h(px(28.0))
+                    .rounded(px(7.0))
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .window_control_area(WindowControlArea::Max)
+                    .child(
+                        Icon::default()
+                            .path(if is_maximized {
+                                "icons/window-restore.svg"
+                            } else {
+                                "icons/window-maximize.svg"
+                            })
+                            .xsmall()
+                            .text_color(tokens.muted),
+                    ),
+            )
+            .child(
+                div()
+                    .id("win-close")
+                    .role(Role::Button)
+                    .aria_label("关闭")
+                    .w(px(32.0))
+                    .h(px(28.0))
+                    .rounded(px(7.0))
+                    .hover(|style| style.bg(rgba(0xe81123ff)).text_color(rgba(0xffffffff)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .window_control_area(WindowControlArea::Close)
+                    .child(
+                        Icon::default()
+                            .path("icons/window-close.svg")
+                            .xsmall()
+                            .text_color(tokens.muted),
+                    ),
+            );
+
+        let mut bar = div()
+            .id("app-topbar")
+            .w_full()
+            .h(px(48.0))
+            .pl_4()
+            .pr_2()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(left)
+            .child(drag_left);
+        if let Some(search) = search_center {
+            bar = bar.child(search);
+        }
+        bar.child(drag_right)
+            .child(quick_actions)
+            .child(win_controls)
     }
 
     fn render_banner(&self, banner: &BannerMessage, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1826,231 +2443,17 @@ impl MainWindow {
             )
             .child(actions)
     }
-
-    fn render_status_bar(&self, tokens: FluentTokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let cfg = self.config_snapshot();
-        let monitors = self.monitors_snapshot();
-        let primary = monitors
-            .iter()
-            .find(|monitor| monitor.is_primary)
-            .or(monitors.first());
-        let monitor_label = primary.map_or_else(
-            || "未检测到显示器".to_string(),
-            |monitor| {
-                if monitors.len() > 1 {
-                    format!(
-                        "{} 屏 · {}×{}",
-                        monitors.len(),
-                        monitor.width,
-                        monitor.height
-                    )
-                } else {
-                    format!("{}×{}", monitor.width, monitor.height)
-                }
-            },
-        );
-        let snapshot = self.service.snapshot();
-        let (source_label, source_link) = {
-            if let Some(curr) = &snapshot.state.current {
-                let label = match curr.entry.provider_id.as_str() {
-                    "bing" => "Bing 每日",
-                    "wallhaven" => "Wallhaven",
-                    "pexels" => "Pexels",
-                    "unsplash" => "Unsplash",
-                    "local" => "本地图库",
-                    _ => "当前壁纸",
-                };
-                let link = (!curr.entry.page_url.is_empty())
-                    .then(|| curr.entry.page_url.clone())
-                    .or_else(|| curr.entry.author_url.clone());
-                (label.to_string(), link)
-            } else {
-                ("尚未应用壁纸".to_string(), None)
-            }
-        };
-        let paused = snapshot.scheduler.paused;
-
-        let mut left = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .flex_1()
-            .min_w_0()
-            .child(
-                Icon::default()
-                    .path("icons/monitor.svg")
-                    .xsmall()
-                    .text_color(tokens.muted),
-            )
-            .child(div().text_color(tokens.muted).child(monitor_label))
-            .child(div().text_color(tokens.muted).child("·"))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(tokens.text)
-                    .child(source_label),
-            );
-        if let Some(url) = source_link {
-            left = left.child(
-                div()
-                    .id("status-attribution-link")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("查看出处")
-                    .size(px(22.0))
-                    .rounded(px(4.0))
-                    .hover(|style| style.bg(tokens.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(ui_tooltip("查看出处"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_attribution_url(&url, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(tokens.muted)
-                            .child("↗"),
-                    ),
-            );
-        }
-
-        let rotation_label = if !cfg.rotation_enabled {
-            "轮换: 关".to_string()
-        } else if paused {
-            "轮换: 暂停".to_string()
-        } else {
-            let interval = match cfg.rotation_interval {
-                RotationInterval::Min15 => "15m",
-                RotationInterval::Min30 => "30m",
-                RotationInterval::Hour1 => "1h",
-                RotationInterval::Hour4 => "4h",
-                RotationInterval::Daily => "24h",
-            };
-            format!("轮换: {interval}")
-        };
-
-        div()
-            .w_full()
-            .h(px(32.0))
-            .px_3()
-            .border_t_1()
-            .border_color(tokens.border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .text_size(px(12.0))
-            .text_color(tokens.muted)
-            .child(left)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(
-                        div()
-                            .id("status-rotation-toggle")
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label(if paused {
-                                "恢复自动轮换"
-                            } else if cfg.rotation_enabled {
-                                "关闭自动轮换"
-                            } else {
-                                "开启自动轮换"
-                            })
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .hover(|style| style.bg(tokens.hover))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.0))
-                            .tooltip(ui_tooltip("切换自动轮换"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let cfg = this.config_snapshot();
-                                let paused = this.service.snapshot().scheduler.paused;
-                                if paused {
-                                    this.notify_controller(AppCommand::TogglePause);
-                                    if !cfg.rotation_enabled {
-                                        this.set_rotation_enabled(true, cx);
-                                    }
-                                } else {
-                                    this.set_rotation_enabled(!cfg.rotation_enabled, cx);
-                                }
-                            }))
-                            .child(
-                                Icon::default()
-                                    .path("icons/clock.svg")
-                                    .xsmall()
-                                    .text_color(tokens.muted),
-                            )
-                            .child(rotation_label),
-                    )
-                    .child(div().w(px(1.0)).h(px(16.0)).bg(tokens.border))
-                    .child(
-                        div()
-                            .id("toolbar-prev")
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label("上一张壁纸")
-                            .size(px(24.0))
-                            .rounded(px(5.0))
-                            .hover(|style| style.bg(tokens.hover))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(ui_tooltip("上一张"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notify_controller(AppCommand::PrevWallpaper);
-                                cx.notify();
-                            }))
-                            .child(
-                                Icon::new(IconName::ChevronLeft)
-                                    .xsmall()
-                                    .text_color(tokens.muted),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("toolbar-next")
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label("下一张壁纸")
-                            .size(px(24.0))
-                            .rounded(px(5.0))
-                            .hover(|style| style.bg(tokens.hover))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(ui_tooltip("下一张"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notify_controller(AppCommand::NextWallpaper);
-                                cx.notify();
-                            }))
-                            .child(
-                                Icon::new(IconName::ChevronRight)
-                                    .xsmall()
-                                    .text_color(tokens.muted),
-                            ),
-                    ),
-            )
-    }
 }
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let config = self.config_snapshot();
         let backdrop = config.backdrop_mode;
+        let is_dark = resolve_is_dark(config.theme_mode);
+        let is_maximized = window.is_maximized();
         let tokens = fluent_tokens(config.theme_mode);
-        let bg = root_bg_with_backdrop(tokens.canvas, backdrop);
+        let frame_bg = root_bg_with_backdrop(tokens.sidebar, backdrop);
+        let panel_bg = panel_bg_with_backdrop(tokens.canvas, backdrop);
         let fg = tokens.text;
         let banner = self.banner.clone();
         let preview = self.preview.clone();
@@ -2064,25 +2467,21 @@ impl Render for MainWindow {
             render_gallery(self, window, tokens, cx)
         };
 
-        let mut main_col = div().flex_1().h_full().min_w_0().flex().flex_col();
-
-        if self.active_tab.is_feed() {
-            main_col = main_col.child(self.render_toolbar(tokens, cx));
-        } else {
-            main_col = main_col.child(
-                div()
-                    .id("active-tab-title")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(self.active_tab.label())
-                    .absolute()
-                    .size(px(1.0))
-                    .opacity(0.0),
-            );
-        }
+        let mut panel = div()
+            .size_full()
+            .bg(panel_bg)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(!is_maximized, |d| {
+                d.rounded(px(14.0))
+                    .border_1()
+                    .border_color(tokens.border)
+            })
+            .child(self.render_topbar(is_dark, is_maximized, tokens, cx));
 
         if let Some(b) = banner {
-            main_col = main_col.child(div().mx_3().mt_2().child(self.render_banner(&b, cx)));
+            panel = panel.child(div().mx_4().mt_1().child(self.render_banner(&b, cx)));
         }
 
         let body = if self.active_tab == NavTab::Settings {
@@ -2097,20 +2496,37 @@ impl Render for MainWindow {
         } else {
             body
         };
-        main_col = main_col
-            .child(body)
-            .child(self.render_status_bar(tokens, cx));
+        panel = panel.child(body);
+
+        let panel_wrap = div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .when(!is_maximized, |d| {
+                d.py(px(8.0))
+                    .pr(px(8.0))
+                    .pl(if self.sidebar_collapsed {
+                        px(8.0)
+                    } else {
+                        px(0.0)
+                    })
+            })
+            .child(panel);
 
         let mut root = div()
             .relative()
             .size_full()
-            .bg(bg)
+            .bg(frame_bg)
             .text_color(fg)
             .flex()
             .flex_row()
-            .on_key_down(cx.listener(Self::handle_key_down))
-            .child(self.render_sidebar(backdrop, tokens, cx))
-            .child(main_col);
+            .on_key_down(cx.listener(Self::handle_key_down));
+
+        if !self.sidebar_collapsed {
+            root = root.child(self.render_sidebar(backdrop, tokens, cx));
+        }
+
+        root = root.child(panel_wrap);
 
         if let Some(preview_state) = preview {
             root = root.child(render_preview_overlay(self, &preview_state, preview_pos, cx));
@@ -2123,3 +2539,11 @@ impl Render for MainWindow {
         root
     }
 }
+
+trait MainWhenExt: Sized {
+    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+}
+
+impl<T> MainWhenExt for T {}

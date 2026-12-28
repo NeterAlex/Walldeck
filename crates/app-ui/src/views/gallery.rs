@@ -2,21 +2,22 @@ use std::rc::Rc;
 
 use app_core::WallpaperItem;
 use gpui_kit::base::v_virtual_list;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Context, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
+    Context, FontWeight, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    TestSupportExt as _, Window, div, img, px, size,
+    TestSupportExt as _, Window, div, img, px, rgba, size,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab, ui_tooltip};
 
-const SIDEBAR_WIDTH_PX: f32 = 164.0;
-const CONTENT_PADDING_PX: f32 = 24.0;
-const CARD_GAP_PX: f32 = 8.0;
-const MIN_CARD_WIDTH_PX: f32 = 240.0;
+const SIDEBAR_WIDTH_PX: f32 = 184.0;
+const PANEL_MARGIN_EXPANDED_PX: f32 = 8.0;
+const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
+const CONTENT_PADDING_PX: f32 = 32.0;
+const CARD_GAP_PX: f32 = 12.0;
+const MIN_CARD_WIDTH_PX: f32 = 200.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
@@ -26,19 +27,33 @@ pub fn render_gallery(
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
-    let items = view.visible_items();
-    if items.is_empty() {
-        return render_empty_state(view, cx);
-    }
-
+    let sidebar_w = if view.sidebar_collapsed {
+        0.0
+    } else {
+        SIDEBAR_WIDTH_PX
+    };
+    let panel_margin = if view.sidebar_collapsed {
+        PANEL_MARGIN_COLLAPSED_PX
+    } else {
+        PANEL_MARGIN_EXPANDED_PX
+    };
     let available_w =
-        (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH_PX - CONTENT_PADDING_PX)
+        (f32::from(window.viewport_size().width) - sidebar_w - panel_margin - CONTENT_PADDING_PX)
             .max(MIN_CARD_WIDTH_PX);
     let cols = (((available_w + CARD_GAP_PX) / (MIN_CARD_WIDTH_PX + CARD_GAP_PX)).floor() as usize)
         .clamp(1, 5);
-    let card_w = ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(200.0);
+    let card_w = ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(180.0);
     let aspect = view.target_card_aspect();
     let img_h = (card_w / aspect).round();
+
+    let items = view.visible_items();
+    if items.is_empty() {
+        if view.loading {
+            return render_skeleton_grid(cols, img_h, tokens);
+        }
+        return render_empty_state(view, tokens, cx);
+    }
+
     let row_h = img_h + CARD_GAP_PX;
     let row_count = items.len().div_ceil(cols);
 
@@ -97,29 +112,89 @@ pub fn render_gallery(
         .flex_1()
         .min_h_0()
         .w_full()
-        .p_3()
+        .px_4()
+        .pt_2()
+        .pb_3()
         .child(list_el);
 
     if has_more {
         wrapper = wrapper.child(
-            div().w_full().pt_1().pb_1().flex().justify_center().child(
-                Button::new("load-more-btn")
-                    .outline()
-                    .small()
-                    .label(if is_loading {
+            div().w_full().pt_2().pb_1().flex().justify_center().child(
+                div()
+                    .id("load-more-btn")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("加载更多")
+                    .h(px(30.0))
+                    .px_5()
+                    .rounded(px(999.0))
+                    .bg(tokens.segment_track)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .when(!is_loading, |d| d.hover(|style| style.bg(tokens.hover)))
+                    .opacity(if is_loading { 0.55 } else { 1.0 })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !is_loading {
+                            this.load_next_page(cx);
+                        }
+                    }))
+                    .child(if is_loading {
                         "加载中..."
                     } else {
                         "加载更多"
-                    })
-                    .disabled(is_loading)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.load_next_page(cx);
-                    })),
+                    }),
             ),
         );
     }
 
     wrapper.into_any_element()
+}
+
+fn render_skeleton_grid(cols: usize, img_h: f32, tokens: FluentTokens) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+
+    let rows = 2usize;
+    let mut grid = div()
+        .id("gallery-skeleton")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px_4()
+        .pt_2()
+        .pb_3()
+        .gap(px(CARD_GAP_PX));
+
+    for r in 0..rows {
+        let mut row = div()
+            .w_full()
+            .h(px(img_h))
+            .flex()
+            .flex_row()
+            .gap(px(CARD_GAP_PX));
+        for c in 0..cols {
+            row = row.child(
+                div()
+                    .id(("skeleton-card", r * 10 + c))
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(12.0))
+                    .bg(tokens.segment_track)
+                    .border_1()
+                    .border_color(tokens.border),
+            );
+        }
+        grid = grid.child(row);
+    }
+
+    grid.into_any_element()
 }
 
 fn render_card(
@@ -150,7 +225,7 @@ fn render_card(
     let item_for_fav = item.clone();
     let key_for_ban = item.key.clone();
     let border_color = if is_current {
-        tokens.accent
+        tokens.primary_bg
     } else {
         tokens.border
     };
@@ -160,7 +235,7 @@ fn render_card(
             .relative()
             .w_full()
             .h(px(img_h))
-            .bg(tokens.surface)
+            .bg(tokens.segment_track)
             .overflow_hidden()
             .child(
                 img(path)
@@ -174,7 +249,7 @@ fn render_card(
             .relative()
             .w_full()
             .h(px(img_h))
-            .bg(tokens.surface)
+            .bg(tokens.segment_track)
             .overflow_hidden()
             .flex()
             .items_center()
@@ -194,7 +269,7 @@ fn render_card(
         .h(px(img_h))
         .flex_1()
         .min_w_0()
-        .rounded(px(8.0))
+        .rounded(px(12.0))
         .border_1()
         .border_color(border_color)
         .bg(tokens.surface)
@@ -206,40 +281,65 @@ fn render_card(
         }))
         .child(preview);
 
+    // Keep wallpaper surfaces pure by default; show resolution pill softly on hover.
     if !badge.is_empty() {
         card = card.child(
             div()
                 .absolute()
                 .top_2()
                 .left_2()
-                .px(px(5.0))
+                .px(px(6.0))
                 .py(px(2.0))
-                .rounded(px(4.0))
-                .bg(gpui_kit::rgba(0x101216bf))
+                .rounded(px(999.0))
+                .bg(rgba(0x10121699))
                 .text_size(px(10.0))
-                .text_color(gpui_kit::rgba(0xf8fafcff))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(0xf8fafcff))
+                .opacity(0.0)
+                .group_hover("wallpaper-card", |style| style.opacity(1.0))
                 .child(badge),
         );
     }
 
-    if is_fav {
-        card = card.child(
-            div()
-                .absolute()
-                .top_2()
-                .right_2()
-                .size(px(18.0))
-                .rounded(px(4.0))
-                .bg(gpui_kit::rgba(0x101216a8))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::StarFill)
-                        .xsmall()
-                        .text_color(gpui_kit::rgba(0xf59e0bff)),
-                ),
-        );
+    if is_fav || is_current {
+        let mut status_pills = div()
+            .absolute()
+            .top_2()
+            .right_2()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0));
+        if is_current {
+            status_pills = status_pills.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x18181bcc))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xf8fafcff))
+                    .child("当前"),
+            );
+        }
+        if is_fav {
+            status_pills = status_pills.child(
+                div()
+                    .size(px(20.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x10121699))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::StarFill)
+                            .xsmall()
+                            .text_color(rgba(0xf59e0bff)),
+                    ),
+            );
+        }
+        card = card.child(status_pills);
     }
 
     let mut details = div()
@@ -247,25 +347,26 @@ fn render_card(
         .left_0()
         .right_0()
         .bottom_0()
-        .h(px(44.0))
-        .px(px(8.0))
+        .h(px(48.0))
+        .px(px(10.0))
         .bg(gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(gpui_kit::rgba(0x10121600), 0.0),
-            gpui_kit::linear_color_stop(gpui_kit::rgba(0x101216e8), 1.0),
+            gpui_kit::linear_color_stop(rgba(0x090b1000), 0.0),
+            gpui_kit::linear_color_stop(rgba(0x090b10e6), 1.0),
         ))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .opacity(0.0)
         .group_hover("wallpaper-card", |style| style.opacity(1.0));
 
     let mut metadata = div().flex().flex_col().min_w_0().gap(px(1.0)).child(
         div()
             .text_size(px(11.0))
-            .text_color(gpui_kit::rgba(0xf8fafae6))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgba(0xf8fafae8))
             .child(dims),
     );
     if let Some(author) = item.author_name.clone() {
@@ -279,7 +380,7 @@ fn render_card(
             div()
                 .id(SharedString::from(format!("attr-{key}")))
                 .text_size(px(10.0))
-                .text_color(gpui_kit::rgba(0xf8fafab8))
+                .text_color(rgba(0xf8fafab8))
                 .truncate()
                 .test_support()
                 .aria_label(attribution.clone())
@@ -293,15 +394,17 @@ fn render_card(
         .test_support()
         .aria_label("设为壁纸")
         .h(px(24.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
-        .bg(gpui_kit::rgba(0xf8fafaff))
+        .px(px(9.0))
+        .rounded(px(999.0))
+        .bg(rgba(0xffffffff))
+        .hover(|style| style.bg(rgba(0xe5e7ebff)))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .text_size(px(11.0))
-        .text_color(gpui_kit::rgba(0x1a1a1aff))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgba(0x18181bff))
         .tooltip(ui_tooltip("设为壁纸"))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -315,11 +418,15 @@ fn render_card(
         .id(SharedString::from(format!("download-{key}")))
         .role(Role::Button)
         .test_support()
-        .aria_label(if is_downloading { "正在下载图片" } else { "下载原图" })
-        .size(px(22.0))
-        .rounded(px(5.0))
-        .bg(gpui_kit::rgba(0x26303bd9))
-        .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+        .aria_label(if is_downloading {
+            "正在下载图片"
+        } else {
+            "下载原图"
+        })
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .hover(|style| style.bg(rgba(0x3f4c5cf2)))
         .opacity(if is_downloading { 0.55 } else { 1.0 })
         .flex()
         .items_center()
@@ -342,7 +449,7 @@ fn render_card(
                     "icons/download.svg"
                 })
                 .xsmall()
-                .text_color(gpui_kit::rgba(0xf8fafaff)),
+                .text_color(rgba(0xf8fafaff)),
         );
 
     let fav_action = div()
@@ -350,10 +457,10 @@ fn render_card(
         .role(Role::Button)
         .test_support()
         .aria_label(if is_fav { "取消收藏" } else { "收藏" })
-        .size(px(22.0))
-        .rounded(px(5.0))
-        .bg(gpui_kit::rgba(0x26303bd9))
-        .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .hover(|style| style.bg(rgba(0x3f4c5cf2)))
         .flex()
         .items_center()
         .justify_center()
@@ -370,7 +477,11 @@ fn render_card(
                 IconName::Star
             })
             .xsmall()
-            .text_color(gpui_kit::rgba(0xf8fafaff)),
+            .text_color(if is_fav {
+                rgba(0xf59e0bff)
+            } else {
+                rgba(0xf8fafaff)
+            }),
         );
 
     let ban_action = div()
@@ -378,10 +489,10 @@ fn render_card(
         .role(Role::Button)
         .test_support()
         .aria_label("拉黑壁纸")
-        .size(px(22.0))
-        .rounded(px(5.0))
-        .bg(gpui_kit::rgba(0x26303bd9))
-        .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .hover(|style| style.bg(rgba(0x7f1d1de6)))
         .flex()
         .items_center()
         .justify_center()
@@ -394,7 +505,7 @@ fn render_card(
         .child(
             Icon::new(IconName::Ban)
                 .xsmall()
-                .text_color(gpui_kit::rgba(0xf8fafaff)),
+                .text_color(rgba(0xf8fafaff)),
         );
 
     let mut actions = div()
@@ -416,10 +527,10 @@ fn render_card(
                 .role(Role::Button)
                 .test_support()
                 .aria_label("查看出处")
-                .size(px(22.0))
-                .rounded(px(5.0))
-                .bg(gpui_kit::rgba(0x26303bd9))
-                .hover(|style| style.bg(gpui_kit::rgba(0x394653f2)))
+                .size(px(24.0))
+                .rounded(px(999.0))
+                .bg(rgba(0x26303bcc))
+                .hover(|style| style.bg(rgba(0x3f4c5cf2)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -431,8 +542,8 @@ fn render_card(
                 }))
                 .child(
                     div()
-                        .text_size(px(14.0))
-                        .text_color(gpui_kit::rgba(0xf8fafaff))
+                        .text_size(px(12.0))
+                        .text_color(rgba(0xf8fafaff))
                         .child("↗"),
                 ),
         );
@@ -445,60 +556,57 @@ fn render_card(
 
 fn render_empty_state(
     view: &MainWindow,
+    tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
     let muted_fg = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
-    let (title, desc, action_label, action_tab) = if view.loading {
-        ("正在加载壁纸...", "正在获取壁纸列表，请稍候", None, None)
-    } else {
-        match view.active_tab {
-            NavTab::Bing => (
-                "暂无 Bing 每日壁纸",
-                "请检查网络连接或代理设置后点击重试",
-                Some("重新加载"),
-                None,
-            ),
-            NavTab::Wallhaven => (
-                "未找到匹配的壁纸",
-                "可以尝试更换搜索关键词、关闭屏幕筛选或检查代理设置",
-                Some("重新加载"),
-                None,
-            ),
-            NavTab::Pexels => (
-                "尚未加载 Pexels 壁纸",
-                "请先在设置中填写个人 Pexels API Key（BYOK 模式，遵守归属署名规范）",
-                Some("前往设置填写 Key"),
-                Some(NavTab::Settings),
-            ),
-            NavTab::Unsplash => (
-                "尚未加载 Unsplash 壁纸",
-                "请先在设置中填写个人 Unsplash Access Key（BYOK 模式，应用时自动上报下载事件）",
-                Some("前往设置填写 Key"),
-                Some(NavTab::Settings),
-            ),
-            NavTab::Local => (
-                "尚未添加本地壁纸",
-                "前往设置添加本地壁纸目录，自动按分辨率筛选横屏图片",
-                Some("前往设置添加目录"),
-                Some(NavTab::Settings),
-            ),
-            NavTab::Favorites => (
-                "收藏夹还是空的",
-                "浏览 Bing、Wallhaven 或本地图库时点击「收藏」即可保存到这里",
-                Some("浏览 Bing 每日"),
-                Some(NavTab::Bing),
-            ),
-            NavTab::History => (
-                "暂无应用历史",
-                "应用过壁纸后，最近 50 条记录会保留在这里以便快速回退",
-                Some("浏览 Bing 每日"),
-                Some(NavTab::Bing),
-            ),
-            NavTab::Settings => ("", "", None, None),
-        }
+    let (title, desc, action_label, action_tab) = match view.active_tab {
+        NavTab::Bing => (
+            "暂无 Bing 每日壁纸",
+            "请检查网络连接或代理设置后点击重试",
+            Some("重新加载"),
+            None,
+        ),
+        NavTab::Wallhaven => (
+            "未找到匹配的壁纸",
+            "可以尝试更换搜索关键词、关闭屏幕筛选或检查代理设置",
+            Some("重新加载"),
+            None,
+        ),
+        NavTab::Pexels => (
+            "尚未加载 Pexels 壁纸",
+            "请先在设置中填写个人 Pexels API Key",
+            Some("前往设置填写 Key"),
+            Some(NavTab::Settings),
+        ),
+        NavTab::Unsplash => (
+            "尚未加载 Unsplash 壁纸",
+            "请先在设置中填写个人 Unsplash Access Key",
+            Some("前往设置填写 Key"),
+            Some(NavTab::Settings),
+        ),
+        NavTab::Local => (
+            "尚未添加本地壁纸",
+            "前往设置添加本地壁纸目录，自动按分辨率筛选横屏图片",
+            Some("前往设置添加目录"),
+            Some(NavTab::Settings),
+        ),
+        NavTab::Favorites => (
+            "收藏夹还是空的",
+            "浏览图库时点击「收藏」即可保存到这里",
+            Some("浏览 Bing 每日"),
+            Some(NavTab::Bing),
+        ),
+        NavTab::History => (
+            "暂无应用历史",
+            "应用过壁纸后，最近 50 条记录会保留在这里以便快速回退",
+            Some("浏览 Bing 每日"),
+            Some(NavTab::Bing),
+        ),
+        NavTab::Settings => ("", "", None, None),
     };
 
     div()
@@ -512,28 +620,59 @@ fn render_empty_state(
         .gap_3()
         .test_support()
         .aria_label(title)
-        .child(Icon::new(IconName::Info).text_color(muted_fg))
-        .child(div().text_base().text_color(fg).child(title))
+        .child(
+            div()
+                .size(px(40.0))
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Info).small().text_color(muted_fg)),
+        )
+        .child(
+            div()
+                .text_base()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(title),
+        )
         .child(div().text_sm().text_color(muted_fg).child(desc))
         .when_some(action_label, |d, label| {
             d.child(
-                Button::new("empty-action-btn")
-                    .primary()
-                    .small()
-                    .label(label)
+                div()
+                    .id("empty-action-btn")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(label)
+                    .h(px(32.0))
+                    .px_4()
+                    .rounded(px(999.0))
+                    .bg(tokens.primary_bg)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.primary_fg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(tab) = action_tab {
                             this.switch_tab(tab, cx);
                         } else {
                             this.reload_active_tab(cx);
                         }
-                    })),
+                    }))
+                    .child(label),
             )
         })
         .into_any_element()
 }
 
 trait FluentWhenExt: Sized {
+    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+
     fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
         if let Some(v) = opt { f(self, v) } else { self }
     }

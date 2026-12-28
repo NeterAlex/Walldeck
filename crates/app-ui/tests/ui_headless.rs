@@ -241,6 +241,13 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
         );
         assert!(window.try_find("card-bing:b1").is_some());
 
+        // Collapsing and expanding the sidebar works cleanly.
+        window.click("sidebar-collapse-btn", cx);
+        assert!(window.try_find("sidebar-expand-btn").is_some());
+        window.click("sidebar-expand-btn", cx);
+        assert!(window.try_find("sidebar-collapse-btn").is_some());
+        assert!(window.try_find("topbar-theme-toggle").is_some());
+
         window.click("tab-wallhaven", cx);
         assert_eq!(
             window.find("active-tab-title").label(),
@@ -252,6 +259,15 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
             window.find("active-tab-title").label(),
             Some(NavTab::Local.label())
         );
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("gallery-empty-state").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
         assert!(window.try_find("gallery-empty-state").is_some());
 
         window.click("tab-favorites", cx);
