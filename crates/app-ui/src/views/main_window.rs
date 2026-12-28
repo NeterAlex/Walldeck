@@ -21,6 +21,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     Window, div, px,
 };
+use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use crate::app_shell::AppCommand;
 use crate::download::save_download_copy;
@@ -159,7 +160,14 @@ impl Render for TooltipLabel {
 pub(crate) fn ui_tooltip(
     text: &'static str,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| cx.new(|_| TooltipLabel { text: text.into() }).into()
+    ui_tooltip_text(SharedString::from(text))
+}
+
+pub(crate) fn ui_tooltip_text(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| TooltipLabel { text: text.clone() }).into()
 }
 
 pub struct MainWindow {
@@ -172,6 +180,8 @@ pub struct MainWindow {
 
     pub(crate) active_tab: NavTab,
     pub(crate) settings_category: SettingsCategory,
+    pub(crate) proxy_mode_selection: ProxyMode,
+    pub(crate) folder_picker_open: bool,
     pub(crate) loading: bool,
     pub(crate) filter_by_screen: bool,
     pub(crate) wallhaven_sorting: WallhavenSorting,
@@ -328,6 +338,8 @@ impl MainWindow {
             gallery_scroll: VirtualListScrollHandle::new(),
             active_tab: NavTab::Bing,
             settings_category: SettingsCategory::Appearance,
+            proxy_mode_selection: cfg.proxy_mode,
+            folder_picker_open: false,
             loading: false,
             filter_by_screen: true,
             wallhaven_sorting: cfg.wallhaven_sorting,
@@ -469,12 +481,16 @@ impl MainWindow {
     pub(crate) fn open_settings_category(
         &mut self,
         category: SettingsCategory,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.active_tab = NavTab::Settings;
         self.settings_category = category;
         self.monitor_picker_item = None;
         self.close_preview(None, cx);
+        self.settings_search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
         if category == SettingsCategory::Storage {
             self.cache_stats = self.service.cache_stats();
         }
@@ -891,7 +907,10 @@ impl MainWindow {
                 self.step_preview(1, window, cx);
                 cx.stop_propagation();
             }
-            "f" if event.keystroke.modifiers.control
+            key if key.eq_ignore_ascii_case("f")
+                && event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.platform
                 && self.active_tab == NavTab::Settings
                 && self.preview.is_none()
                 && self.monitor_picker_item.is_none() =>
@@ -1179,26 +1198,38 @@ impl MainWindow {
         self.add_local_folder_path(PathBuf::from(&raw), &raw, cx);
     }
 
-    pub(crate) fn browse_local_folder(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn browse_local_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_picker_open {
+            return;
+        }
+        let owner_hwnd = window.window_handle().ok().and_then(|handle| match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+            _ => None,
+        });
         let service = self.service.clone();
+        self.folder_picker_open = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { service.pick_folder() })
+                .spawn(async move { service.pick_folder(owner_hwnd) })
                 .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(Some(path)) => {
-                    let raw = path.display().to_string();
-                    view.add_local_folder_path(path, &raw, cx);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    view.banner = Some(BannerMessage {
-                        kind: BannerKind::Warning,
-                        text: error.user_message(),
-                        show_network_actions: false,
-                    });
-                    cx.notify();
+            let _ = this.update(cx, |view, cx| {
+                view.folder_picker_open = false;
+                match result {
+                    Ok(Some(path)) => {
+                        let raw = path.display().to_string();
+                        view.add_local_folder_path(path, &raw, cx);
+                    }
+                    Ok(None) => cx.notify(),
+                    Err(error) => {
+                        view.banner = Some(BannerMessage {
+                            kind: BannerKind::Warning,
+                            text: error.user_message(),
+                            show_network_actions: false,
+                        });
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1260,35 +1291,49 @@ impl MainWindow {
     }
 
     pub(crate) fn set_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
-        let result = self
-            .service
-            .update_config_and_schedule(|c| c.proxy_mode = mode)
-            .and_then(|_| {
-                if mode == ProxyMode::Custom {
-                    Ok(())
+        if mode == ProxyMode::Custom {
+            self.proxy_mode_selection = ProxyMode::Custom;
+            let has_saved_url = !self.config_snapshot().custom_proxy_url.trim().is_empty();
+            if has_saved_url {
+                if let Err(error) = self.service.apply_proxy_settings(ProxyMode::Custom, None) {
+                    self.banner = Some(BannerMessage {
+                        kind: BannerKind::Error,
+                        text: error.user_message(),
+                        show_network_actions: false,
+                    });
                 } else {
-                    self.service.reload_proxy()
+                    self.notify_controller(AppCommand::ConfigChanged);
                 }
-            });
-        if let Err(error) = result {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            }
+            cx.notify();
+            return;
         }
-        self.notify_controller(AppCommand::ConfigChanged);
+
+        match self.service.apply_proxy_settings(mode, None) {
+            Ok(_) => {
+                self.proxy_mode_selection = mode;
+                self.notify_controller(AppCommand::ConfigChanged);
+            }
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+            }
+        }
         cx.notify();
     }
 
     pub(crate) fn save_proxy_settings(&mut self, cx: &mut Context<Self>) {
         let url = self.proxy_url_input.read(cx).value().trim().to_string();
-        let result = self
+        match self
             .service
-            .update_config(|config| config.custom_proxy_url = url)
-            .and_then(|_| self.service.reload_proxy());
-        match result {
-            Ok(()) => {
+            .apply_proxy_settings(ProxyMode::Custom, Some(url))
+        {
+            Ok(_) => {
+                self.proxy_mode_selection = ProxyMode::Custom;
+                self.notify_controller(AppCommand::ConfigChanged);
                 self.banner = Some(BannerMessage {
                     kind: BannerKind::Info,
                     text: "代理设置已保存并立即生效".to_string(),
@@ -1719,8 +1764,8 @@ impl MainWindow {
                         .outline()
                         .xsmall()
                         .label("配置代理")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings_category(SettingsCategory::Network, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings_category(SettingsCategory::Network, window, cx);
                         })),
                 )
                 .child(

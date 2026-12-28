@@ -10,7 +10,7 @@ use app_domain::{
 };
 
 use crate::cache::{CacheStats, DiskCache, EvictionReport};
-use crate::http::{NetRuntime, ProxyConfig};
+use crate::http::{NetRuntime, ProxyConfig, build_reqwest_client};
 use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
 use crate::provider::{
     BingProvider, LocalFolderProvider, PexelsProvider, UnsplashProvider, WallhavenProvider,
@@ -291,14 +291,16 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let config = {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            update(&mut guard.snapshot.config);
-            guard.snapshot.config.sanitize();
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
             guard.snapshot.config.clone()
         };
-        self.config_repository.save(&config)?;
-        Ok(config)
+        update(&mut candidate);
+        candidate.sanitize();
+        self.config_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.config = candidate.clone();
+        Ok(candidate)
     }
 
     pub fn update_config_and_schedule(
@@ -309,20 +311,22 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let config = {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            update(&mut guard.snapshot.config);
-            guard.snapshot.config.sanitize();
-            let enabled = guard.snapshot.config.rotation_enabled;
-            let interval = guard.snapshot.config.rotation_interval.as_duration();
-            guard
-                .snapshot
-                .scheduler
-                .update_schedule(enabled, interval, Instant::now());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
             guard.snapshot.config.clone()
         };
-        self.config_repository.save(&config)?;
-        Ok(config)
+        update(&mut candidate);
+        candidate.sanitize();
+        self.config_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let enabled = candidate.rotation_enabled;
+        let interval = candidate.rotation_interval.as_duration();
+        guard.snapshot.config = candidate.clone();
+        guard
+            .snapshot
+            .scheduler
+            .update_schedule(enabled, interval, Instant::now());
+        Ok(candidate)
     }
 
     pub fn toggle_pause(&self) -> bool {
@@ -366,12 +370,14 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let (favorite, state) = {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let favorite = guard.snapshot.state.toggle_favorite(entry);
-            (favorite, guard.snapshot.state.clone())
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
         };
-        self.state_repository.save(&state)?;
+        let favorite = candidate.toggle_favorite(entry);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
         Ok(favorite)
     }
 
@@ -380,12 +386,14 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let state = {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.blacklist_key(key);
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
             guard.snapshot.state.clone()
         };
-        self.state_repository.save(&state)?;
+        candidate.blacklist_key(key);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
         Ok(())
     }
 
@@ -401,19 +409,18 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let state = {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard
-                .snapshot
-                .state
-                .record_applied(entry, path, target, now);
-            if scheduled {
-                guard.snapshot.rotation_cursor = guard.snapshot.rotation_cursor.wrapping_add(1);
-                guard.snapshot.scheduler.mark_applied(Instant::now());
-            }
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
             guard.snapshot.state.clone()
         };
-        self.state_repository.save(&state)?;
+        candidate.record_applied(entry, path, target, now);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        if scheduled {
+            guard.snapshot.rotation_cursor = guard.snapshot.rotation_cursor.wrapping_add(1);
+            guard.snapshot.scheduler.mark_applied(Instant::now());
+        }
         Ok(())
     }
 
@@ -422,17 +429,19 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let (record, state) = {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let record = if next {
-                guard.snapshot.state.step_next()
-            } else {
-                guard.snapshot.state.step_prev()
-            };
-            (record, guard.snapshot.state.clone())
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        let record = if next {
+            candidate.step_next()
+        } else {
+            candidate.step_prev()
         };
         if record.is_some() {
-            self.state_repository.save(&state)?;
+            self.state_repository.save(&candidate)?;
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state = candidate;
         }
         Ok(record)
     }
@@ -513,6 +522,36 @@ impl ApplicationService {
         )
     }
 
+    pub fn apply_proxy_settings(
+        &self,
+        mode: app_domain::ProxyMode,
+        custom_url: Option<String>,
+    ) -> Result<AppConfig, AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.config.clone()
+        };
+        candidate.proxy_mode = mode;
+        if let Some(url) = custom_url {
+            candidate.custom_proxy_url = url;
+        }
+        candidate.sanitize();
+        let proxy = ProxyConfig::from_store(candidate.proxy_mode, &candidate.custom_proxy_url);
+        build_reqwest_client(&proxy, std::time::Duration::from_secs(10))?;
+        self.config_repository.save(&candidate)?;
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.config = candidate.clone();
+        }
+        self.feeds.reload_proxy(&proxy)?;
+        self.clear_feed_caches();
+        Ok(candidate)
+    }
+
     pub fn reload_proxy(&self) -> Result<(), AppError> {
         let config = self.snapshot().config;
         let proxy = ProxyConfig::from_store(config.proxy_mode, &config.custom_proxy_url);
@@ -538,8 +577,8 @@ impl ApplicationService {
         self.system_actions.open_external_url(url)
     }
 
-    pub fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
-        self.system_actions.pick_folder()
+    pub fn pick_folder(&self, owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, AppError> {
+        self.system_actions.pick_folder(owner_hwnd)
     }
 
     pub fn save_all(&self) -> Result<(), AppError> {
@@ -701,6 +740,7 @@ mod tests {
     struct FakeConfigRepo {
         config: Mutex<AppConfig>,
         saves: Mutex<usize>,
+        fail_save: Mutex<bool>,
     }
 
     impl FakeConfigRepo {
@@ -708,6 +748,7 @@ mod tests {
             Self {
                 config: Mutex::new(config),
                 saves: Mutex::new(0),
+                fail_save: Mutex::new(false),
             }
         }
     }
@@ -718,6 +759,9 @@ mod tests {
         }
 
         fn save(&self, config: &AppConfig) -> Result<(), AppError> {
+            if *self.fail_save.lock().unwrap() {
+                return Err(AppError::Store("disk full".into()));
+            }
             *self.config.lock().unwrap() = config.clone();
             *self.saves.lock().unwrap() += 1;
             Ok(())
@@ -812,7 +856,7 @@ mod tests {
         fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
             Ok(())
         }
-        fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
+        fn pick_folder(&self, _owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, AppError> {
             Ok(None)
         }
     }
@@ -996,6 +1040,34 @@ mod tests {
             service.rotate_once(None, false),
             Err(AppError::EmptyFeed)
         ));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_save_and_invalid_proxy_do_not_mutate_memory() {
+        let (root, paths, _img) = temp_fixture("atomicity");
+        let config = AppConfig {
+            proxy_mode: app_domain::ProxyMode::Direct,
+            custom_proxy_url: String::new(),
+            ..AppConfig::default()
+        };
+        let (service, cfg_repo, _state_repo, _platform, _feeds) =
+            build_service(&paths, config, AppState::default(), Vec::new());
+
+        assert!(matches!(
+            service.apply_proxy_settings(app_domain::ProxyMode::Custom, Some(String::new())),
+            Err(AppError::InvalidProxy(_))
+        ));
+        assert_eq!(service.snapshot().config.proxy_mode, app_domain::ProxyMode::Direct);
+        assert_eq!(*cfg_repo.saves.lock().unwrap(), 0);
+
+        *cfg_repo.fail_save.lock().unwrap() = true;
+        assert!(matches!(
+            service.update_config(|cfg| cfg.proxy_mode = app_domain::ProxyMode::System),
+            Err(AppError::Store(_))
+        ));
+        assert_eq!(service.snapshot().config.proxy_mode, app_domain::ProxyMode::Direct);
 
         let _ = std::fs::remove_dir_all(&root);
     }

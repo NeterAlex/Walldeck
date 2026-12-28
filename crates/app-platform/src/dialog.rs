@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::thread;
 
-use windows::Win32::Foundation::ERROR_CANCELLED;
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
@@ -31,16 +31,16 @@ impl Drop for ComApartmentGuard {
 /// Opens the native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`)
 /// on a dedicated STA thread so it never blocks or conflicts with the caller's COM mode.
 /// Returns `Ok(None)` when the user cancels the dialog.
-pub fn pick_folder_dialog() -> Result<Option<PathBuf>, PlatformError> {
+pub fn pick_folder_dialog(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, PlatformError> {
     thread::Builder::new()
         .name("walldeck-folder-picker".to_string())
-        .spawn(pick_folder_on_sta)
+        .spawn(move || pick_folder_on_sta(owner_hwnd))
         .map_err(PlatformError::Io)?
         .join()
         .map_err(|_| PlatformError::WorkerStopped)?
 }
 
-fn pick_folder_on_sta() -> Result<Option<PathBuf>, PlatformError> {
+fn pick_folder_on_sta(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, PlatformError> {
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if hr.is_err() {
         return Err(PlatformError::Win32 {
@@ -77,7 +77,10 @@ fn pick_folder_on_sta() -> Result<Option<PathBuf>, PlatformError> {
                 message: err.to_string(),
             })?;
 
-        if let Err(err) = dialog.Show(None) {
+        let owner = owner_hwnd
+            .filter(|handle| *handle != 0)
+            .map(|handle| HWND(handle as *mut std::ffi::c_void));
+        if let Err(err) = dialog.Show(owner) {
             if err.code() == ERROR_CANCELLED.to_hresult() {
                 return Ok(None);
             }

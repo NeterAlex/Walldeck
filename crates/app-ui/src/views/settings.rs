@@ -7,14 +7,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
 use crate::theme::FluentTokens;
-use crate::views::main_window::{MainWindow, ui_tooltip};
+use crate::views::main_window::{MainWindow, ui_tooltip, ui_tooltip_text};
 
 const GITHUB_URL: &str = "https://github.com/NeterAlex/Walldeck";
 
@@ -118,6 +118,62 @@ fn icon_badge(icon_path: &'static str, tokens: FluentTokens) -> AnyElement {
                 .xsmall()
                 .text_color(tokens.muted),
         )
+        .into_any_element()
+}
+
+fn render_row_with_tooltip(
+    id: impl Into<SharedString>,
+    icon_path: &'static str,
+    title: &'static str,
+    subtitle: impl Into<SharedString>,
+    control: AnyElement,
+    tokens: FluentTokens,
+) -> AnyElement {
+    let subtitle = subtitle.into();
+    let tip = subtitle.clone();
+    div()
+        .w_full()
+        .px_4()
+        .py_3()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .id(id.into())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .flex_1()
+                .min_w_0()
+                .tooltip(ui_tooltip_text(tip))
+                .child(icon_badge(icon_path, tokens))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(tokens.text)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(tokens.muted)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                ),
+        )
+        .child(div().flex_none().child(control))
         .into_any_element()
 }
 
@@ -403,10 +459,11 @@ pub(crate) fn render_settings(
             rows: vec![SettingEntry {
                 search_text: "外观 窗口 窗口材质 纯色 mica mica alt acrylic 模糊 透明 backdrop"
                     .into(),
-                element: render_row(
+                element: render_stacked_row(
                     "icons/monitor.svg",
                     "窗口材质",
                     "纯色最省资源，其余为系统半透明材质",
+                    None,
                     render_segmented_track(backdrop_items, tokens),
                     tokens,
                 ),
@@ -520,10 +577,11 @@ pub(crate) fn render_settings(
             .collect();
             rot_rows.push(SettingEntry {
                 search_text: "轮换 轮换间隔 频率 时间 15分钟 30分钟 1小时 4小时 每日".into(),
-                element: render_row(
+                element: render_stacked_row(
                     "icons/refresh-cw.svg",
                     "轮换间隔",
                     "每次自动切换的等待时间",
+                    None,
                     render_segmented_track(interval_items, tokens),
                     tokens,
                 ),
@@ -659,7 +717,7 @@ pub(crate) fn render_settings(
                         "留空仅浏览常规内容",
                         Some(
                             Button::new("save-wh-key-btn")
-                                .primary()
+                                .outline()
                                 .small()
                                 .label("保存")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -754,7 +812,8 @@ pub(crate) fn render_settings(
                 let path_text = folder.display().to_string();
                 local_rows.push(SettingEntry {
                     search_text: format!("本地 壁纸目录 文件夹 {path_text}"),
-                    element: render_row(
+                    element: render_row_with_tooltip(
+                        SharedString::from(format!("local-dir-row-{idx}")),
                         "icons/folder.svg",
                         "已添加目录",
                         path_text,
@@ -795,9 +854,14 @@ pub(crate) fn render_settings(
                         Button::new("browse-local-dir-btn")
                             .outline()
                             .small()
-                            .label("浏览…")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.browse_local_folder(cx);
+                            .label(if view.folder_picker_open {
+                                "选择中…"
+                            } else {
+                                "浏览…"
+                            })
+                            .disabled(view.folder_picker_open)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_local_folder(window, cx);
                             })),
                     )
                     .child(
@@ -833,7 +897,7 @@ pub(crate) fn render_settings(
             render_segmented_item(
                 SharedString::from(format!("proxy-mode-{mode:?}")),
                 label,
-                cfg.proxy_mode == mode,
+                view.proxy_mode_selection == mode,
                 tokens,
                 cx.listener(move |this, _, _, cx| {
                     this.set_proxy_mode(mode, cx);
@@ -852,7 +916,7 @@ pub(crate) fn render_settings(
                 tokens,
             ),
         }];
-        if cfg.proxy_mode == ProxyMode::Custom || is_searching {
+        if view.proxy_mode_selection == ProxyMode::Custom || is_searching {
             net_rows.push(SettingEntry {
                 search_text: "网络 代理 自定义地址 http socks5 proxy".into(),
                 element: render_stacked_row(
@@ -984,7 +1048,8 @@ pub(crate) fn render_settings(
                 },
                 SettingEntry {
                     search_text: "系统 运行日志 日志目录 logs 打开目录".into(),
-                    element: render_row(
+                    element: render_row_with_tooltip(
+                        "system-logs-row",
                         "icons/folder-open.svg",
                         "运行日志",
                         view.logs_dir().display().to_string(),
@@ -1052,7 +1117,8 @@ pub(crate) fn render_settings(
             rows: vec![
                 SettingEntry {
                     search_text: "关于 数据位置 配置目录 config state appdata".into(),
-                    element: render_row(
+                    element: render_row_with_tooltip(
+                        "about-roaming-row",
                         "icons/settings.svg",
                         "配置与状态",
                         paths.roaming_dir.display().to_string(),
@@ -1062,7 +1128,8 @@ pub(crate) fn render_settings(
                 },
                 SettingEntry {
                     search_text: "关于 数据位置 缓存 下载目录 localappdata".into(),
-                    element: render_row(
+                    element: render_row_with_tooltip(
+                        "about-local-row",
                         "icons/download.svg",
                         "缓存与下载",
                         paths.local_dir.display().to_string(),
@@ -1162,10 +1229,7 @@ pub(crate) fn render_settings(
                 .text_size(px(13.0))
                 .text_color(if active { tokens.text } else { tokens.muted })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.settings_search_input.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                    });
-                    this.open_settings_category(cat, cx);
+                    this.open_settings_category(cat, window, cx);
                 }))
                 .child(
                     Icon::default()
@@ -1179,10 +1243,10 @@ pub(crate) fn render_settings(
 
     let rail = div()
         .id("settings-nav-rail")
-        .w(px(204.0))
+        .w(px(220.0))
         .h_full()
         .flex_none()
-        .px_4()
+        .px_3()
         .pt_4()
         .pb_4()
         .flex()

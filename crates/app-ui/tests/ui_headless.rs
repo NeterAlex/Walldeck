@@ -133,7 +133,7 @@ impl SystemActions for FakeSystemActions {
     fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
         Ok(())
     }
-    fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
+    fn pick_folder(&self, _owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, AppError> {
         Ok(None)
     }
 }
@@ -311,9 +311,10 @@ async fn shows_error_banner_with_recovery_actions(cx: &mut TestAppContext) {
     let backend = Arc::new(FakeBackend::new(monitors.clone(), Vec::new(), dummy));
     backend.set_bing_error(CoreError::Network("proxy unreachable".into()));
     let service = make_service(paths, backend.clone());
+    let service_check = service.clone();
 
     cx.update(gpui_kit::init);
-    let (handle, _view) = cx
+    let (handle, view) = cx
         .update(|cx| {
             let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
             gpui_kit::open_window(
@@ -341,16 +342,23 @@ async fn shows_error_banner_with_recovery_actions(cx: &mut TestAppContext) {
         assert!(window.try_find("banner-proxy-btn").is_some());
         assert!(window.try_find("banner-local-btn").is_some());
 
+        // Stale settings search must be cleared when jumping to Network from the banner.
+        view.update(cx, |v, cx| v.set_settings_search_query("缓存", window, cx));
         window.click("banner-proxy-btn", cx);
         assert_eq!(
             window.find("active-tab-title").label(),
             Some(NavTab::Settings.label())
         );
-        // Jumps directly to the Network category and reveals proxy URL only in Custom mode.
+        assert!(window.try_find("clear-cache-btn").is_none());
         assert!(window.try_find("proxy-mode-System").is_some());
         assert!(window.try_find("save-proxy-btn").is_none());
         window.click("proxy-mode-Custom", cx);
         assert!(window.try_find("save-proxy-btn").is_some());
+        // Empty custom URL must not be persisted into config.toml until saved with a valid URL.
+        assert_eq!(
+            service_check.snapshot().config.proxy_mode,
+            app_domain::ProxyMode::System
+        );
 
         window.click("banner-local-btn", cx);
         assert_eq!(

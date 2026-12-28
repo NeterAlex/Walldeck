@@ -78,7 +78,7 @@ impl SystemActions for WindowsSystemActions {
         open_url_in_browser(url).map_err(|error| AppError::Platform(error.to_string()))
     }
 
-    fn pick_folder(&self) -> Result<Option<PathBuf>, AppError> {
-        pick_folder_dialog().map_err(|error| AppError::Platform(error.to_string()))
+    fn pick_folder(&self, owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, AppError> {
+        pick_folder_dialog(owner_hwnd).map_err(|error| AppError::Platform(error.to_string()))
     }
 }
