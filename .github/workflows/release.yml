@@ -30,17 +30,30 @@ jobs:
       contents: write
       pull-requests: write
     outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
-      version: ${{ steps.release.outputs.version }}
-      sha: ${{ steps.release.outputs.sha }}
+      release_created: ${{ steps.release_create.outputs.release_created }}
+      tag_name: ${{ steps.release_create.outputs.tag_name }}
+      version: ${{ steps.release_create.outputs.version }}
+      sha: ${{ steps.release_create.outputs.sha }}
     steps:
-      - name: Run release-please
-        id: release
+      - name: Create draft release for merged release PR
+        id: release_create
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+
+      # Skip PR calculation in the same run that created a draft release:
+      # draft releases have no published release/tag yet, so release-please
+      # would otherwise get an empty stop-SHA set and re-scan full git history.
+      - name: Update or open next release PR
+        id: release_pr
+        if: steps.release_create.outputs.release_created != 'true'
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
 
   build-and-upload:
     name: Build & Publish (${{ matrix.target }})
