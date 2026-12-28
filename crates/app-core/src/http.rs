@@ -18,7 +18,11 @@ use crate::CoreError;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
-const USER_AGENT: &str = "Walldeck/0.1 (Windows 11; Desktop Wallpaper Client)";
+const USER_AGENT: &str = concat!(
+    "Walldeck/",
+    env!("CARGO_PKG_VERSION"),
+    " (Windows 11; Desktop Wallpaper Client)"
+);
 
 /// Builds a `reqwest::Client` using Windows SChannel (`native-tls`) and the
 /// configured proxy mode (`system-proxy`, direct, or explicit custom URL).
