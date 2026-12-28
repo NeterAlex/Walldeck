@@ -5,8 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-app-platform.workspace = true
-app-store.workspace = true
+app-domain.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 image.workspace = true

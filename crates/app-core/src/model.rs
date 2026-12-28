@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
-use app_platform::{MonitorInfo, aspect_label_for, resolution_badge_for};
-use app_store::{WallpaperEntry, WallhavenSorting, now_epoch_secs};
+use app_domain::{
+    MonitorInfo, WallhavenSorting, WallpaperEntry, aspect_label_for, now_epoch_secs,
+    resolution_badge_for,
+};
 
 use crate::theme_sync::ThemeTone;
 

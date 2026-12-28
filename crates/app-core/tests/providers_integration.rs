@@ -7,11 +7,10 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app_core::{
-    BingProvider, CoreError, DiskCache, FeedQuery, LocalFolderProvider, NetRuntime,
-    PexelsProvider, ProxyConfig, RetryPolicy, UnsplashProvider, WallhavenProvider,
-    WallpaperProvider,
+    BingProvider, CoreError, DiskCache, FeedQuery, LocalFolderProvider, NetRuntime, PexelsProvider,
+    ProxyConfig, RetryPolicy, UnsplashProvider, WallhavenProvider, WallpaperProvider,
 };
-use app_store::WallhavenSorting;
+use app_domain::{ProxyMode, WallhavenSorting};
 use image::{Rgb, RgbImage};
 
 struct MockServer {
@@ -77,7 +76,7 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
 
 fn direct_net() -> NetRuntime {
     NetRuntime::spawn(&ProxyConfig {
-        mode: app_store::ProxyMode::Direct,
+        mode: ProxyMode::Direct,
         custom_url: String::new(),
     })
     .unwrap()
@@ -175,9 +174,15 @@ fn wallhaven_enforces_sfw_sends_byok_header_and_recovers_from_429() {
                 b"slow down".to_vec(),
             );
         }
-        assert!(path.contains("atleast=1920x1080"), "missing atleast: {path}");
+        assert!(
+            path.contains("atleast=1920x1080"),
+            "missing atleast: {path}"
+        );
         assert!(path.contains("ratios=16x9"), "missing ratios: {path}");
-        assert!(path.contains("purity=100"), "missing forced SFW purity: {path}");
+        assert!(
+            path.contains("purity=100"),
+            "missing forced SFW purity: {path}"
+        );
         let body = r#"{
             "data": [{
                 "id": "z8x9c0",
@@ -230,7 +235,11 @@ fn wallhaven_enforces_sfw_sends_byok_header_and_recovers_from_429() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].file_ext, "png");
     assert!(page.has_more);
-    assert_eq!(server.hit_count.load(Ordering::SeqCst), 2, "expected 429 retry");
+    assert_eq!(
+        server.hit_count.load(Ordering::SeqCst),
+        2,
+        "expected 429 retry"
+    );
 
     // With BYOK key, X-API-Key header should be attached.
     let keyed_query = FeedQuery {
@@ -348,7 +357,8 @@ fn pexels_requires_byok_and_maps_attribution() {
     });
 
     let net = direct_net();
-    let provider = PexelsProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
+    let provider =
+        PexelsProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
 
     let missing = net
         .block_on({
@@ -395,7 +405,12 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
         );
         if path.starts_with("/photos/u1/download") {
             dl_hits_clone.fetch_add(1, Ordering::SeqCst);
-            return ("200 OK", "application/json", "", br#"{"url":"ok"}"#.to_vec());
+            return (
+                "200 OK",
+                "application/json",
+                "",
+                br#"{"url":"ok"}"#.to_vec(),
+            );
         }
         let base = base_clone.lock().unwrap().clone();
         let body = format!(
@@ -426,7 +441,8 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
     *base_holder.lock().unwrap() = server.base_url.clone();
 
     let net = direct_net();
-    let provider = UnsplashProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
+    let provider =
+        UnsplashProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
 
     let missing = net
         .block_on({
@@ -453,7 +469,12 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
     let item = &page.items[0];
     assert_eq!(item.author_name.as_deref(), Some("Alex Chen"));
     assert!(item.page_url.contains("utm_source=walldeck"));
-    assert!(item.author_url.as_deref().unwrap().contains("utm_source=walldeck"));
+    assert!(
+        item.author_url
+            .as_deref()
+            .unwrap()
+            .contains("utm_source=walldeck")
+    );
 
     let dl_loc = item.download_location.clone().unwrap();
     net.block_on({

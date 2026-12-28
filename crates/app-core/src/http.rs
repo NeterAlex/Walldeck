@@ -5,7 +5,8 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use app_store::ProxyMode;
+pub use app_domain::ProxyConfig;
+use app_domain::ProxyMode;
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Proxy, StatusCode};
 use serde::de::DeserializeOwned;
@@ -19,27 +20,9 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 const USER_AGENT: &str = "Walldeck/0.1 (Windows 11; Desktop Wallpaper Client)";
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ProxyConfig {
-    pub mode: ProxyMode,
-    pub custom_url: String,
-}
-
-impl ProxyConfig {
-    pub fn from_store(mode: ProxyMode, custom_url: &str) -> Self {
-        Self {
-            mode,
-            custom_url: custom_url.trim().to_string(),
-        }
-    }
-}
-
 /// Builds a `reqwest::Client` using Windows SChannel (`native-tls`) and the
 /// configured proxy mode (`system-proxy`, direct, or explicit custom URL).
-pub fn build_reqwest_client(
-    proxy: &ProxyConfig,
-    timeout: Duration,
-) -> Result<Client, CoreError> {
+pub fn build_reqwest_client(proxy: &ProxyConfig, timeout: Duration) -> Result<Client, CoreError> {
     let mut builder = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
@@ -111,9 +94,7 @@ impl NetRuntime {
                 });
             })?;
 
-        let handle = ready_rx
-            .recv()
-            .map_err(|_| CoreError::RuntimeStopped)??;
+        let handle = ready_rx.recv().map_err(|_| CoreError::RuntimeStopped)??;
 
         Ok(Self {
             handle,
@@ -208,7 +189,8 @@ impl NetRuntime {
     ) -> Result<T, CoreError> {
         let raw = self.get_raw(url, extra_headers).await?;
         if !raw.status.is_success() {
-            let preview = String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
+            let preview =
+                String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
             return Err(CoreError::HttpStatus {
                 status: raw.status.as_u16(),
                 message: preview,

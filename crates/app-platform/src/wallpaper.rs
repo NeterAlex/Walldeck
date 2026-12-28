@@ -7,129 +7,28 @@ use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL, DWPOS_FIT, DWPOS_SPAN,
-    DesktopWallpaper, IDesktopWallpaper, QUNS_BUSY, QUNS_PRESENTATION_MODE,
-    QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL, DWPOS_FIT, DWPOS_SPAN, DesktopWallpaper,
+    IDesktopWallpaper, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState,
 };
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::core::{BOOL, PCWSTR, PWSTR};
+
+pub use app_domain::{MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget};
 
 use crate::PlatformError;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MonitorInfo {
-    /// Device path string returned by `IDesktopWallpaper::GetMonitorDevicePathAt`.
-    pub id: String,
-    /// 1-based UI display index (primary monitor first, then left-to-right).
-    pub index: usize,
-    pub width: u32,
-    pub height: u32,
-    pub left: i32,
-    pub top: i32,
-    pub is_primary: bool,
-}
-
-impl MonitorInfo {
-    pub fn aspect_label(&self) -> &'static str {
-        aspect_label_for(self.width, self.height)
-    }
-
-    pub fn wallhaven_ratio(&self) -> &'static str {
-        wallhaven_ratio_for(self.width, self.height)
-    }
-
-    pub fn resolution_badge(&self) -> &'static str {
-        resolution_badge_for(self.width, self.height)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MonitorProbeReport {
-    pub raw_device_path_count: u32,
-    pub filtered_ghost_count: u32,
-    pub active_monitors: Vec<MonitorInfo>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WallpaperFit {
-    Fill,
-    Fit,
-    Center,
-    Span,
-}
-
-impl WallpaperFit {
-    fn to_win32(self) -> DESKTOP_WALLPAPER_POSITION {
-        match self {
-            Self::Fill => DWPOS_FILL,
-            Self::Fit => DWPOS_FIT,
-            Self::Center => DWPOS_CENTER,
-            Self::Span => DWPOS_SPAN,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WallpaperTarget {
-    All,
-    Monitor(String),
-    Span,
-}
-
-pub fn aspect_label_for(width: u32, height: u32) -> &'static str {
-    if width == 0 || height == 0 {
-        return "16:9";
-    }
-    let ratio = width as f64 / height as f64;
-    if (ratio - 32.0 / 9.0).abs() < 0.25 {
-        "32:9"
-    } else if (ratio - 21.0 / 9.0).abs() < 0.18 {
-        "21:9"
-    } else if (ratio - 16.0 / 9.0).abs() < 0.08 {
-        "16:9"
-    } else if (ratio - 16.0 / 10.0).abs() < 0.08 {
-        "16:10"
-    } else if (ratio - 3.0 / 2.0).abs() < 0.08 {
-        "3:2"
-    } else if (ratio - 4.0 / 3.0).abs() < 0.08 {
-        "4:3"
-    } else if ratio < 0.9 {
-        "9:16"
-    } else {
-        "custom"
-    }
-}
-
-pub fn wallhaven_ratio_for(width: u32, height: u32) -> &'static str {
-    match aspect_label_for(width, height) {
-        "32:9" => "32x9",
-        "21:9" => "21x9",
-        "16:10" => "16x10",
-        "3:2" => "3x2",
-        "4:3" => "4x3",
-        "9:16" => "9x16",
-        _ => "16x9",
-    }
-}
-
-pub fn resolution_badge_for(width: u32, height: u32) -> &'static str {
-    if width >= 5120 || height >= 2880 {
-        "5K"
-    } else if width >= 3840 || height >= 2160 {
-        "4K"
-    } else if width >= 3440 && height >= 1440 && (width as f64 / height as f64) >= 2.2 {
-        "UWQHD"
-    } else if width >= 2560 || height >= 1440 {
-        "2K"
-    } else if width >= 1920 || height >= 1080 {
-        "1080P"
-    } else {
-        "HD"
+fn wallpaper_fit_to_win32(fit: WallpaperFit) -> DESKTOP_WALLPAPER_POSITION {
+    match fit {
+        WallpaperFit::Fill => DWPOS_FILL,
+        WallpaperFit::Fit => DWPOS_FIT,
+        WallpaperFit::Center => DWPOS_CENTER,
+        WallpaperFit::Span => DWPOS_SPAN,
     }
 }
 
@@ -238,7 +137,10 @@ impl DesktopWallpaperClient {
         rx.recv().map_err(|_| PlatformError::WorkerStopped)?
     }
 
-    pub fn get_wallpaper(&self, monitor_id: Option<&str>) -> Result<Option<PathBuf>, PlatformError> {
+    pub fn get_wallpaper(
+        &self,
+        monitor_id: Option<&str>,
+    ) -> Result<Option<PathBuf>, PlatformError> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
             .send(StaRequest::GetWallpaper {
@@ -385,7 +287,10 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
 
     // Fallback primary detection if exact rect match did not trigger.
     if !active_monitors.is_empty() && !active_monitors.iter().any(|m| m.is_primary) {
-        if let Some(m) = active_monitors.iter_mut().find(|m| m.left == 0 && m.top == 0) {
+        if let Some(m) = active_monitors
+            .iter_mut()
+            .find(|m| m.left == 0 && m.top == 0)
+        {
             m.is_primary = true;
         } else {
             active_monitors[0].is_primary = true;
@@ -405,10 +310,7 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
     })
 }
 
-fn sta_thread_main(
-    rx: Receiver<StaRequest>,
-    init_tx: SyncSender<Result<(), PlatformError>>,
-) {
+fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), PlatformError>>) {
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if hr.is_err() {
         let _ = init_tx.send(Err(PlatformError::Win32 {
@@ -447,14 +349,16 @@ fn sta_thread_main(
                     let path_w = to_wide(&path_str);
                     let pos = match target {
                         WallpaperTarget::Span => DWPOS_SPAN,
-                        _ => fit.to_win32(),
+                        _ => wallpaper_fit_to_win32(fit),
                     };
                     unsafe { dw.SetPosition(pos) }
                         .map_err(|e| win32_err("IDesktopWallpaper::SetPosition", e))?;
                     match target {
                         WallpaperTarget::All | WallpaperTarget::Span => {
                             unsafe { dw.SetWallpaper(PCWSTR::null(), PCWSTR(path_w.as_ptr())) }
-                                .map_err(|e| win32_err("IDesktopWallpaper::SetWallpaper(all)", e))?;
+                                .map_err(|e| {
+                                    win32_err("IDesktopWallpaper::SetWallpaper(all)", e)
+                                })?;
                         }
                         WallpaperTarget::Monitor(id) => {
                             let id_w = to_wide(&id);
@@ -509,7 +413,7 @@ fn sta_thread_main(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use app_domain::{aspect_label_for, resolution_badge_for, wallhaven_ratio_for};
 
     #[test]
     fn classifies_aspects_and_resolution_badges() {

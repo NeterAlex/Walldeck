@@ -1,5 +1,5 @@
 use app_core::CacheStats;
-use app_store::{
+use app_domain::{
     ProxyMode, RotationInterval, RotationSource, ThemeMode, WallpaperFitMode, WallhavenSorting,
     WindowBackdropMode,
 };

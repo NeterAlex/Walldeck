@@ -4,6 +4,7 @@ members = [
     "crates/app-platform",
     "crates/app-store",
     "crates/app-core",
+    "crates/app-domain",
     "crates/app-ui",
 ]
 
@@ -16,6 +17,7 @@ license = "MIT"
 app-platform = { path = "crates/app-platform" }
 app-store = { path = "crates/app-store" }
 app-core = { path = "crates/app-core" }
+app-domain = { path = "crates/app-domain" }
 
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component"] }
 windows = { version = "0.62", default-features = false }

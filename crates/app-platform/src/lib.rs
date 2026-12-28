@@ -35,6 +35,10 @@ pub mod tray;
 #[cfg(windows)]
 pub mod wallpaper;
 
+pub use app_domain::{
+    MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget, aspect_label_for,
+    resolution_badge_for, wallhaven_ratio_for,
+};
 #[cfg(windows)]
 pub use dwm::{BackdropKind, apply_system_backdrop, set_immersive_dark_mode};
 #[cfg(windows)]
@@ -47,10 +51,7 @@ pub use registry::{
 #[cfg(windows)]
 pub use tray::{TrayEvent, TrayHandle, TrayMenuState};
 #[cfg(windows)]
-pub use wallpaper::{
-    DesktopWallpaperClient, DesktopWallpaperHost, MonitorInfo, MonitorProbeReport, WallpaperFit,
-    WallpaperTarget, aspect_label_for, resolution_badge_for, wallhaven_ratio_for,
-};
+pub use wallpaper::{DesktopWallpaperClient, DesktopWallpaperHost};
 
 /// Opens a file or folder in Windows File Explorer.
 pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {

@@ -1,0 +1,991 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use app_domain::{
+    AppConfig, AppError, AppPaths, AppState, ConfigRepository, FeedSource, HistoryRecord,
+    MonitorInfo, RotationSource, StateRepository, SystemActions, ThemeTone, WallpaperEntry,
+    WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget, now_epoch_secs,
+};
+
+use crate::cache::{CacheStats, DiskCache, EvictionReport};
+use crate::http::{NetRuntime, ProxyConfig};
+use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
+use crate::provider::{
+    BingProvider, LocalFolderProvider, PexelsProvider, UnsplashProvider, WallhavenProvider,
+    WallpaperProvider,
+};
+use crate::{
+    RotationScheduler, ThemeTone as CoreThemeTone, mean_luminance_from_file,
+    pick_candidate_for_tone, pick_next_candidate,
+};
+
+#[derive(Debug, Clone)]
+pub struct ServiceSnapshot {
+    pub paths: AppPaths,
+    pub config: AppConfig,
+    pub state: AppState,
+    pub monitors: Vec<MonitorInfo>,
+    pub scheduler: RotationScheduler,
+    pub rotation_cursor: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct RotationRequest {
+    pub source: RotationSource,
+    pub query: FeedQuery,
+    pub favorites: Vec<CoreWallpaperItem>,
+    pub blacklist: HashSet<String>,
+    pub current_key: Option<String>,
+    pub cursor: usize,
+    pub skip_fullscreen: bool,
+    pub fit: WallpaperFitMode,
+    pub original_limit: u64,
+    pub thumb_limit: u64,
+}
+
+pub trait FeedGateway: Send + Sync + 'static {
+    fn fetch(&self, source: FeedSource, query: &FeedQuery) -> Result<FeedPage, AppError>;
+    fn set_local_folders(&self, folders: Vec<PathBuf>);
+    fn clear_caches(&self);
+    fn reload_proxy(&self, proxy: &ProxyConfig) -> Result<(), AppError>;
+    fn on_wallpaper_applied(&self, item: &CoreWallpaperItem, config: &AppConfig);
+}
+
+struct ProviderGateway {
+    net: NetRuntime,
+    bing: BingProvider,
+    wallhaven: WallhavenProvider,
+    pexels: PexelsProvider,
+    unsplash: UnsplashProvider,
+    local: LocalFolderProvider,
+}
+
+impl ProviderGateway {
+    fn new(net: NetRuntime, config: &AppConfig) -> Self {
+        Self {
+            bing: BingProvider::new(net.clone()),
+            wallhaven: WallhavenProvider::new(net.clone()),
+            pexels: PexelsProvider::new(net.clone()),
+            unsplash: UnsplashProvider::new(net.clone()),
+            local: LocalFolderProvider::new(config.local_folder_paths.clone()),
+            net,
+        }
+    }
+}
+
+impl FeedGateway for ProviderGateway {
+    fn fetch(&self, source: FeedSource, query: &FeedQuery) -> Result<FeedPage, AppError> {
+        let query = query.clone();
+        match source {
+            FeedSource::Bing => {
+                let provider = self.bing.clone();
+                let query = query.clone();
+                self.net
+                    .block_on(async move { provider.fetch_featured(&query).await })?
+            }
+            FeedSource::Wallhaven => {
+                let provider = self.wallhaven.clone();
+                let query = query.clone();
+                self.net
+                    .block_on(async move { provider.search(&query).await })?
+            }
+            FeedSource::Pexels => {
+                let provider = self.pexels.clone();
+                let query = query.clone();
+                self.net
+                    .block_on(async move { provider.fetch_featured(&query).await })?
+            }
+            FeedSource::Unsplash => {
+                let provider = self.unsplash.clone();
+                let query = query.clone();
+                self.net
+                    .block_on(async move { provider.fetch_featured(&query).await })?
+            }
+            FeedSource::Local => Ok(FeedPage {
+                items: self.local.scan(&query),
+                page: 1,
+                has_more: false,
+                from_cache: false,
+            }),
+        }
+    }
+
+    fn set_local_folders(&self, folders: Vec<PathBuf>) {
+        self.local.set_folders(folders);
+    }
+
+    fn clear_caches(&self) {
+        self.bing.clear_cache();
+        self.wallhaven.clear_cache();
+        self.pexels.clear_cache();
+        self.unsplash.clear_cache();
+    }
+
+    fn reload_proxy(&self, proxy: &ProxyConfig) -> Result<(), AppError> {
+        self.net.reload_proxy(proxy)
+    }
+
+    fn on_wallpaper_applied(&self, item: &CoreWallpaperItem, config: &AppConfig) {
+        if item.provider_id == "unsplash"
+            && let Some(url) = item.download_location.clone()
+            && !config.unsplash_access_key.trim().is_empty()
+        {
+            let provider = self.unsplash.clone();
+            let key = config.unsplash_access_key.trim().to_string();
+            self.net.handle().spawn(async move {
+                if let Err(error) = provider.trigger_download_event(&url, &key).await {
+                    tracing::warn!(%error, "failed to report Unsplash download event");
+                }
+            });
+        }
+    }
+}
+
+struct ServiceState {
+    snapshot: ServiceSnapshot,
+}
+
+pub struct ApplicationService {
+    state: Mutex<ServiceState>,
+    persistence: Mutex<()>,
+    config_repository: Arc<dyn ConfigRepository>,
+    state_repository: Arc<dyn StateRepository>,
+    platform: Arc<dyn WallpaperPlatform>,
+    system_actions: Arc<dyn SystemActions>,
+    feeds: Arc<dyn FeedGateway>,
+    disk_cache: DiskCache,
+    net: NetRuntime,
+}
+
+impl Drop for ApplicationService {
+    fn drop(&mut self) {
+        self.net.shutdown();
+    }
+}
+
+impl ApplicationService {
+    pub fn new(
+        paths: AppPaths,
+        config_repository: Arc<dyn ConfigRepository>,
+        state_repository: Arc<dyn StateRepository>,
+        platform: Arc<dyn WallpaperPlatform>,
+        system_actions: Arc<dyn SystemActions>,
+        net: NetRuntime,
+        disk_cache: DiskCache,
+    ) -> Result<Self, AppError> {
+        let mut config = config_repository.load();
+        config.sanitize();
+        let state = state_repository.load();
+        let monitors = platform.list_monitors()?;
+        let scheduler = RotationScheduler::new(
+            config.rotation_enabled,
+            config.rotation_interval.as_duration(),
+            Instant::now(),
+        );
+        let feeds = Arc::new(ProviderGateway::new(net.clone(), &config));
+
+        Ok(Self::from_parts(
+            paths,
+            config_repository,
+            state_repository,
+            platform,
+            system_actions,
+            feeds,
+            net,
+            disk_cache,
+            config,
+            state,
+            monitors,
+            scheduler,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_feed_gateway(
+        paths: AppPaths,
+        config_repository: Arc<dyn ConfigRepository>,
+        state_repository: Arc<dyn StateRepository>,
+        platform: Arc<dyn WallpaperPlatform>,
+        system_actions: Arc<dyn SystemActions>,
+        feeds: Arc<dyn FeedGateway>,
+        net: NetRuntime,
+        disk_cache: DiskCache,
+    ) -> Result<Self, AppError> {
+        let mut config = config_repository.load();
+        config.sanitize();
+        let state = state_repository.load();
+        let monitors = platform.list_monitors()?;
+        let scheduler = RotationScheduler::new(
+            config.rotation_enabled,
+            config.rotation_interval.as_duration(),
+            Instant::now(),
+        );
+        Ok(Self::from_parts(
+            paths,
+            config_repository,
+            state_repository,
+            platform,
+            system_actions,
+            feeds,
+            net,
+            disk_cache,
+            config,
+            state,
+            monitors,
+            scheduler,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        paths: AppPaths,
+        config_repository: Arc<dyn ConfigRepository>,
+        state_repository: Arc<dyn StateRepository>,
+        platform: Arc<dyn WallpaperPlatform>,
+        system_actions: Arc<dyn SystemActions>,
+        feeds: Arc<dyn FeedGateway>,
+        net: NetRuntime,
+        disk_cache: DiskCache,
+        config: AppConfig,
+        state: AppState,
+        monitors: Vec<MonitorInfo>,
+        scheduler: RotationScheduler,
+    ) -> Self {
+        Self {
+            state: Mutex::new(ServiceState {
+                snapshot: ServiceSnapshot {
+                    paths,
+                    config,
+                    state,
+                    monitors,
+                    scheduler,
+                    rotation_cursor: 0,
+                },
+            }),
+            persistence: Mutex::new(()),
+            config_repository,
+            state_repository,
+            platform,
+            system_actions,
+            feeds,
+            disk_cache,
+            net,
+        }
+    }
+
+    pub fn snapshot(&self) -> ServiceSnapshot {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .clone()
+    }
+
+    pub fn update_config(
+        &self,
+        update: impl FnOnce(&mut AppConfig),
+    ) -> Result<AppConfig, AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let config = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            update(&mut guard.snapshot.config);
+            guard.snapshot.config.sanitize();
+            guard.snapshot.config.clone()
+        };
+        self.config_repository.save(&config)?;
+        Ok(config)
+    }
+
+    pub fn update_config_and_schedule(
+        &self,
+        update: impl FnOnce(&mut AppConfig),
+    ) -> Result<AppConfig, AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let config = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            update(&mut guard.snapshot.config);
+            guard.snapshot.config.sanitize();
+            let enabled = guard.snapshot.config.rotation_enabled;
+            let interval = guard.snapshot.config.rotation_interval.as_duration();
+            guard
+                .snapshot
+                .scheduler
+                .update_schedule(enabled, interval, Instant::now());
+            guard.snapshot.config.clone()
+        };
+        self.config_repository.save(&config)?;
+        Ok(config)
+    }
+
+    pub fn toggle_pause(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .scheduler
+            .toggle_pause()
+    }
+
+    pub fn rotation_is_due(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .scheduler
+            .is_due(now)
+    }
+
+    pub fn defer_rotation_for_fullscreen(&self, now: Instant) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .scheduler
+            .defer_for_fullscreen(now);
+    }
+
+    pub fn mark_rotation_failed(&self, now: Instant) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .scheduler
+            .mark_no_candidate(now);
+    }
+
+    pub fn toggle_favorite(&self, entry: WallpaperEntry) -> Result<bool, AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (favorite, state) = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let favorite = guard.snapshot.state.toggle_favorite(entry);
+            (favorite, guard.snapshot.state.clone())
+        };
+        self.state_repository.save(&state)?;
+        Ok(favorite)
+    }
+
+    pub fn blacklist_key(&self, key: impl Into<String>) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let state = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.blacklist_key(key);
+            guard.snapshot.state.clone()
+        };
+        self.state_repository.save(&state)?;
+        Ok(())
+    }
+
+    pub fn record_applied(
+        &self,
+        entry: WallpaperEntry,
+        path: PathBuf,
+        target: impl Into<String>,
+        now: u64,
+        scheduled: bool,
+    ) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let state = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard
+                .snapshot
+                .state
+                .record_applied(entry, path, target, now);
+            if scheduled {
+                guard.snapshot.rotation_cursor = guard.snapshot.rotation_cursor.wrapping_add(1);
+                guard.snapshot.scheduler.mark_applied(Instant::now());
+            }
+            guard.snapshot.state.clone()
+        };
+        self.state_repository.save(&state)?;
+        Ok(())
+    }
+
+    pub fn step_history(&self, next: bool) -> Result<Option<HistoryRecord>, AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (record, state) = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let record = if next {
+                guard.snapshot.state.step_next()
+            } else {
+                guard.snapshot.state.step_prev()
+            };
+            (record, guard.snapshot.state.clone())
+        };
+        if record.is_some() {
+            self.state_repository.save(&state)?;
+        }
+        Ok(record)
+    }
+
+    pub fn fetch(&self, source: FeedSource, query: &FeedQuery) -> Result<FeedPage, AppError> {
+        self.feeds.fetch(source, query)
+    }
+
+    pub fn set_local_folders(&self, folders: Vec<PathBuf>) {
+        self.feeds.set_local_folders(folders);
+    }
+
+    pub fn ensure_thumbnail(
+        &self,
+        item: &CoreWallpaperItem,
+        limit_bytes: u64,
+    ) -> Result<PathBuf, AppError> {
+        self.disk_cache.ensure_thumbnail(&self.net, item, limit_bytes)
+    }
+
+    pub fn ensure_original(
+        &self,
+        item: &CoreWallpaperItem,
+        limit_bytes: u64,
+        protected: &HashSet<PathBuf>,
+    ) -> Result<PathBuf, AppError> {
+        self.disk_cache
+            .ensure_original(&self.net, item, limit_bytes, protected)
+    }
+
+    pub fn apply_wallpaper(
+        &self,
+        target: WallpaperTarget,
+        path: &Path,
+        fit: WallpaperFitMode,
+    ) -> Result<(), AppError> {
+        self.platform.apply_wallpaper(
+            target,
+            path,
+            match fit {
+                WallpaperFitMode::Fill => WallpaperFit::Fill,
+                WallpaperFitMode::Fit => WallpaperFit::Fit,
+                WallpaperFitMode::Center => WallpaperFit::Center,
+                WallpaperFitMode::Span => WallpaperFit::Span,
+            },
+        )
+    }
+
+    pub fn is_user_busy_fullscreen(&self) -> Result<bool, AppError> {
+        self.platform.is_user_busy_fullscreen()
+    }
+
+    pub fn on_wallpaper_applied(&self, item: &CoreWallpaperItem) {
+        self.feeds
+            .on_wallpaper_applied(item, &self.snapshot().config);
+    }
+
+    pub fn probe_luminance(&self, item: &CoreWallpaperItem, limit_bytes: u64) -> Option<f32> {
+        let path = self.ensure_thumbnail(item, limit_bytes).ok()?;
+        mean_luminance_from_file(&path)
+    }
+
+    pub fn cache_stats(&self) -> CacheStats {
+        let snapshot = self.snapshot();
+        self.disk_cache.stats(&snapshot.state.protected_paths())
+    }
+
+    pub fn clear_cache(&self) -> (EvictionReport, EvictionReport) {
+        let snapshot = self.snapshot();
+        (
+            self.disk_cache.clear_thumbs(),
+            self.disk_cache
+                .clear_unprotected_originals(&snapshot.state.protected_paths()),
+        )
+    }
+
+    pub fn reload_proxy(&self) -> Result<(), AppError> {
+        let config = self.snapshot().config;
+        let proxy = ProxyConfig::from_store(config.proxy_mode, &config.custom_proxy_url);
+        self.feeds.reload_proxy(&proxy)?;
+        self.clear_feed_caches();
+        Ok(())
+    }
+
+    pub fn clear_feed_caches(&self) {
+        self.feeds.clear_caches();
+    }
+
+    pub fn apply_autostart(&self, enabled: bool) -> Result<(), AppError> {
+        self.system_actions.apply_autostart(enabled)
+    }
+
+    pub fn open_logs_dir(&self) -> Result<(), AppError> {
+        self.system_actions
+            .open_logs_dir(&self.snapshot().paths.logs_dir)
+    }
+
+    pub fn open_external_url(&self, url: &str) -> Result<(), AppError> {
+        self.system_actions.open_external_url(url)
+    }
+
+    pub fn save_all(&self) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let snapshot = self.snapshot();
+        self.config_repository.save(&snapshot.config)?;
+        self.state_repository.save(&snapshot.state)?;
+        Ok(())
+    }
+
+    pub fn reload_monitors(&self) -> Result<Vec<MonitorInfo>, AppError> {
+        let monitors = self.platform.list_monitors()?;
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .monitors = monitors.clone();
+        Ok(monitors)
+    }
+
+    pub fn pause_rotation(&self) -> bool {
+        self.toggle_pause()
+    }
+
+    pub fn record_skipped_rotation(&self) {
+        self.mark_rotation_failed(Instant::now());
+    }
+
+    pub fn reload_network(&self) -> Result<(), AppError> {
+        self.reload_proxy()
+    }
+
+    pub fn rotation_query(&self, tone: Option<ThemeTone>) -> RotationRequest {
+        let snapshot = self.snapshot();
+        let source = snapshot.config.rotation_source;
+        let primary = snapshot
+            .monitors
+            .iter()
+            .find(|monitor| monitor.is_primary)
+            .or(snapshot.monitors.first());
+        let mut query = primary.map(FeedQuery::for_monitor).unwrap_or_default();
+        query.sorting = snapshot.config.wallhaven_sorting;
+        query.purity = snapshot.config.wallhaven_purity.clone();
+        query.theme_tone = tone.map(|tone| match tone {
+            ThemeTone::Light => CoreThemeTone::Light,
+            ThemeTone::Dark => CoreThemeTone::Dark,
+        });
+        if let Some(tone) = tone
+            && !matches!(
+                source,
+                RotationSource::Local | RotationSource::Favorites | RotationSource::Bing
+            )
+        {
+            query.keyword = tone
+                .effective_keyword(
+                    &snapshot.config.light_wallpaper_keyword,
+                    &snapshot.config.dark_wallpaper_keyword,
+                )
+                .to_string();
+        }
+        query.api_key = match source {
+            RotationSource::Pexels => (!snapshot.config.pexels_api_key.is_empty())
+                .then(|| snapshot.config.pexels_api_key.clone()),
+            RotationSource::Unsplash => (!snapshot.config.unsplash_access_key.is_empty())
+                .then(|| snapshot.config.unsplash_access_key.clone()),
+            _ => (!snapshot.config.wallhaven_api_key.is_empty())
+                .then(|| snapshot.config.wallhaven_api_key.clone()),
+        };
+        let favorites = snapshot
+            .state
+            .favorites
+            .iter()
+            .map(CoreWallpaperItem::from_entry)
+            .collect();
+        RotationRequest {
+            source,
+            query,
+            favorites,
+            blacklist: snapshot.state.blacklist,
+            current_key: snapshot.state.current.map(|record| record.entry.key),
+            cursor: snapshot.rotation_cursor,
+            skip_fullscreen: snapshot.config.skip_fullscreen,
+            fit: snapshot.config.default_fit,
+            original_limit: snapshot.config.original_cache_limit_mb * 1024 * 1024,
+            thumb_limit: snapshot.config.thumb_cache_limit_mb * 1024 * 1024,
+        }
+    }
+
+    pub fn rotate_once(
+        &self,
+        tone: Option<ThemeTone>,
+        scheduled: bool,
+    ) -> Result<WallpaperEntry, AppError> {
+        let request = self.rotation_query(tone);
+        if scheduled && request.skip_fullscreen && self.platform.is_user_busy_fullscreen()? {
+            self.defer_rotation_for_fullscreen(Instant::now());
+            return Err(AppError::FullscreenBusy);
+        }
+
+        let candidates = match request.source {
+            RotationSource::Bing => self.fetch(FeedSource::Bing, &request.query)?.items,
+            RotationSource::Wallhaven => self.fetch(FeedSource::Wallhaven, &request.query)?.items,
+            RotationSource::Pexels => self.fetch(FeedSource::Pexels, &request.query)?.items,
+            RotationSource::Unsplash => self.fetch(FeedSource::Unsplash, &request.query)?.items,
+            RotationSource::Local => self.fetch(FeedSource::Local, &request.query)?.items,
+            RotationSource::Favorites => request.favorites,
+        };
+
+        let picked = if let Some(tone) = tone
+            && matches!(
+                request.source,
+                RotationSource::Bing | RotationSource::Local | RotationSource::Favorites
+            ) {
+            pick_candidate_for_tone(
+                &candidates,
+                &request.blacklist,
+                request.current_key.as_deref(),
+                match tone {
+                    ThemeTone::Light => CoreThemeTone::Light,
+                    ThemeTone::Dark => CoreThemeTone::Dark,
+                },
+                request.cursor,
+                |item| self.probe_luminance(item, request.thumb_limit),
+            )
+        } else {
+            pick_next_candidate(
+                &candidates,
+                &request.blacklist,
+                request.current_key.as_deref(),
+                request.cursor,
+            )
+        }
+        .cloned()
+        .ok_or(AppError::EmptyFeed)?;
+
+        let path = self.ensure_original(
+            &picked,
+            request.original_limit,
+            &self.snapshot().state.protected_paths(),
+        )?;
+        self.apply_wallpaper(WallpaperTarget::All, &path, request.fit)?;
+        self.on_wallpaper_applied(&picked);
+        let mut entry = picked.to_entry();
+        entry.local_path = Some(path.clone());
+        self.record_applied(entry.clone(), path, "全部屏幕", now_epoch_secs(), scheduled)?;
+        Ok(entry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    struct FakeConfigRepo {
+        config: Mutex<AppConfig>,
+        saves: Mutex<usize>,
+    }
+
+    impl FakeConfigRepo {
+        fn new(config: AppConfig) -> Self {
+            Self {
+                config: Mutex::new(config),
+                saves: Mutex::new(0),
+            }
+        }
+    }
+
+    impl ConfigRepository for FakeConfigRepo {
+        fn load(&self) -> AppConfig {
+            self.config.lock().unwrap().clone()
+        }
+
+        fn save(&self, config: &AppConfig) -> Result<(), AppError> {
+            *self.config.lock().unwrap() = config.clone();
+            *self.saves.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    struct FakeStateRepo {
+        state: Mutex<AppState>,
+        saves: Mutex<usize>,
+    }
+
+    impl FakeStateRepo {
+        fn new(state: AppState) -> Self {
+            Self {
+                state: Mutex::new(state),
+                saves: Mutex::new(0),
+            }
+        }
+    }
+
+    impl StateRepository for FakeStateRepo {
+        fn load(&self) -> AppState {
+            self.state.lock().unwrap().clone()
+        }
+
+        fn save(&self, state: &AppState) -> Result<(), AppError> {
+            *self.state.lock().unwrap() = state.clone();
+            *self.saves.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    struct FakePlatform {
+        fullscreen: Mutex<bool>,
+        fail_apply: Mutex<bool>,
+        applied: Mutex<Vec<(WallpaperTarget, PathBuf, WallpaperFit)>>,
+    }
+
+    impl Default for FakePlatform {
+        fn default() -> Self {
+            Self {
+                fullscreen: Mutex::new(false),
+                fail_apply: Mutex::new(false),
+                applied: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl WallpaperPlatform for FakePlatform {
+        fn list_monitors(&self) -> Result<Vec<MonitorInfo>, AppError> {
+            Ok(vec![MonitorInfo {
+                id: "mon-1".into(),
+                index: 1,
+                width: 3840,
+                height: 2160,
+                left: 0,
+                top: 0,
+                is_primary: true,
+            }])
+        }
+
+        fn is_user_busy_fullscreen(&self) -> Result<bool, AppError> {
+            Ok(*self.fullscreen.lock().unwrap())
+        }
+
+        fn apply_wallpaper(
+            &self,
+            target: WallpaperTarget,
+            path: &Path,
+            fit: WallpaperFit,
+        ) -> Result<(), AppError> {
+            if *self.fail_apply.lock().unwrap() {
+                return Err(AppError::Platform("apply failed".into()));
+            }
+            self.applied
+                .lock()
+                .unwrap()
+                .push((target, path.to_path_buf(), fit));
+            Ok(())
+        }
+    }
+
+    struct FakeSystem;
+
+    impl SystemActions for FakeSystem {
+        fn apply_autostart(&self, _enabled: bool) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn open_logs_dir(&self, _logs_dir: &Path) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    struct FakeFeedGateway {
+        calls: Mutex<Vec<(FeedSource, Option<String>, String)>>,
+        items: Mutex<Vec<CoreWallpaperItem>>,
+        applied_hooks: Mutex<Vec<String>>,
+    }
+
+    impl FakeFeedGateway {
+        fn new(items: Vec<CoreWallpaperItem>) -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                items: Mutex::new(items),
+                applied_hooks: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl FeedGateway for FakeFeedGateway {
+        fn fetch(&self, source: FeedSource, query: &FeedQuery) -> Result<FeedPage, AppError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((source, query.api_key.clone(), query.keyword.clone()));
+            Ok(FeedPage {
+                items: self.items.lock().unwrap().clone(),
+                page: 1,
+                has_more: false,
+                from_cache: false,
+            })
+        }
+        fn set_local_folders(&self, _folders: Vec<PathBuf>) {}
+        fn clear_caches(&self) {}
+        fn reload_proxy(&self, _proxy: &ProxyConfig) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn on_wallpaper_applied(&self, item: &CoreWallpaperItem, _config: &AppConfig) {
+            self.applied_hooks.lock().unwrap().push(item.key.clone());
+        }
+    }
+
+    fn temp_fixture(label: &str) -> (PathBuf, AppPaths, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("walldeck_app_svc_{label}_{nanos}"));
+        let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
+        paths.ensure_dirs().unwrap();
+        let img = paths.wallpapers_dir.join("sample.jpg");
+        std::fs::write(&img, b"img").unwrap();
+        (root, paths, img)
+    }
+
+    fn sample_item(provider: &str, id: &str, local_path: PathBuf) -> CoreWallpaperItem {
+        CoreWallpaperItem {
+            key: format!("{provider}:{id}"),
+            provider_id: provider.to_string(),
+            id: id.to_string(),
+            title: format!("Title {id}"),
+            width: 3840,
+            height: 2160,
+            thumb_url: String::new(),
+            full_url: String::new(),
+            fallback_full_url: None,
+            page_url: String::new(),
+            local_path: Some(local_path),
+            category: None,
+            file_ext: "jpg".to_string(),
+            author_name: None,
+            author_url: None,
+            download_location: None,
+        }
+    }
+
+    fn build_service(
+        paths: &AppPaths,
+        config: AppConfig,
+        state: AppState,
+        items: Vec<CoreWallpaperItem>,
+    ) -> (
+        ApplicationService,
+        Arc<FakeConfigRepo>,
+        Arc<FakeStateRepo>,
+        Arc<FakePlatform>,
+        Arc<FakeFeedGateway>,
+    ) {
+        let cfg_repo = Arc::new(FakeConfigRepo::new(config));
+        let state_repo = Arc::new(FakeStateRepo::new(state));
+        let platform = Arc::new(FakePlatform::default());
+        let feeds = Arc::new(FakeFeedGateway::new(items));
+        let net = NetRuntime::spawn(&ProxyConfig::default()).unwrap();
+        let disk_cache = DiskCache::new(paths.thumbs_dir.clone(), paths.wallpapers_dir.clone());
+        let service = ApplicationService::new_with_feed_gateway(
+            paths.clone(),
+            cfg_repo.clone(),
+            state_repo.clone(),
+            platform.clone(),
+            Arc::new(FakeSystem),
+            feeds.clone(),
+            net,
+            disk_cache,
+        )
+        .unwrap();
+        (service, cfg_repo, state_repo, platform, feeds)
+    }
+
+    #[test]
+    fn rotation_routes_api_keys_and_favorites_source() {
+        let (root, paths, img) = temp_fixture("routing");
+        let fav_entry = sample_item("unsplash", "fav1", img.clone()).to_entry();
+        let mut state = AppState::default();
+        state.toggle_favorite(fav_entry.clone());
+        let config = AppConfig {
+            rotation_source: RotationSource::Pexels,
+            pexels_api_key: "px-key".into(),
+            unsplash_access_key: "us-key".into(),
+            dark_wallpaper_keyword: "night".into(),
+            ..AppConfig::default()
+        };
+        let (service, _cfg_repo, state_repo, platform, feeds) =
+            build_service(&paths, config, state, vec![sample_item("pexels", "p1", img.clone())]);
+
+        let applied = service.rotate_once(Some(ThemeTone::Dark), false).unwrap();
+        assert_eq!(applied.key, "pexels:p1");
+        assert_eq!(
+            *feeds.calls.lock().unwrap(),
+            vec![(FeedSource::Pexels, Some("px-key".into()), "night".into())]
+        );
+        assert_eq!(*feeds.applied_hooks.lock().unwrap(), vec!["pexels:p1"]);
+        assert_eq!(platform.applied.lock().unwrap().len(), 1);
+        assert_eq!(*state_repo.saves.lock().unwrap(), 1);
+
+        service
+            .update_config_and_schedule(|cfg| {
+                cfg.rotation_source = RotationSource::Favorites;
+            })
+            .unwrap();
+        feeds.calls.lock().unwrap().clear();
+        let fav_applied = service.rotate_once(None, true).unwrap();
+        assert_eq!(fav_applied.key, fav_entry.key);
+        assert!(feeds.calls.lock().unwrap().is_empty());
+        assert_eq!(service.snapshot().rotation_cursor, 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rotation_handles_fullscreen_blacklist_and_apply_failure() {
+        let (root, paths, img) = temp_fixture("failures");
+        let config = AppConfig {
+            rotation_source: RotationSource::Bing,
+            skip_fullscreen: true,
+            ..AppConfig::default()
+        };
+        let (service, _cfg_repo, state_repo, platform, feeds) =
+            build_service(&paths, config, AppState::default(), vec![sample_item("bing", "b1", img)]);
+
+        *platform.fullscreen.lock().unwrap() = true;
+        assert!(matches!(
+            service.rotate_once(None, true),
+            Err(AppError::FullscreenBusy)
+        ));
+        assert!(feeds.calls.lock().unwrap().is_empty());
+
+        *platform.fullscreen.lock().unwrap() = false;
+        *platform.fail_apply.lock().unwrap() = true;
+        assert!(matches!(
+            service.rotate_once(None, true),
+            Err(AppError::Platform(_))
+        ));
+        assert!(feeds.applied_hooks.lock().unwrap().is_empty());
+        assert_eq!(*state_repo.saves.lock().unwrap(), 0);
+        assert!(service.snapshot().state.current.is_none());
+
+        *platform.fail_apply.lock().unwrap() = false;
+        service.blacklist_key("bing:b1").unwrap();
+        assert!(matches!(
+            service.rotate_once(None, false),
+            Err(AppError::EmptyFeed)
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

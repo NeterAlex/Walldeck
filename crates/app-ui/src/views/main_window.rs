@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use app_core::{CacheStats, FeedQuery, WallpaperItem};
-use app_platform::{MonitorInfo, WallpaperTarget};
-use app_store::{
-    AppConfig, AppPaths, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
-    MIN_THUMB_CACHE_MB, ProxyMode, RotationInterval, RotationSource, ThemeMode, WallpaperFitMode,
-    WallhavenSorting, WindowBackdropMode, now_epoch_secs,
+use app_core::{ApplicationService, CacheStats, FeedQuery, WallpaperItem};
+use app_domain::{
+    AppConfig, AppPaths, FeedSource, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB,
+    MIN_ORIGINAL_CACHE_MB, MIN_THUMB_CACHE_MB, MonitorInfo, RotationInterval, WallpaperFitMode,
+    WallpaperTarget, WindowBackdropMode,
 };
+use app_domain::{ProxyMode, RotationSource, ThemeMode, WallhavenSorting, now_epoch_secs};
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -20,8 +20,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div, px,
 };
 
-use crate::app_shell::{AppCommand, SharedAppData};
-use crate::backend::SharedBackend;
+use crate::app_shell::AppCommand;
 use crate::download::save_download_copy;
 use crate::event_queue::WakeSender;
 use crate::image_cache::L1ImageCache;
@@ -151,8 +150,7 @@ pub(crate) fn ui_tooltip(
 }
 
 pub struct MainWindow {
-    pub(crate) shared: Arc<Mutex<SharedAppData>>,
-    pub(crate) backend: SharedBackend,
+    pub(crate) service: Arc<ApplicationService>,
     pub(crate) command_tx: Option<WakeSender<AppCommand>>,
     pub(crate) l1_cache: Entity<L1ImageCache>,
     pub(crate) gallery_scroll: VirtualListScrollHandle,
@@ -186,18 +184,15 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(
-        shared: Arc<Mutex<SharedAppData>>,
-        backend: SharedBackend,
+        service: Arc<ApplicationService>,
         l1_cache: Entity<L1ImageCache>,
         command_tx: Option<WakeSender<AppCommand>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (cfg, protected) = {
-            let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.config.clone(), guard.state.protected_paths())
-        };
-        let cache_stats = backend.cache_stats(&protected);
+        let snapshot = service.snapshot();
+        let cfg = snapshot.config;
+        let cache_stats = service.cache_stats();
 
         let search_input = cx.new(|cx| InputState::new(window, cx));
         search_input.update(cx, |state, cx| {
@@ -251,23 +246,24 @@ impl MainWindow {
         });
 
         let mut subs = Vec::new();
-        subs.push(cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.reload_active_tab(cx);
-            } else if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        }));
-        subs.push(cx.subscribe(
-            &thumb_limit_slider,
-            |this, _, event: &SliderEvent, cx| {
+        subs.push(
+            cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.reload_active_tab(cx);
+                } else if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        );
+        subs.push(
+            cx.subscribe(&thumb_limit_slider, |this, _, event: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = event {
-                    let mb = (val.start().round() as u64)
-                        .clamp(MIN_THUMB_CACHE_MB, MAX_THUMB_CACHE_MB);
+                    let mb =
+                        (val.start().round() as u64).clamp(MIN_THUMB_CACHE_MB, MAX_THUMB_CACHE_MB);
                     this.update_config(|c| c.thumb_cache_limit_mb = mb, cx);
                 }
-            },
-        ));
+            }),
+        );
         subs.push(cx.subscribe(
             &original_limit_slider,
             |this, _, event: &SliderEvent, cx| {
@@ -280,8 +276,7 @@ impl MainWindow {
         ));
 
         let mut view = Self {
-            shared,
-            backend,
+            service,
             command_tx,
             l1_cache,
             gallery_scroll: VirtualListScrollHandle::new(),
@@ -318,30 +313,16 @@ impl MainWindow {
         if let Some(b) = banner {
             self.banner = Some(b);
         }
-        let protected = self
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .state
-            .protected_paths();
-        self.cache_stats = self.backend.cache_stats(&protected);
+        self.cache_stats = self.service.cache_stats();
         cx.notify();
     }
 
     pub(crate) fn config_snapshot(&self) -> AppConfig {
-        self.shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .config
-            .clone()
+        self.service.snapshot().config
     }
 
     pub(crate) fn paths_snapshot(&self) -> AppPaths {
-        self.shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .paths
-            .clone()
+        self.service.snapshot().paths
     }
 
     pub(crate) fn logs_dir(&self) -> PathBuf {
@@ -349,11 +330,7 @@ impl MainWindow {
     }
 
     pub(crate) fn monitors_snapshot(&self) -> Vec<MonitorInfo> {
-        self.shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .monitors
-            .clone()
+        self.service.snapshot().monitors
     }
 
     pub(crate) fn target_card_aspect(&self) -> f32 {
@@ -372,17 +349,12 @@ impl MainWindow {
     }
 
     pub(crate) fn is_favorite(&self, key: &str) -> bool {
-        self.shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .state
-            .is_favorite(key)
+        self.service.snapshot().state.is_favorite(key)
     }
 
     pub(crate) fn is_current(&self, key: &str) -> bool {
-        self.shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.service
+            .snapshot()
             .state
             .current
             .as_ref()
@@ -404,8 +376,7 @@ impl MainWindow {
     }
 
     pub(crate) fn visible_items(&self) -> Vec<WallpaperItem> {
-        let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let state = &guard.state;
+        let state = self.service.snapshot().state;
         match self.active_tab {
             NavTab::Favorites => state
                 .favorites
@@ -436,13 +407,7 @@ impl MainWindow {
         self.active_tab = tab;
         self.monitor_picker_item = None;
         if tab == NavTab::Settings {
-            let protected = self
-                .shared
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .state
-                .protected_paths();
-            self.cache_stats = self.backend.cache_stats(&protected);
+            self.cache_stats = self.service.cache_stats();
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
             self.load_tab(tab, 1, false, cx);
             return;
@@ -494,7 +459,7 @@ impl MainWindow {
             return;
         }
         let query = self.build_query(tab, page, cx);
-        let backend = self.backend.clone();
+        let service = self.service.clone();
         self.loading = true;
         if !append {
             self.banner = None;
@@ -505,14 +470,17 @@ impl MainWindow {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    match tab {
-                        NavTab::Bing => backend.fetch_bing(&query),
-                        NavTab::Wallhaven => backend.fetch_wallhaven(&query),
-                        NavTab::Pexels => backend.fetch_pexels(&query),
-                        NavTab::Unsplash => backend.fetch_unsplash(&query),
-                        NavTab::Local => backend.fetch_local(&query),
-                        _ => unreachable!(),
-                    }
+                    service.fetch(
+                        match tab {
+                            NavTab::Bing => FeedSource::Bing,
+                            NavTab::Wallhaven => FeedSource::Wallhaven,
+                            NavTab::Pexels => FeedSource::Pexels,
+                            NavTab::Unsplash => FeedSource::Unsplash,
+                            NavTab::Local => FeedSource::Local,
+                            _ => return Err(app_core::CoreError::EmptyFeed),
+                        },
+                        &query,
+                    )
                 })
                 .await;
 
@@ -569,14 +537,14 @@ impl MainWindow {
         }
         let key = item.key.clone();
         let item_clone = item.clone();
-        let backend = self.backend.clone();
+        let service = self.service.clone();
         let limit_bytes = self.config_snapshot().thumb_cache_limit_mb * 1024 * 1024;
         self.thumb_in_flight.insert(key.clone());
 
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { backend.ensure_thumbnail(&item_clone, limit_bytes) })
+                .spawn(async move { service.ensure_thumbnail(&item_clone, limit_bytes) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.thumb_in_flight.remove(&key);
@@ -601,15 +569,11 @@ impl MainWindow {
             return;
         }
 
-        let (downloads_dir, original_limit_bytes, protected_paths) = {
-            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                guard.paths.downloads_dir.clone(),
-                guard.config.original_cache_limit_mb * 1024 * 1024,
-                guard.state.protected_paths(),
-            )
-        };
-        let backend = self.backend.clone();
+        let snapshot = self.service.snapshot();
+        let downloads_dir = snapshot.paths.downloads_dir;
+        let original_limit_bytes = snapshot.config.original_cache_limit_mb * 1024 * 1024;
+        let protected_paths = snapshot.state.protected_paths();
+        let service = self.service.clone();
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
             text: format!("正在下载图片：{}...", item.title),
@@ -622,7 +586,7 @@ impl MainWindow {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let original = backend.ensure_original(
+                    let original = service.ensure_original(
                         &download_item,
                         original_limit_bytes,
                         &protected_paths,
@@ -682,16 +646,11 @@ impl MainWindow {
         target: WallpaperTarget,
         cx: &mut Context<Self>,
     ) {
-        let (cfg_snapshot, limit_bytes, fit, protected) = {
-            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                guard.config.clone(),
-                guard.config.original_cache_limit_mb * 1024 * 1024,
-                guard.config.default_fit,
-                guard.state.protected_paths(),
-            )
-        };
-        let backend = self.backend.clone();
+        let snapshot = self.service.snapshot();
+        let limit_bytes = snapshot.config.original_cache_limit_mb * 1024 * 1024;
+        let fit = snapshot.config.default_fit;
+        let protected = snapshot.state.protected_paths();
+        let service = self.service.clone();
         let target_desc = match &target {
             WallpaperTarget::All => "全部屏幕".to_string(),
             WallpaperTarget::Span => "跨屏拼接".to_string(),
@@ -709,9 +668,9 @@ impl MainWindow {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let path = backend.ensure_original(&item_dl, limit_bytes, &protected)?;
-                    backend.apply_wallpaper(target, &path, fit)?;
-                    backend.on_wallpaper_applied(&item_dl, &cfg_snapshot);
+                    let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
+                    service.apply_wallpaper(target, &path, fit)?;
+                    service.on_wallpaper_applied(&item_dl);
                     Ok::<PathBuf, app_core::CoreError>(path)
                 })
                 .await;
@@ -722,17 +681,16 @@ impl MainWindow {
                         let mut entry = item.to_entry();
                         entry.local_path = Some(local_path.clone());
                         {
-                            let mut guard = view.shared.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.state.record_applied(
+                            if let Err(error) = view.service.record_applied(
                                 entry,
                                 local_path,
                                 target_desc,
                                 now_epoch_secs(),
-                            );
-                            let _ = guard.state.save(&guard.paths.state_file);
-                            view.cache_stats = view
-                                .backend
-                                .cache_stats(&guard.state.protected_paths());
+                                false,
+                            ) {
+                                tracing::error!(%error, "failed to persist applied wallpaper state");
+                            }
+                            view.cache_stats = view.service.cache_stats();
                         }
                         view.banner = Some(BannerMessage {
                             kind: BannerKind::Info,
@@ -757,18 +715,24 @@ impl MainWindow {
     }
 
     pub fn toggle_favorite_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
-        let now_fav = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            let mut entry = item.to_entry();
-            if entry.local_path.is_none()
-                && let Some(curr) = &guard.state.current
-                && curr.entry.key == entry.key
-            {
-                entry.local_path = Some(curr.local_path.clone());
+        let mut entry = item.to_entry();
+        if entry.local_path.is_none()
+            && let Some(current) = self.service.snapshot().state.current
+            && current.entry.key == entry.key
+        {
+            entry.local_path = Some(current.local_path);
+        }
+        let now_fav = match self.service.toggle_favorite(entry) {
+            Ok(favorite) => favorite,
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+                cx.notify();
+                return;
             }
-            let fav = guard.state.toggle_favorite(entry);
-            let _ = guard.state.save(&guard.paths.state_file);
-            fav
         };
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
@@ -784,17 +748,21 @@ impl MainWindow {
     }
 
     pub fn blacklist_item(&mut self, key: &str, cx: &mut Context<Self>) {
-        let was_current = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            let curr = guard
-                .state
-                .current
-                .as_ref()
-                .is_some_and(|c| c.entry.key == key);
-            guard.state.blacklist_key(key);
-            let _ = guard.state.save(&guard.paths.state_file);
-            curr
-        };
+        let was_current = self
+            .service
+            .snapshot()
+            .state
+            .current
+            .is_some_and(|current| current.entry.key == key);
+        if let Err(error) = self.service.blacklist_key(key.to_string()) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+            return;
+        }
         if was_current {
             self.notify_controller(AppCommand::NextWallpaper);
         } else {
@@ -808,19 +776,14 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(crate) fn update_config(
-        &mut self,
-        f: impl FnOnce(&mut AppConfig),
-        cx: &mut Context<Self>,
-    ) {
-        let cfg = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            f(&mut guard.config);
-            guard.config.sanitize();
-            let _ = guard.config.save(&guard.paths.config_file);
-            guard.config.clone()
-        };
-        let _ = cfg;
+    pub(crate) fn update_config(&mut self, f: impl FnOnce(&mut AppConfig), cx: &mut Context<Self>) {
+        if let Err(error) = self.service.update_config_and_schedule(f) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+        }
         self.notify_controller(AppCommand::ConfigChanged);
         cx.notify();
     }
@@ -864,7 +827,7 @@ impl MainWindow {
     pub(crate) fn save_wallhaven_key(&mut self, cx: &mut Context<Self>) {
         let key = self.wallhaven_key_input.read(cx).value().trim().to_string();
         self.update_config(|c| c.wallhaven_api_key = key, cx);
-        self.backend.clear_feed_caches();
+        self.service.clear_feed_caches();
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
             text: "Wallhaven API Key 已保存".to_string(),
@@ -876,7 +839,7 @@ impl MainWindow {
     pub(crate) fn save_pexels_key(&mut self, cx: &mut Context<Self>) {
         let key = self.pexels_key_input.read(cx).value().trim().to_string();
         self.update_config(|c| c.pexels_api_key = key, cx);
-        self.backend.clear_feed_caches();
+        self.service.clear_feed_caches();
         self.pages.remove(&NavTab::Pexels);
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
@@ -889,7 +852,7 @@ impl MainWindow {
     pub(crate) fn save_unsplash_key(&mut self, cx: &mut Context<Self>) {
         let key = self.unsplash_key_input.read(cx).value().trim().to_string();
         self.update_config(|c| c.unsplash_access_key = key, cx);
-        self.backend.clear_feed_caches();
+        self.service.clear_feed_caches();
         self.pages.remove(&NavTab::Unsplash);
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
@@ -934,7 +897,7 @@ impl MainWindow {
     }
 
     pub(crate) fn open_attribution_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Err(err) = self.backend.open_external_url(url) {
+        if let Err(err) = self.service.open_external_url(url) {
             self.banner = Some(BannerMessage {
                 kind: BannerKind::Warning,
                 text: err.user_message(),
@@ -959,15 +922,22 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        let updated = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if !guard.config.local_folder_paths.contains(&path) {
-                guard.config.local_folder_paths.push(path);
-                let _ = guard.config.save(&guard.paths.config_file);
+        match self.service.update_config(|config| {
+            if !config.local_folder_paths.contains(&path) {
+                config.local_folder_paths.push(path.clone());
             }
-            guard.config.local_folder_paths.clone()
-        };
-        self.backend.set_local_folders(updated);
+        }) {
+            Ok(config) => self.service.set_local_folders(config.local_folder_paths),
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+                cx.notify();
+                return;
+            }
+        }
         self.pages.remove(&NavTab::Local);
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
@@ -978,13 +948,20 @@ impl MainWindow {
     }
 
     pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
-        let updated = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            guard.config.local_folder_paths.retain(|p| p != path);
-            let _ = guard.config.save(&guard.paths.config_file);
-            guard.config.local_folder_paths.clone()
-        };
-        self.backend.set_local_folders(updated);
+        match self.service.update_config(|config| {
+            config.local_folder_paths.retain(|folder| folder != path);
+        }) {
+            Ok(config) => self.service.set_local_folders(config.local_folder_paths),
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+                cx.notify();
+                return;
+            }
+        }
         self.pages.remove(&NavTab::Local);
         cx.notify();
     }
@@ -995,14 +972,11 @@ impl MainWindow {
 
     pub(crate) fn save_proxy_settings(&mut self, cx: &mut Context<Self>) {
         let url = self.proxy_url_input.read(cx).value().trim().to_string();
-        let cfg = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            guard.config.custom_proxy_url = url;
-            guard.config.sanitize();
-            let _ = guard.config.save(&guard.paths.config_file);
-            guard.config.clone()
-        };
-        match self.backend.reload_proxy(&cfg) {
+        let result = self
+            .service
+            .update_config(|config| config.custom_proxy_url = url)
+            .and_then(|_| self.service.reload_proxy());
+        match result {
             Ok(()) => {
                 self.banner = Some(BannerMessage {
                     kind: BannerKind::Info,
@@ -1028,7 +1002,7 @@ impl MainWindow {
     }
 
     pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        match self.backend.apply_autostart(enabled) {
+        match self.service.apply_autostart(enabled) {
             Ok(()) => {
                 self.update_config(|c| c.autostart = enabled, cx);
                 self.banner = Some(BannerMessage {
@@ -1054,19 +1028,13 @@ impl MainWindow {
     }
 
     pub(crate) fn clear_disk_cache(&mut self, cx: &mut Context<Self>) {
-        let protected = self
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .state
-            .protected_paths();
-        let (thumbs_rep, orig_rep) = self.backend.clear_cache(&protected);
+        let (thumbs_rep, orig_rep) = self.service.clear_cache();
         self.thumb_paths.clear();
         self.thumb_failed.clear();
         self.l1_cache.update(cx, |c, cx| {
             let _ = c.clear_all(None, cx);
         });
-        self.cache_stats = self.backend.cache_stats(&protected);
+        self.cache_stats = self.service.cache_stats();
         let freed = thumbs_rep.freed_bytes + orig_rep.freed_bytes;
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
@@ -1077,8 +1045,7 @@ impl MainWindow {
     }
 
     pub(crate) fn open_logs_dir(&mut self, cx: &mut Context<Self>) {
-        let dir = self.logs_dir();
-        if let Err(err) = self.backend.open_logs_dir(&dir) {
+        if let Err(err) = self.service.open_logs_dir() {
             self.banner = Some(BannerMessage {
                 kind: BannerKind::Error,
                 text: err.user_message(),
@@ -1096,7 +1063,7 @@ impl MainWindow {
 
     fn render_sidebar(
         &self,
-        backdrop: app_store::WindowBackdropMode,
+        backdrop: WindowBackdropMode,
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1493,7 +1460,13 @@ impl MainWindow {
                     .flex_1()
                     .min_w_0()
                     .child(Icon::new(icon).small().text_color(fg))
-                    .child(div().text_sm().text_color(fg).truncate().child(banner.text.clone())),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(fg)
+                            .truncate()
+                            .child(banner.text.clone()),
+                    ),
             )
             .child(actions)
     }
@@ -1520,9 +1493,9 @@ impl MainWindow {
                 }
             },
         );
+        let snapshot = self.service.snapshot();
         let (source_label, source_link) = {
-            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(curr) = &guard.state.current {
+            if let Some(curr) = &snapshot.state.current {
                 let label = match curr.entry.provider_id.as_str() {
                     "bing" => "Bing 每日",
                     "wallhaven" => "Wallhaven",
@@ -1539,12 +1512,7 @@ impl MainWindow {
                 ("尚未应用壁纸".to_string(), None)
             }
         };
-        let paused = self
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .scheduler
-            .paused;
+        let paused = snapshot.scheduler.paused;
 
         let mut left = div()
             .flex()
@@ -1600,11 +1568,11 @@ impl MainWindow {
             "轮换: 暂停".to_string()
         } else {
             let interval = match cfg.rotation_interval {
-                app_store::RotationInterval::Min15 => "15m",
-                app_store::RotationInterval::Min30 => "30m",
-                app_store::RotationInterval::Hour1 => "1h",
-                app_store::RotationInterval::Hour4 => "4h",
-                app_store::RotationInterval::Daily => "24h",
+                RotationInterval::Min15 => "15m",
+                RotationInterval::Min30 => "30m",
+                RotationInterval::Hour1 => "1h",
+                RotationInterval::Hour4 => "4h",
+                RotationInterval::Daily => "24h",
             };
             format!("轮换: {interval}")
         };
@@ -1652,12 +1620,7 @@ impl MainWindow {
                             .tooltip(ui_tooltip("切换自动轮换"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let cfg = this.config_snapshot();
-                                let paused = this
-                                    .shared
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .scheduler
-                                    .paused;
+                                let paused = this.service.snapshot().scheduler.paused;
                                 if paused {
                                     this.notify_controller(AppCommand::TogglePause);
                                     if !cfg.rotation_enabled {

@@ -16,6 +16,7 @@ path = "src/main.rs"
 app-platform.workspace = true
 app-store.workspace = true
 app-core.workspace = true
+app-domain.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

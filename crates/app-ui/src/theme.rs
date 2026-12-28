@@ -1,5 +1,5 @@
 use app_platform::{BackdropKind, apply_system_backdrop, read_apps_use_light_theme, set_immersive_dark_mode};
-use app_store::{ThemeMode, WindowBackdropMode};
+use app_domain::{ThemeMode, WindowBackdropMode};
 use gpui_kit::component::theme::{Theme, ThemeMode as ComponentThemeMode};
 use gpui_kit::{App, Hsla, Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};

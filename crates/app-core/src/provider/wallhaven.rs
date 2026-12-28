@@ -128,7 +128,7 @@ impl WallhavenProvider {
         } else if let Some(tk) = tone_kw {
             url.push_str(&format!("&q={}", encode_query_component(tk)));
         }
-        if query.sorting == app_store::WallhavenSorting::Toplist && kw.is_empty() && tone_kw.is_none()
+        if query.sorting == app_domain::WallhavenSorting::Toplist && kw.is_empty() && tone_kw.is_none()
         {
             url.push_str("&topRange=1M");
         }
