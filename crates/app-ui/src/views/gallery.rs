@@ -243,7 +243,11 @@ fn render_card(
         .bottom_0()
         .h(px(44.0))
         .px(px(8.0))
-        .bg(gpui_kit::rgba(0x101216d9))
+        .bg(gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(gpui_kit::rgba(0x10121600), 0.0),
+            gpui_kit::linear_color_stop(gpui_kit::rgba(0x101216e8), 1.0),
+        ))
         .flex()
         .flex_row()
         .items_center()
