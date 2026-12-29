@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.0](https://github.com/NeterAlex/Walldeck/compare/v0.5.1...v0.6.0) (2026-12-29)
+
+
+### ✨ 新功能
+
+* add Windows 11 lock screen wallpaper support ([4c18f6d](https://github.com/NeterAlex/Walldeck/commit/4c18f6d87ae55c89f182f952450e32205f9b90ce))
+
+
+### 🐛 问题修复
+
+* flush jpeg writer, clear readonly lock screen copies, reject empty files ([2bbf27b](https://github.com/NeterAlex/Walldeck/commit/2bbf27b109a34020302828d06d7d4bdd54ea4bec))
+* harden lock screen paths, format sniffing, errors, and card spacing ([73eed9d](https://github.com/NeterAlex/Walldeck/commit/73eed9d3949084150e2f92fbaa3913f6824c4fd5))
+* persist lock screen state before returning to UI window ([54be96a](https://github.com/NeterAlex/Walldeck/commit/54be96ae8d4c31eda616c693608c726f3c635bbc))
+
 ## [0.5.1](https://github.com/NeterAlex/Walldeck/compare/v0.5.0...v0.5.1) (2026-12-28)
 
 
