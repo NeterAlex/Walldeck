@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/NeterAlex/Walldeck/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+
+### ✨ 新功能
+
+* add SFW Konachan anime wallpaper source and remote thumbnail downscaling ([8996873](https://github.com/NeterAlex/Walldeck/commit/8996873b7382dd01b604e0390a9dc3b9982b44ca))
+
+
+### 🐛 问题修复
+
+* rename anime source labels to Konachan and tolerate null JSON fields ([9e5de65](https://github.com/NeterAlex/Walldeck/commit/9e5de6599a8fdad2cf169dbb8d3826ab6405a192))
+* sniff thumbnail format for downscaling, block negated meta-tags, and scope API keys ([988f477](https://github.com/NeterAlex/Walldeck/commit/988f477e1784fb1189c510e1e82543626f9ad716))
+
 ## [0.7.0](https://github.com/NeterAlex/Walldeck/compare/v0.6.0...v0.7.0) (2026-12-29)
 
 
