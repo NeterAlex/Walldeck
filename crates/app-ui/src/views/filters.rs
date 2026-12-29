@@ -69,7 +69,7 @@ impl CollectionSourceFilter {
             Self::Wallhaven => "Wallhaven",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
-            Self::Konachan => "二次元",
+            Self::Konachan => "Konachan",
             Self::Local => "本地",
         }
     }

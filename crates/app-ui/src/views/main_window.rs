@@ -122,7 +122,7 @@ impl NavTab {
             Self::Wallhaven => "Wallhaven",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
-            Self::Konachan => "二次元",
+            Self::Konachan => "Konachan",
             Self::Local => "本地图库",
             Self::Favorites => "我的收藏",
             Self::History => "历史记录",
@@ -2715,7 +2715,7 @@ impl MainWindow {
                 "wallhaven" => "Wallhaven",
                 "pexels" => "Pexels",
                 "unsplash" => "Unsplash",
-                "konachan" => "二次元",
+                "konachan" => "Konachan",
                 "local" => "本地图库",
                 _ => "当前壁纸",
             };

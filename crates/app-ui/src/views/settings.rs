@@ -355,7 +355,7 @@ fn format_blacklist_label(key: &str) -> (String, String) {
         "wallhaven" => "Wallhaven",
         "pexels" => "Pexels",
         "unsplash" => "Unsplash",
-        "konachan" => "二次元",
+        "konachan" => "Konachan",
         "local" => "本地图库",
         other => other,
     };
@@ -626,7 +626,7 @@ pub(crate) fn render_settings(
                 (RotationSource::Wallhaven, "Wallhaven"),
                 (RotationSource::Pexels, "Pexels"),
                 (RotationSource::Unsplash, "Unsplash"),
-                (RotationSource::Konachan, "二次元"),
+                (RotationSource::Konachan, "Konachan"),
                 (RotationSource::Favorites, "收藏"),
                 (RotationSource::Local, "本地"),
             ]

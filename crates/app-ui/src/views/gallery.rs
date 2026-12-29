@@ -852,7 +852,7 @@ fn render_empty_state(
                 false,
             ),
             NavTab::Konachan => (
-                "未找到匹配的二次元壁纸",
+                "未找到匹配的 Konachan 壁纸",
                 "可尝试放宽分辨率或方向筛选，或使用英文标签重新搜索",
                 Some("重新加载"),
                 None,

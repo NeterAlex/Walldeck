@@ -21,21 +21,21 @@ const MAX_USER_TAGS: usize = 2;
 struct KonachanPost {
     id: u64,
     #[serde(default)]
-    tags: String,
+    tags: Option<String>,
     #[serde(default)]
-    file_ext: String,
+    file_ext: Option<String>,
     #[serde(default)]
-    file_url: String,
+    file_url: Option<String>,
     #[serde(default)]
-    preview_url: String,
+    preview_url: Option<String>,
     #[serde(default)]
-    sample_url: String,
+    sample_url: Option<String>,
     #[serde(default)]
-    jpeg_url: String,
+    jpeg_url: Option<String>,
     #[serde(default)]
-    rating: String,
+    rating: Option<String>,
     #[serde(default)]
-    status: String,
+    status: Option<String>,
     #[serde(default)]
     is_held: bool,
     #[serde(default)]
@@ -228,7 +228,13 @@ impl KonachanProvider {
         let mut seen = HashSet::new();
         let items: Vec<WallpaperItem> = posts
             .into_iter()
-            .filter(|p| p.rating == "s" && !p.is_held && (p.status.is_empty() || p.status == "active"))
+            .filter(|p| {
+                p.rating.as_deref() == Some("s")
+                    && !p.is_held
+                    && p.status.as_deref().is_none_or(|s| s.is_empty() || s == "active")
+                    && p.width > 0
+                    && p.height > 0
+            })
             .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
                 query
@@ -236,13 +242,13 @@ impl KonachanProvider {
                     .matches_min_dims(p.width, p.height, query.min_width, query.min_height)
             })
             .filter_map(|p| {
-                let full_url = normalize_url(&p.file_url);
+                let full_url = normalize_url(p.file_url.as_deref().unwrap_or(""));
                 if full_url.is_empty() {
                     return None;
                 }
-                let jpeg_url = normalize_url(&p.jpeg_url);
-                let sample_url = normalize_url(&p.sample_url);
-                let preview_url = normalize_url(&p.preview_url);
+                let jpeg_url = normalize_url(p.jpeg_url.as_deref().unwrap_or(""));
+                let sample_url = normalize_url(p.sample_url.as_deref().unwrap_or(""));
+                let preview_url = normalize_url(p.preview_url.as_deref().unwrap_or(""));
                 let thumb_url = if !sample_url.is_empty() {
                     sample_url
                 } else if !jpeg_url.is_empty() {
@@ -253,9 +259,15 @@ impl KonachanProvider {
                 if thumb_url.is_empty() {
                     return None;
                 }
-                let fallback_full_url = (!jpeg_url.is_empty() && jpeg_url != full_url)
-                    .then_some(jpeg_url);
-                let ext = match p.file_ext.to_ascii_lowercase().as_str() {
+                let fallback_full_url =
+                    (!jpeg_url.is_empty() && jpeg_url != full_url).then_some(jpeg_url);
+                let ext = match p
+                    .file_ext
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
                     "png" => "png",
                     "webp" => "webp",
                     "jpg" | "jpeg" => "jpg",
@@ -270,7 +282,7 @@ impl KonachanProvider {
                     key,
                     provider_id: "konachan".to_string(),
                     id: p.id.to_string(),
-                    title: format_title(p.id, &p.tags),
+                    title: format_title(p.id, p.tags.as_deref().unwrap_or("")),
                     width: p.width,
                     height: p.height,
                     thumb_url,
@@ -309,7 +321,7 @@ impl WallpaperProvider for KonachanProvider {
     }
 
     fn name(&self) -> &'static str {
-        "二次元"
+        "Konachan"
     }
 
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {

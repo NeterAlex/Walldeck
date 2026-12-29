@@ -79,7 +79,7 @@ impl RotationSource {
             Self::Wallhaven => "Wallhaven 热门",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
-            Self::Konachan => "二次元 (Konachan)",
+            Self::Konachan => "Konachan",
             Self::Favorites => "我的收藏",
             Self::Local => "本地目录",
         }

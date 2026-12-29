@@ -36,7 +36,7 @@ pub(crate) fn render_preview_overlay(
         "wallhaven" => "Wallhaven",
         "pexels" => "Pexels",
         "unsplash" => "Unsplash",
-        "konachan" => "二次元",
+        "konachan" => "Konachan",
         "local" => "本地图库",
         other => other,
     };
