@@ -293,6 +293,24 @@ impl OrientationFilter {
             Self::Any => true,
         }
     }
+
+    pub fn matches_min_dims(
+        self,
+        width: u32,
+        height: u32,
+        min_width: u32,
+        min_height: u32,
+    ) -> bool {
+        if min_width == 0 && min_height == 0 {
+            return true;
+        }
+        let (req_long, req_short) = (min_width.max(min_height), min_width.min(min_height));
+        match self {
+            Self::Landscape => width >= req_long && height >= req_short,
+            Self::Portrait => width >= req_short && height >= req_long,
+            Self::Any => width.max(height) >= req_long && width.min(height) >= req_short,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -526,10 +544,10 @@ impl ColorSwatch {
             Self::Orange => "ff6600",
             Self::Yellow => "ffcc33",
             Self::Green => "77cc33",
-            Self::Teal => "009999",
+            Self::Teal => "66cccc",
             Self::Blue => "0066cc",
             Self::Purple => "663399",
-            Self::Pink => "cc33cc",
+            Self::Pink => "ea4c88",
             Self::Brown => "996633",
             Self::Black => "000000",
             Self::Gray => "999999",
@@ -696,5 +714,22 @@ pub fn resolution_badge_for(width: u32, height: u32) -> &'static str {
         "1080P"
     } else {
         "HD"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orientation_matches_min_dims_handles_portrait_and_any() {
+        assert!(OrientationFilter::Portrait.matches_min_dims(2160, 3840, 3840, 2160));
+        assert!(!OrientationFilter::Portrait.matches_min_dims(1080, 1920, 3840, 2160));
+        assert!(OrientationFilter::Landscape.matches_min_dims(3840, 2160, 3840, 2160));
+        assert!(OrientationFilter::Landscape.matches_min_dims(1920, 1080, 1080, 1920));
+        assert!(OrientationFilter::Any.matches_min_dims(2160, 3840, 3840, 2160));
+        assert!(OrientationFilter::Any.matches_min_dims(3840, 2160, 3840, 2160));
+        assert!(!OrientationFilter::Any.matches_min_dims(2560, 1440, 3840, 2160));
+        assert!(OrientationFilter::Portrait.matches_min_dims(800, 1200, 0, 0));
     }
 }

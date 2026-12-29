@@ -181,8 +181,9 @@ impl PexelsProvider {
             .into_iter()
             .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
-                (query.min_width == 0 || p.width >= query.min_width)
-                    && (query.min_height == 0 || p.height >= query.min_height)
+                query
+                    .orientation
+                    .matches_min_dims(p.width, p.height, query.min_width, query.min_height)
             })
             .map(|p| {
                 let thumb = if !p.src.large.is_empty() {

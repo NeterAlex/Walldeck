@@ -146,10 +146,7 @@ pub fn scan_local_folders_with_options(
         if !orientation.matches_dims(width, height) {
             continue;
         }
-        if min_width > 0 && width < min_width {
-            continue;
-        }
-        if min_height > 0 && height < min_height {
+        if !orientation.matches_min_dims(width, height, min_width, min_height) {
             continue;
         }
         let mtime = if sort == LocalSortMode::Newest {

@@ -713,6 +713,7 @@ pub(crate) fn render_active_filter_chips(
 
 pub(crate) fn render_filter_popover(
     view: &MainWindow,
+    window: &gpui_kit::Window,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
@@ -720,6 +721,7 @@ pub(crate) fn render_filter_popover(
     let f = &view.tab_filters;
     let wh_is_toplist = view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist;
     let active_count = f.active_count(tab, wh_is_toplist);
+    let max_body_h = (f32::from(window.viewport_size().height) - 128.0).max(160.0);
 
     let mut body = div().w_full().flex().flex_col().gap(px(12.0));
     match tab {
@@ -1070,7 +1072,10 @@ pub(crate) fn render_filter_popover(
     div()
         .id("filter-popover-layer")
         .absolute()
-        .inset_0()
+        .top(px(46.0))
+        .left_0()
+        .right_0()
+        .bottom_0()
         .on_click(cx.listener(|this, _, _, cx| {
             this.filter_popover_open = false;
             cx.notify();
@@ -1083,7 +1088,7 @@ pub(crate) fn render_filter_popover(
                 .aria_label("筛选条件")
                 .track_focus(&view.filter_focus)
                 .absolute()
-                .top(px(46.0))
+                .top(px(0.0))
                 .right(px(14.0))
                 .w(px(320.0))
                 .p(px(14.0))
@@ -1099,7 +1104,15 @@ pub(crate) fn render_filter_popover(
                     cx.stop_propagation();
                 }))
                 .child(header)
-                .child(body),
+                .child(
+                    div()
+                        .id("filter-popover-body")
+                        .w_full()
+                        .max_h(px(max_body_h))
+                        .overflow_y_scroll()
+                        .pr(px(2.0))
+                        .child(body),
+                ),
         )
         .into_any_element()
 }
@@ -1244,7 +1257,10 @@ pub(crate) fn render_search_suggestions(
         div()
             .id("search-suggest-layer")
             .absolute()
-            .inset_0()
+            .top(px(46.0))
+            .left_0()
+            .right_0()
+            .bottom_0()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.search_suggest_open = false;
                 cx.notify();
@@ -1256,7 +1272,7 @@ pub(crate) fn render_search_suggestions(
                     .test_support()
                     .aria_label("搜索建议")
                     .absolute()
-                    .top(px(46.0))
+                    .top(px(0.0))
                     .left_0()
                     .right_0()
                     .flex()

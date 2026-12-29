@@ -353,8 +353,11 @@ impl MainWindow {
                     let kw = this.search_input.read(cx).value().trim().to_string();
                     this.search_terms.insert(this.active_tab, kw.clone());
                     this.search_suggest_open = false;
-                    if this.active_tab.is_feed() && !kw.is_empty() {
-                        let _ = this.service.push_recent_search(&kw);
+                    if this.active_tab.is_feed()
+                        && !kw.is_empty()
+                        && let Err(error) = this.service.push_recent_search(&kw)
+                    {
+                        tracing::warn!(%error, "failed to persist recent search");
                     }
                     this.reload_active_tab(cx);
                 }
@@ -368,9 +371,12 @@ impl MainWindow {
                     if val == prev {
                         return;
                     }
+                    let term_changed = val.trim() != prev.trim();
                     this.search_terms.insert(this.active_tab, val);
                     if matches!(this.active_tab, NavTab::Bing | NavTab::Local) {
-                        this.schedule_local_feed_filter(cx);
+                        if term_changed {
+                            this.schedule_local_feed_filter(cx);
+                        }
                     } else {
                         cx.notify();
                     }
@@ -539,13 +545,16 @@ impl MainWindow {
             .is_some_and(|(_, _, more)| *more)
     }
 
-    pub(crate) fn visible_items(&self) -> Vec<WallpaperItem> {
-        let state = self.service.snapshot().state;
-        let query = self
-            .search_terms
+    pub(crate) fn active_search_term(&self) -> &str {
+        self.search_terms
             .get(&self.active_tab)
             .map(String::as_str)
-            .unwrap_or("");
+            .unwrap_or("")
+    }
+
+    pub(crate) fn visible_items(&self) -> Vec<WallpaperItem> {
+        let state = self.service.snapshot().state;
+        let query = self.active_search_term();
         match self.active_tab {
             NavTab::Favorites | NavTab::History => {
                 let (source_filter, res_tier, sort_mode) = if self.active_tab == NavTab::Favorites {
@@ -579,10 +588,12 @@ impl MainWindow {
                     if !source_filter.matches(&item.provider_id) {
                         return false;
                     }
-                    if min_w > 0 && item.width < min_w {
-                        return false;
-                    }
-                    if min_h > 0 && item.height < min_h {
+                    if !OrientationFilter::Any.matches_min_dims(
+                        item.width,
+                        item.height,
+                        min_w,
+                        min_h,
+                    ) {
                         return false;
                     }
                     if !query.trim().is_empty() {
@@ -711,20 +722,53 @@ impl MainWindow {
         self.search_input.update(cx, |input, cx| {
             input.set_value(trimmed.clone(), window, cx);
         });
-        if self.active_tab.is_feed() {
-            let _ = self.service.push_recent_search(&trimmed);
+        if self.active_tab.is_feed()
+            && let Err(error) = self.service.push_recent_search(&trimmed)
+        {
+            tracing::warn!(%error, "failed to persist recent search");
         }
         self.reload_active_tab(cx);
     }
 
     pub(crate) fn remove_recent_search(&mut self, term: &str, cx: &mut Context<Self>) {
-        let _ = self.service.remove_recent_search(term);
+        if let Err(error) = self.service.remove_recent_search(term) {
+            tracing::warn!(%error, "failed to remove recent search");
+        }
+        let is_online = matches!(
+            self.active_tab,
+            NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash
+        );
+        if !is_online && self.service.snapshot().state.recent_searches.is_empty() {
+            self.search_suggest_open = false;
+        }
         cx.notify();
     }
 
     pub(crate) fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
-        let _ = self.service.clear_recent_searches();
+        if let Err(error) = self.service.clear_recent_searches() {
+            tracing::warn!(%error, "failed to clear recent searches");
+        }
+        if !matches!(
+            self.active_tab,
+            NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash
+        ) {
+            self.search_suggest_open = false;
+        }
         cx.notify();
+    }
+
+    pub(crate) fn clear_search_and_filters(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.active_tab;
+        self.search_terms.remove(&tab);
+        self.tab_filters.reset_tab(tab);
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.reload_active_tab(cx);
     }
 
     pub(crate) fn set_resolution_filter(
@@ -976,9 +1020,15 @@ impl MainWindow {
             }
             NavTab::Wallhaven => {
                 let (min_w, min_h) = f.wh_resolution.min_dims(primary);
-                query.min_width = min_w;
-                query.min_height = min_h;
-                query.ratio = f.wh_aspect.wallhaven_ratio(primary).map(str::to_string);
+                let ratio = f.wh_aspect.wallhaven_ratio(primary);
+                let (req_w, req_h) = match ratio {
+                    Some("9x16") => (min_w.min(min_h), min_w.max(min_h)),
+                    Some(_) => (min_w.max(min_h), min_w.min(min_h)),
+                    None => (min_w, min_h),
+                };
+                query.min_width = req_w;
+                query.min_height = req_h;
+                query.ratio = ratio.map(str::to_string);
                 query.categories = f.wh_categories.clone();
                 query.top_range = f.wh_top_range;
                 query.color = f.wh_color;
@@ -1021,6 +1071,9 @@ impl MainWindow {
     pub fn load_tab(&mut self, tab: NavTab, page: u32, append: bool, cx: &mut Context<Self>) {
         if !tab.is_feed() {
             return;
+        }
+        if tab == self.active_tab {
+            self.local_filter_seq = self.local_filter_seq.wrapping_add(1);
         }
         let query = self.build_query(tab, page, cx);
         let req_seq = self
@@ -1971,6 +2024,9 @@ impl MainWindow {
                 cx.notify();
                 return;
             }
+        }
+        if self.tab_filters.local_folder.as_ref() == Some(path) {
+            self.tab_filters.local_folder = None;
         }
         self.pages.remove(&NavTab::Local);
         cx.notify();
@@ -3536,7 +3592,7 @@ impl Render for MainWindow {
         }
 
         if self.filter_popover_open && self.active_tab.supports_filter() {
-            panel = panel.child(render_filter_popover(self, tokens, cx));
+            panel = panel.child(render_filter_popover(self, window, tokens, cx));
         }
 
         let panel_wrap = div()

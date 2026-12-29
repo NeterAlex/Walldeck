@@ -633,50 +633,76 @@ fn render_empty_state(
 
     let muted_fg = tokens.muted;
     let fg = tokens.text;
-    let (title, desc, action_label, action_tab) = match view.active_tab {
-        NavTab::Bing => (
-            "暂无 Bing 壁纸",
-            "可调整搜索关键词、切换其他年份或月份，或检查网络与代理设置后重试",
-            Some("重新加载"),
-            None,
-        ),
-        NavTab::Wallhaven => (
+    let cfg = view.config_snapshot();
+    let has_search = !view.active_search_term().trim().is_empty();
+    let filter_count = view.tab_filters.active_count(
+        view.active_tab,
+        view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist,
+    );
+    let missing_api_key = (view.active_tab == NavTab::Pexels && cfg.pexels_api_key.trim().is_empty())
+        || (view.active_tab == NavTab::Unsplash && cfg.unsplash_access_key.trim().is_empty());
+    let is_filtered = (has_search || filter_count > 0) && !missing_api_key;
+    let (title, desc, action_label, action_tab, clear_filters) = if is_filtered {
+        (
             "未找到匹配的壁纸",
-            "可以尝试更换搜索关键词、关闭屏幕筛选或检查代理设置",
-            Some("重新加载"),
+            "当前搜索词或筛选条件下没有匹配结果，可尝试放宽或重置条件",
+            Some("清空筛选与搜索"),
             None,
-        ),
-        NavTab::Pexels => (
-            "尚未加载 Pexels 壁纸",
-            "请先在设置中填写个人 Pexels API Key",
-            Some("前往设置填写 Key"),
-            Some(NavTab::Settings),
-        ),
-        NavTab::Unsplash => (
-            "尚未加载 Unsplash 壁纸",
-            "请先在设置中填写个人 Unsplash Access Key",
-            Some("前往设置填写 Key"),
-            Some(NavTab::Settings),
-        ),
-        NavTab::Local => (
-            "尚未添加本地壁纸",
-            "前往设置添加本地壁纸目录，自动按分辨率筛选横屏图片",
-            Some("前往设置添加目录"),
-            Some(NavTab::Settings),
-        ),
-        NavTab::Favorites => (
-            "收藏夹还是空的",
-            "浏览图库时点击「收藏」即可保存到这里",
-            Some("浏览 Bing"),
-            Some(NavTab::Bing),
-        ),
-        NavTab::History => (
-            "暂无应用历史",
-            "应用过壁纸后，最近 50 条记录会保留在这里以便快速回退",
-            Some("浏览 Bing"),
-            Some(NavTab::Bing),
-        ),
-        NavTab::Settings => ("", "", None, None),
+            true,
+        )
+    } else {
+        match view.active_tab {
+            NavTab::Bing => (
+                "暂无 Bing 壁纸",
+                "可调整搜索关键词、切换其他年份或月份，或检查网络与代理设置后重试",
+                Some("重新加载"),
+                None,
+                false,
+            ),
+            NavTab::Wallhaven => (
+                "未找到匹配的壁纸",
+                "可以尝试更换搜索关键词、关闭屏幕筛选或检查代理设置",
+                Some("重新加载"),
+                None,
+                false,
+            ),
+            NavTab::Pexels => (
+                "尚未加载 Pexels 壁纸",
+                "请先在设置中填写个人 Pexels API Key",
+                Some("前往设置填写 Key"),
+                Some(NavTab::Settings),
+                false,
+            ),
+            NavTab::Unsplash => (
+                "尚未加载 Unsplash 壁纸",
+                "请先在设置中填写个人 Unsplash Access Key",
+                Some("前往设置填写 Key"),
+                Some(NavTab::Settings),
+                false,
+            ),
+            NavTab::Local => (
+                "尚未添加本地壁纸",
+                "前往设置添加本地壁纸目录，自动按分辨率筛选图片",
+                Some("前往设置添加目录"),
+                Some(NavTab::Settings),
+                false,
+            ),
+            NavTab::Favorites => (
+                "收藏夹还是空的",
+                "浏览图库时点击「收藏」即可保存到这里",
+                Some("浏览 Bing"),
+                Some(NavTab::Bing),
+                false,
+            ),
+            NavTab::History => (
+                "暂无应用历史",
+                "应用过壁纸后，最近 50 条记录会保留在这里以便快速回退",
+                Some("浏览 Bing"),
+                Some(NavTab::Bing),
+                false,
+            ),
+            NavTab::Settings => ("", "", None, None, false),
+        }
     };
 
     div()
@@ -725,9 +751,11 @@ fn render_empty_state(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(tab) = action_tab {
-                            this.switch_tab(tab, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if clear_filters {
+                            this.clear_search_and_filters(window, cx);
+                        } else if let Some(tab) = action_tab {
+                            this.switch_tab_with_window(tab, window, cx);
                         } else {
                             this.reload_active_tab(cx);
                         }
