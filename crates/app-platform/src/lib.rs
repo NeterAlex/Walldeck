@@ -67,16 +67,31 @@ pub use registry::{
     set_autostart, set_lock_screen_spotlight, spawn_theme_watcher,
 };
 #[cfg(windows)]
-pub use tray::{TrayEvent, TrayHandle, TrayMenuState};
+pub use tray::{TrayEvent, TrayHandle, TrayMenuState, hotkey_conflict_labels};
 #[cfg(windows)]
 pub use wallpaper::{DesktopWallpaperClient, DesktopWallpaperHost};
 
 /// Opens a file or folder in Windows File Explorer.
 pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
-    std::process::Command::new("explorer.exe")
-        .arg(path)
-        .spawn()?;
-    Ok(())
+    if !path.exists() {
+        return Err(PlatformError::FileNotFound(path.display().to_string()));
+    }
+    #[cfg(windows)]
+    {
+        let abs = std::path::absolute(path)?;
+        let clean = strip_extended_prefix(&abs);
+        std::process::Command::new("explorer.exe")
+            .arg(clean)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(path)
+            .spawn()?;
+        Ok(())
+    }
 }
 
 /// Opens Windows File Explorer with `path` selected.

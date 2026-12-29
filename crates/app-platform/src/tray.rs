@@ -57,6 +57,15 @@ const GLOBAL_HOTKEYS: &[(i32, u32, &str, TrayEvent)] = &[
     (HOTKEY_FAVORITE, b'F' as u32, "Ctrl+Alt+Shift+F", TrayEvent::ToggleFavorite),
 ];
 
+/// Returns human-readable labels for the hotkeys whose bit is set in `mask`.
+pub fn hotkey_conflict_labels(mask: u8) -> Vec<&'static str> {
+    GLOBAL_HOTKEYS
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (_, _, label, _))| ((mask & (1u8 << idx)) != 0).then_some(*label))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
     ShowWindow,
@@ -66,6 +75,7 @@ pub enum TrayEvent {
     SetCurrentAsLockScreen,
     BlacklistAndNext,
     TogglePause,
+    HotkeyConflicts(u8),
     Quit,
 }
 
@@ -187,12 +197,17 @@ fn sync_global_hotkeys(ctx: &TrayContext) {
     }
     if want {
         let mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        for (id, vk, label, _) in GLOBAL_HOTKEYS {
+        let mut conflict_mask = 0u8;
+        for (idx, (id, vk, label, _)) in GLOBAL_HOTKEYS.iter().enumerate() {
             if let Err(err) = unsafe { RegisterHotKey(Some(ctx.hwnd), *id, mods, *vk) } {
                 tracing::warn!(hotkey = label, error = %err, "failed to register global hotkey");
+                conflict_mask |= 1u8 << idx;
             }
         }
         ctx.hotkeys_registered.set(true);
+        if conflict_mask != 0 {
+            (ctx.on_event)(TrayEvent::HotkeyConflicts(conflict_mask));
+        }
     } else {
         unregister_global_hotkeys(ctx);
     }
