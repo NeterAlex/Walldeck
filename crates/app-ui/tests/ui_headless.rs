@@ -102,6 +102,9 @@ impl FeedGateway for FakeBackend {
                 item.download_location = Some("https://api.unsplash.com/photos/u1/download".into());
                 vec![item]
             }
+            FeedSource::Konachan => {
+                vec![sample_item("konachan", "101", "scenery · sky", 3840, 2160)]
+            }
         };
         for item in &mut items {
             item.local_path = Some(self.dummy_file.clone());
@@ -306,6 +309,17 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
         window.click("active-chips-reset-btn", cx);
         window.render_frame(cx);
         assert!(window.try_find("active-filter-chips").is_none());
+
+        window.click("tab-konachan", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("active-tab-title").label(),
+            Some(NavTab::Konachan.label())
+        );
+        window.click("toolbar-filter-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("filter-ori-Landscape").is_some());
+        window.press("escape", cx);
 
         window.click("tab-local", cx);
         assert_eq!(

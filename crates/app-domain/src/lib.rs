@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use config::{
-    AppConfig, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
+    AppConfig, KonachanSorting, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
     MIN_THUMB_CACHE_MB, ProxyMode, RotationInterval, RotationSource, ThemeMode, WallhavenSorting,
     WallpaperFitMode, WindowBackdropMode,
 };
@@ -76,6 +76,7 @@ pub enum FeedSource {
     Wallhaven,
     Pexels,
     Unsplash,
+    Konachan,
     Local,
 }
 

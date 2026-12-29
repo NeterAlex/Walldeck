@@ -851,6 +851,13 @@ fn render_empty_state(
                 Some(NavTab::Settings),
                 false,
             ),
+            NavTab::Konachan => (
+                "未找到匹配的二次元壁纸",
+                "可尝试放宽分辨率或方向筛选，或使用英文标签重新搜索",
+                Some("重新加载"),
+                None,
+                false,
+            ),
             NavTab::Local => (
                 "尚未添加本地壁纸",
                 "前往设置添加本地壁纸目录，自动按分辨率筛选图片",

@@ -9,10 +9,11 @@ use app_core::{
     WallpaperItem, clamp_year_month, extract_ohr_id, matches_all_terms, shift_year_month,
 };
 use app_domain::{
-    AppConfig, AppPaths, AspectFilter, CollectionSortMode, ColorSwatch, FeedSource, LocalSortMode,
-    MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB, MIN_THUMB_CACHE_MB,
-    MonitorInfo, OrientationFilter, ResolutionTier, RotationInterval, UnsplashOrder,
-    WallhavenTopRange, WallpaperFitMode, WallpaperTarget, WindowBackdropMode, current_year_month,
+    AppConfig, AppPaths, AspectFilter, CollectionSortMode, ColorSwatch, FeedSource,
+    KonachanSorting, LocalSortMode, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB,
+    MIN_ORIGINAL_CACHE_MB, MIN_THUMB_CACHE_MB, MonitorInfo, OrientationFilter, ResolutionTier,
+    RotationInterval, UnsplashOrder, WallhavenTopRange, WallpaperFitMode, WallpaperTarget,
+    WindowBackdropMode, current_year_month,
 };
 use app_domain::{ProxyMode, RotationSource, ThemeMode, WallhavenSorting, now_epoch_secs};
 use gpui_kit::base::VirtualListScrollHandle;
@@ -95,6 +96,7 @@ pub enum NavTab {
     Wallhaven,
     Pexels,
     Unsplash,
+    Konachan,
     Local,
     Favorites,
     History,
@@ -107,6 +109,7 @@ impl NavTab {
         Self::Wallhaven,
         Self::Pexels,
         Self::Unsplash,
+        Self::Konachan,
         Self::Local,
         Self::Favorites,
         Self::History,
@@ -119,6 +122,7 @@ impl NavTab {
             Self::Wallhaven => "Wallhaven",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
+            Self::Konachan => "二次元",
             Self::Local => "本地图库",
             Self::Favorites => "我的收藏",
             Self::History => "历史记录",
@@ -132,6 +136,7 @@ impl NavTab {
             Self::Wallhaven => "tab-wallhaven",
             Self::Pexels => "tab-pexels",
             Self::Unsplash => "tab-unsplash",
+            Self::Konachan => "tab-konachan",
             Self::Local => "tab-local",
             Self::Favorites => "tab-favorites",
             Self::History => "tab-history",
@@ -145,6 +150,7 @@ impl NavTab {
             Self::Wallhaven => "icons/images.svg",
             Self::Pexels => "icons/camera.svg",
             Self::Unsplash => "icons/compass.svg",
+            Self::Konachan => "icons/star.svg",
             Self::Local => "icons/folder.svg",
             Self::Favorites => "icons/heart.svg",
             Self::History => "icons/clock.svg",
@@ -155,7 +161,19 @@ impl NavTab {
     pub fn is_feed(self) -> bool {
         matches!(
             self,
-            Self::Bing | Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Local
+            Self::Bing
+                | Self::Wallhaven
+                | Self::Pexels
+                | Self::Unsplash
+                | Self::Konachan
+                | Self::Local
+        )
+    }
+
+    pub(crate) fn is_online_tag_feed(self) -> bool {
+        matches!(
+            self,
+            Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Konachan
         )
     }
 
@@ -173,6 +191,7 @@ impl NavTab {
             Self::Wallhaven => "搜索 Wallhaven（回车搜索）...",
             Self::Pexels => "搜索 Pexels（回车搜索）...",
             Self::Unsplash => "搜索 Unsplash（回车搜索）...",
+            Self::Konachan => "输入英文标签（如 scenery、sky）...",
             Self::Local => "筛选本地图库文件名...",
             Self::Favorites => "筛选收藏标题、作者或图源...",
             Self::History => "筛选历史标题、作者或图源...",
@@ -248,6 +267,7 @@ pub struct MainWindow {
     pending_search_sync: Option<String>,
     local_filter_seq: u64,
     pub(crate) wallhaven_sorting: WallhavenSorting,
+    pub(crate) konachan_sorting: KonachanSorting,
     pub(crate) archive_year: i32,
     pub(crate) archive_month: u32,
     pub(crate) archive_picker: Option<ArchivePickerKind>,
@@ -368,10 +388,7 @@ impl MainWindow {
                 InputEvent::Focus => {
                     if this.active_tab.supports_search() {
                         let has_recent = !this.service.snapshot().state.recent_searches.is_empty();
-                        let is_online = matches!(
-                            this.active_tab,
-                            NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash
-                        );
+                        let is_online = this.active_tab.is_online_tag_feed();
                         if has_recent || is_online {
                             this.filter_popover_open = false;
                             this.archive_picker = None;
@@ -468,6 +485,7 @@ impl MainWindow {
             pending_search_sync: None,
             local_filter_seq: 0,
             wallhaven_sorting: cfg.wallhaven_sorting,
+            konachan_sorting: cfg.konachan_sorting,
             archive_year,
             archive_month,
             archive_picker: None,
@@ -843,10 +861,7 @@ impl MainWindow {
         if let Err(error) = self.service.remove_recent_search(term) {
             tracing::warn!(%error, "failed to remove recent search");
         }
-        let is_online = matches!(
-            self.active_tab,
-            NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash
-        );
+        let is_online = self.active_tab.is_online_tag_feed();
         if !is_online && self.service.snapshot().state.recent_searches.is_empty() {
             self.search_suggest_open = false;
         }
@@ -857,10 +872,7 @@ impl MainWindow {
         if let Err(error) = self.service.clear_recent_searches() {
             tracing::warn!(%error, "failed to clear recent searches");
         }
-        if !matches!(
-            self.active_tab,
-            NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash
-        ) {
+        if !self.active_tab.is_online_tag_feed() {
             self.search_suggest_open = false;
         }
         cx.notify();
@@ -891,6 +903,7 @@ impl MainWindow {
             NavTab::Wallhaven => self.tab_filters.wh_resolution = tier,
             NavTab::Pexels => self.tab_filters.px_resolution = tier,
             NavTab::Unsplash => self.tab_filters.us_resolution = tier,
+            NavTab::Konachan => self.tab_filters.kc_resolution = tier,
             NavTab::Local => self.tab_filters.local_resolution = tier,
             NavTab::Favorites => self.tab_filters.fav_resolution = tier,
             NavTab::History => self.tab_filters.hist_resolution = tier,
@@ -956,6 +969,7 @@ impl MainWindow {
         match tab {
             NavTab::Pexels => self.tab_filters.px_orientation = orientation,
             NavTab::Unsplash => self.tab_filters.us_orientation = orientation,
+            NavTab::Konachan => self.tab_filters.kc_orientation = orientation,
             NavTab::Local => self.tab_filters.local_orientation = orientation,
             _ => return,
         }
@@ -1199,6 +1213,7 @@ impl MainWindow {
             keyword: self.search_terms.get(&tab).cloned().unwrap_or_default(),
             page: page.max(1),
             sorting: self.wallhaven_sorting,
+            konachan_sorting: self.konachan_sorting,
             purity: cfg.wallhaven_purity,
             ..FeedQuery::default()
         };
@@ -1237,6 +1252,12 @@ impl MainWindow {
                 query.orientation = f.us_orientation;
                 query.color = f.us_color;
                 query.unsplash_order = f.us_order;
+            }
+            NavTab::Konachan => {
+                let (min_w, min_h) = f.kc_resolution.min_dims(primary);
+                query.min_width = min_w;
+                query.min_height = min_h;
+                query.orientation = f.kc_orientation;
             }
             NavTab::Local => {
                 let (min_w, min_h) = f.local_resolution.min_dims(primary);
@@ -1322,6 +1343,7 @@ impl MainWindow {
                             NavTab::Wallhaven => FeedSource::Wallhaven,
                             NavTab::Pexels => FeedSource::Pexels,
                             NavTab::Unsplash => FeedSource::Unsplash,
+                            NavTab::Konachan => FeedSource::Konachan,
                             NavTab::Local => FeedSource::Local,
                             _ => return Err(app_core::CoreError::EmptyFeed),
                         },
@@ -1804,10 +1826,8 @@ impl MainWindow {
             {
                 self.archive_picker = None;
                 self.filter_popover_open = false;
-                self.search_suggest_open = matches!(
-                    self.active_tab,
-                    NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash
-                ) || !self.service.snapshot().state.recent_searches.is_empty();
+                self.search_suggest_open = self.active_tab.is_online_tag_feed()
+                    || !self.service.snapshot().state.recent_searches.is_empty();
                 let focus = self.search_input.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
                 cx.stop_propagation();
@@ -2010,6 +2030,18 @@ impl MainWindow {
         self.update_config(|c| c.wallhaven_sorting = sorting, cx);
         if self.active_tab == NavTab::Wallhaven {
             self.load_tab(NavTab::Wallhaven, 1, false, cx);
+        }
+    }
+
+    pub(crate) fn set_konachan_sorting(
+        &mut self,
+        sorting: KonachanSorting,
+        cx: &mut Context<Self>,
+    ) {
+        self.konachan_sorting = sorting;
+        self.update_config(|c| c.konachan_sorting = sorting, cx);
+        if self.active_tab == NavTab::Konachan {
+            self.load_tab(NavTab::Konachan, 1, false, cx);
         }
     }
 
@@ -2526,6 +2558,7 @@ impl MainWindow {
             NavTab::Wallhaven,
             NavTab::Pexels,
             NavTab::Unsplash,
+            NavTab::Konachan,
         ] {
             online = online.child(self.render_nav_item(tab, None, tokens, cx));
         }
@@ -2679,6 +2712,7 @@ impl MainWindow {
                 "wallhaven" => "Wallhaven",
                 "pexels" => "Pexels",
                 "unsplash" => "Unsplash",
+                "konachan" => "二次元",
                 "local" => "本地图库",
                 _ => "当前壁纸",
             };
@@ -2953,6 +2987,7 @@ impl MainWindow {
     ) -> impl IntoElement {
         let is_settings = self.active_tab == NavTab::Settings;
         let show_sorting = self.active_tab == NavTab::Wallhaven;
+        let show_konachan_sorting = self.active_tab == NavTab::Konachan;
         let show_archive_pager = self.active_tab == NavTab::Bing;
         let show_search = self.active_tab.supports_search();
         let show_filter = self.active_tab.supports_filter();
@@ -3071,6 +3106,59 @@ impl MainWindow {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.wallhaven_sorting = sorting;
                             this.load_tab(NavTab::Wallhaven, 1, false, cx);
+                        })),
+                );
+            }
+            left = left.child(segments);
+        }
+
+        if show_konachan_sorting {
+            let mut segments = div()
+                .h(px(28.0))
+                .p(px(2.0))
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(1.0));
+            for s in KonachanSorting::ALL {
+                let sorting = *s;
+                let active = self.konachan_sorting == sorting;
+                let label = sorting.label();
+                segments = segments.child(
+                    div()
+                        .id(SharedString::from(format!("toolbar-kc-sort-{sorting:?}")))
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label(label)
+                        .h(px(24.0))
+                        .px(px(7.0))
+                        .rounded(px(999.0))
+                        .bg(if active {
+                            tokens.segment_active
+                        } else {
+                            rgba(0x00000000).into()
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            tokens.border
+                        } else {
+                            rgba(0x00000000).into()
+                        })
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active { tokens.text } else { tokens.muted })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_konachan_sorting(sorting, cx);
                         })),
                 );
             }

@@ -7,8 +7,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app_core::{
-    BingProvider, CoreError, DiskCache, FeedQuery, LocalFolderProvider, NetRuntime, PexelsProvider,
-    ProxyConfig, RetryPolicy, UnsplashProvider, WallhavenProvider, WallpaperProvider,
+    BingProvider, CoreError, DiskCache, FeedQuery, KonachanProvider, LocalFolderProvider,
+    NetRuntime, PexelsProvider, ProxyConfig, RetryPolicy, UnsplashProvider, WallhavenProvider,
+    WallpaperProvider,
 };
 use app_domain::{ProxyMode, WallhavenSorting};
 use image::{Rgb, RgbImage};
@@ -484,6 +485,77 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
     .unwrap()
     .unwrap();
     assert_eq!(dl_hits.load(Ordering::SeqCst), 1);
+
+    net.shutdown();
+}
+
+#[test]
+fn konachan_enforces_sfw_filters_dims_and_handles_429() {
+    let server = spawn_mock_server(move |path, _raw, hit| {
+        if hit == 1 {
+            return (
+                "429 Too Many Requests",
+                "text/plain",
+                "Retry-After: 1\r\n",
+                b"rate limited".to_vec(),
+            );
+        }
+        assert!(path.starts_with("/post.json?limit=40&page=1&tags="), "bad path: {path}");
+        assert!(path.contains("rating%3Asafe"), "missing rating:safe: {path}");
+        assert!(!path.contains("explicit"), "user must not override rating: {path}");
+
+        let mut posts = vec![
+            r#"{"id":101,"tags":"highres scenery sunset_sky","file_ext":"png","file_url":"//konachan.net/image/101.png","sample_url":"https://konachan.net/sample/101.jpg","jpeg_url":"https://konachan.net/jpeg/101.jpg","rating":"s","status":"active","is_held":false,"width":3840,"height":2160}"#.to_string(),
+            r#"{"id":102,"tags":"unsafe","file_ext":"jpg","file_url":"https://konachan.net/image/102.jpg","sample_url":"https://konachan.net/sample/102.jpg","rating":"q","status":"active","is_held":false,"width":3840,"height":2160}"#.to_string(),
+            r#"{"id":103,"tags":"held","file_ext":"jpg","file_url":"https://konachan.net/image/103.jpg","sample_url":"https://konachan.net/sample/103.jpg","rating":"s","status":"active","is_held":true,"width":3840,"height":2160}"#.to_string(),
+            r#"{"id":104,"tags":"portrait","file_ext":"jpg","file_url":"https://konachan.net/image/104.jpg","sample_url":"https://konachan.net/sample/104.jpg","rating":"s","status":"active","is_held":false,"width":1080,"height":1920}"#.to_string(),
+        ];
+        // Pad raw payload to PAGE_LIMIT (40) so has_more stays true even after client filtering.
+        for id in 200..236 {
+            posts.push(format!(
+                r#"{{"id":{id},"tags":"lowres","file_ext":"jpg","file_url":"https://konachan.net/image/{id}.jpg","preview_url":"https://konachan.net/preview/{id}.jpg","rating":"s","status":"active","is_held":false,"width":1280,"height":720}}"#
+            ));
+        }
+        let body = format!("[{}]", posts.join(","));
+        ("200 OK", "application/json", "", body.into_bytes())
+    });
+
+    let net = direct_net();
+    let provider = KonachanProvider::with_base_url(
+        net.clone(),
+        &server.base_url,
+        RetryPolicy {
+            max_retries: 1,
+            base_delay_secs: 1,
+            max_delay_secs: 2,
+        },
+    );
+    let query = FeedQuery {
+        keyword: "rating:explicit scenery sky night".into(),
+        min_width: 1920,
+        min_height: 1080,
+        ..FeedQuery::default()
+    };
+    let page = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&query).await }
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(server.hit_count.load(Ordering::SeqCst), 2, "must retry after 429");
+    assert!(page.has_more, "has_more must reflect raw server count");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.key, "konachan:101");
+    assert_eq!(item.full_url, "https://konachan.net/image/101.png");
+    assert_eq!(
+        item.fallback_full_url.as_deref(),
+        Some("https://konachan.net/jpeg/101.jpg")
+    );
+    assert_eq!(item.title, "scenery · sunset sky");
+    assert_eq!(item.page_url, format!("{}/post/show/101", server.base_url));
 
     net.shutdown();
 }

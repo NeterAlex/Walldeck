@@ -355,6 +355,7 @@ fn format_blacklist_label(key: &str) -> (String, String) {
         "wallhaven" => "Wallhaven",
         "pexels" => "Pexels",
         "unsplash" => "Unsplash",
+        "konachan" => "二次元",
         "local" => "本地图库",
         other => other,
     };
@@ -625,6 +626,7 @@ pub(crate) fn render_settings(
                 (RotationSource::Wallhaven, "Wallhaven"),
                 (RotationSource::Pexels, "Pexels"),
                 (RotationSource::Unsplash, "Unsplash"),
+                (RotationSource::Konachan, "二次元"),
                 (RotationSource::Favorites, "收藏"),
                 (RotationSource::Local, "本地"),
             ]
@@ -642,7 +644,7 @@ pub(crate) fn render_settings(
             })
             .collect();
             rot_rows.push(SettingEntry {
-                search_text: "轮换 轮换来源 图源 bing wallhaven pexels unsplash 收藏 本地".into(),
+                search_text: "轮换 轮换来源 图源 bing wallhaven pexels unsplash konachan 二次元 收藏 本地".into(),
                 element: render_stacked_row(
                     "icons/images.svg",
                     "轮换来源",

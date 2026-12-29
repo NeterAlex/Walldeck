@@ -57,6 +57,7 @@ pub enum RotationSource {
     Wallhaven,
     Pexels,
     Unsplash,
+    Konachan,
     Favorites,
     Local,
 }
@@ -67,6 +68,7 @@ impl RotationSource {
         Self::Wallhaven,
         Self::Pexels,
         Self::Unsplash,
+        Self::Konachan,
         Self::Favorites,
         Self::Local,
     ];
@@ -77,6 +79,7 @@ impl RotationSource {
             Self::Wallhaven => "Wallhaven 热门",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
+            Self::Konachan => "二次元 (Konachan)",
             Self::Favorites => "我的收藏",
             Self::Local => "本地目录",
         }
@@ -203,6 +206,35 @@ impl WallhavenSorting {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KonachanSorting {
+    #[default]
+    Score,
+    Newest,
+    Random,
+}
+
+impl KonachanSorting {
+    pub const ALL: &'static [Self] = &[Self::Score, Self::Newest, Self::Random];
+
+    pub fn as_tag(self) -> &'static str {
+        match self {
+            Self::Score => "order:score",
+            Self::Newest => "order:id_desc",
+            Self::Random => "order:random",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Score => "高分",
+            Self::Newest => "最新",
+            Self::Random => "随机",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -218,6 +250,7 @@ pub struct AppConfig {
     pub wallhaven_api_key: String,
     pub wallhaven_sorting: WallhavenSorting,
     pub wallhaven_purity: String,
+    pub konachan_sorting: KonachanSorting,
     pub pexels_api_key: String,
     pub unsplash_access_key: String,
     pub local_folder_paths: Vec<PathBuf>,
@@ -246,6 +279,7 @@ impl Default for AppConfig {
             wallhaven_api_key: String::new(),
             wallhaven_sorting: WallhavenSorting::Toplist,
             wallhaven_purity: "100".to_string(),
+            konachan_sorting: KonachanSorting::Score,
             pexels_api_key: String::new(),
             unsplash_access_key: String::new(),
             local_folder_paths: Vec::new(),

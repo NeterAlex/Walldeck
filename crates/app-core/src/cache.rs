@@ -13,6 +13,7 @@ use crate::model::WallpaperItem;
 use crate::CoreError;
 
 const MAX_THUMB_WIDTH: u32 = 640;
+const REMOTE_THUMB_DOWNSCALE_THRESHOLD_BYTES: u64 = 180 * 1024;
 const THUMB_JPEG_QUALITY: u8 = 82;
 const LOCK_SCREEN_JPEG_QUALITY: u8 = 92;
 const LOCK_SCREEN_FILE_PREFIX: &str = "lockscreen_";
@@ -117,30 +118,48 @@ impl DiskCache {
         } else if !item.thumb_url.is_empty() {
             let url = item.thumb_url.clone();
             let fallback = item.fallback_full_url.clone();
-            let dest_clone = dest.clone();
+            let tmp_src = self
+                .thumbs_dir
+                .join(format!(".{}.dl.tmp", stable_hash_hex(&item.key)));
+            let tmp_dl = tmp_src.clone();
             let net_clone = net.clone();
-            let res = net.block_on(async move {
-                net_clone.download_to_file(&url, &dest_clone).await
-            })?;
-            if let Err(primary_err) = res {
-                if let Some(fb) = fallback {
-                    let tmp_src = self
-                        .thumbs_dir
-                        .join(format!(".{}.fb.tmp", stable_hash_hex(&item.key)));
-                    let tmp_clone = tmp_src.clone();
-                    let net_clone = net.clone();
-                    let fb_res = net
-                        .block_on(async move { net_clone.download_to_file(&fb, &tmp_clone).await })?;
-                    if fb_res.is_ok() {
-                        let gen_res = generate_local_thumbnail(&tmp_src, &dest);
+            let res =
+                net.block_on(async move { net_clone.download_to_file(&url, &tmp_dl).await })?;
+            match res {
+                Ok(_) => {
+                    let size = fs::metadata(&tmp_src).map(|m| m.len()).unwrap_or(0);
+                    if size > REMOTE_THUMB_DOWNSCALE_THRESHOLD_BYTES
+                        && generate_local_thumbnail(&tmp_src, &dest).is_ok()
+                    {
                         let _ = fs::remove_file(&tmp_src);
-                        gen_res?;
                     } else {
-                        let _ = fs::remove_file(&tmp_src);
+                        fs::rename(&tmp_src, &dest).inspect_err(|_| {
+                            let _ = fs::remove_file(&tmp_src);
+                        })?;
+                    }
+                }
+                Err(primary_err) => {
+                    let _ = fs::remove_file(&tmp_src);
+                    if let Some(fb) = fallback {
+                        let tmp_fb = self
+                            .thumbs_dir
+                            .join(format!(".{}.fb.tmp", stable_hash_hex(&item.key)));
+                        let tmp_clone = tmp_fb.clone();
+                        let net_clone = net.clone();
+                        let fb_res = net.block_on(async move {
+                            net_clone.download_to_file(&fb, &tmp_clone).await
+                        })?;
+                        if fb_res.is_ok() {
+                            let gen_res = generate_local_thumbnail(&tmp_fb, &dest);
+                            let _ = fs::remove_file(&tmp_fb);
+                            gen_res?;
+                        } else {
+                            let _ = fs::remove_file(&tmp_fb);
+                            return Err(primary_err);
+                        }
+                    } else {
                         return Err(primary_err);
                     }
-                } else {
-                    return Err(primary_err);
                 }
             }
         } else {

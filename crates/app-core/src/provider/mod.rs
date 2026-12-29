@@ -1,5 +1,6 @@
 pub mod bing;
 pub mod bing_archive;
+pub mod konachan;
 pub mod local;
 pub mod pexels;
 pub mod unsplash;
@@ -12,6 +13,7 @@ pub use bing::BingProvider;
 pub use bing_archive::{
     BING_ARCHIVE_MIN_YM, BingArchiveProvider, clamp_year_month, shift_year_month,
 };
+pub use konachan::KonachanProvider;
 pub use local::{LocalFolderProvider, scan_local_folders};
 pub use pexels::PexelsProvider;
 pub use unsplash::UnsplashProvider;

@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use app_domain::{
-    ColorSwatch, LocalSortMode, MonitorInfo, OrientationFilter, UnsplashOrder, WallhavenSorting,
-    WallhavenTopRange, WallpaperEntry, aspect_label_for, now_epoch_secs, resolution_badge_for,
+    ColorSwatch, KonachanSorting, LocalSortMode, MonitorInfo, OrientationFilter, UnsplashOrder,
+    WallhavenSorting, WallhavenTopRange, WallpaperEntry, aspect_label_for, now_epoch_secs,
+    resolution_badge_for,
 };
 
 use crate::theme_sync::ThemeTone;
@@ -127,6 +128,7 @@ pub struct FeedQuery {
     pub min_height: u32,
     pub ratio: Option<String>,
     pub sorting: WallhavenSorting,
+    pub konachan_sorting: KonachanSorting,
     pub purity: String,
     pub categories: String,
     pub top_range: WallhavenTopRange,
@@ -151,6 +153,7 @@ impl Default for FeedQuery {
             min_height: 0,
             ratio: None,
             sorting: WallhavenSorting::Toplist,
+            konachan_sorting: KonachanSorting::Score,
             purity: "100".to_string(),
             categories: "111".to_string(),
             top_range: WallhavenTopRange::Month1,
@@ -180,13 +183,14 @@ impl FeedQuery {
 
     pub fn cache_key(&self, provider_id: &str) -> String {
         format!(
-            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|cat={}|tr={}|c={}|o={}|uo={}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
+            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|ks={}|pu={}|cat={}|tr={}|c={}|o={}|uo={}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
             self.keyword.trim().to_lowercase(),
             self.page.max(1),
             self.min_width,
             self.min_height,
             self.ratio.as_deref().unwrap_or(""),
             self.sorting.as_api_param(),
+            self.konachan_sorting.as_tag(),
             self.purity,
             self.categories,
             self.top_range.as_api_param(),
@@ -243,9 +247,11 @@ mod tests {
         with_ori.orientation = OrientationFilter::Portrait;
         let mut with_order = base.clone();
         with_order.unsplash_order = UnsplashOrder::Latest;
+        let mut with_kc = base.clone();
+        with_kc.konachan_sorting = KonachanSorting::Newest;
 
         let k_base = base.cache_key("wallhaven");
-        for other in [with_cat, with_color, with_range, with_ori, with_order] {
+        for other in [with_cat, with_color, with_range, with_ori, with_order, with_kc] {
             assert_ne!(k_base, other.cache_key("wallhaven"));
         }
     }

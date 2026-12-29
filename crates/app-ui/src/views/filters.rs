@@ -26,6 +26,19 @@ const ONLINE_INSPIRATION_TAGS: &[&str] = &[
     "anime",
 ];
 
+const ANIME_INSPIRATION_TAGS: &[&str] = &[
+    "scenery",
+    "sky",
+    "sunset",
+    "night",
+    "city",
+    "forest",
+    "ocean",
+    "clouds",
+    "minimal",
+    "original",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CollectionSourceFilter {
     #[default]
@@ -34,6 +47,7 @@ pub enum CollectionSourceFilter {
     Wallhaven,
     Pexels,
     Unsplash,
+    Konachan,
     Local,
 }
 
@@ -44,6 +58,7 @@ impl CollectionSourceFilter {
         Self::Wallhaven,
         Self::Pexels,
         Self::Unsplash,
+        Self::Konachan,
         Self::Local,
     ];
 
@@ -54,6 +69,7 @@ impl CollectionSourceFilter {
             Self::Wallhaven => "Wallhaven",
             Self::Pexels => "Pexels",
             Self::Unsplash => "Unsplash",
+            Self::Konachan => "二次元",
             Self::Local => "本地",
         }
     }
@@ -65,6 +81,7 @@ impl CollectionSourceFilter {
             Self::Wallhaven => provider_id == "wallhaven",
             Self::Pexels => provider_id == "pexels",
             Self::Unsplash => provider_id == "unsplash",
+            Self::Konachan => provider_id == "konachan",
             Self::Local => provider_id == "local",
         }
     }
@@ -102,6 +119,9 @@ pub(crate) struct TabFilterState {
     pub us_color: Option<ColorSwatch>,
     pub us_order: UnsplashOrder,
 
+    pub kc_resolution: ResolutionTier,
+    pub kc_orientation: OrientationFilter,
+
     pub local_resolution: ResolutionTier,
     pub local_orientation: OrientationFilter,
     pub local_folder: Option<PathBuf>,
@@ -131,6 +151,8 @@ impl Default for TabFilterState {
             us_orientation: OrientationFilter::Landscape,
             us_color: None,
             us_order: UnsplashOrder::Relevant,
+            kc_resolution: ResolutionTier::MatchPrimary,
+            kc_orientation: OrientationFilter::Landscape,
             local_resolution: ResolutionTier::MatchPrimary,
             local_orientation: OrientationFilter::Landscape,
             local_folder: None,
@@ -165,6 +187,10 @@ impl TabFilterState {
                     + usize::from(self.us_orientation != OrientationFilter::Landscape)
                     + usize::from(self.us_color.is_some())
                     + usize::from(self.us_order != UnsplashOrder::Relevant)
+            }
+            NavTab::Konachan => {
+                usize::from(self.kc_resolution != ResolutionTier::MatchPrimary)
+                    + usize::from(self.kc_orientation != OrientationFilter::Landscape)
             }
             NavTab::Local => {
                 usize::from(self.local_resolution != ResolutionTier::MatchPrimary)
@@ -206,6 +232,10 @@ impl TabFilterState {
                 self.us_orientation = def.us_orientation;
                 self.us_color = None;
                 self.us_order = def.us_order;
+            }
+            NavTab::Konachan => {
+                self.kc_resolution = def.kc_resolution;
+                self.kc_orientation = def.kc_orientation;
             }
             NavTab::Local => {
                 self.local_resolution = def.local_resolution;
@@ -260,6 +290,13 @@ impl TabFilterState {
             (NavTab::Unsplash, FilterChipKind::Color) => self.us_color = None,
             (NavTab::Unsplash, FilterChipKind::UnsplashOrder) => {
                 self.us_order = UnsplashOrder::Relevant;
+            }
+
+            (NavTab::Konachan, FilterChipKind::Resolution) => {
+                self.kc_resolution = ResolutionTier::MatchPrimary;
+            }
+            (NavTab::Konachan, FilterChipKind::Orientation) => {
+                self.kc_orientation = OrientationFilter::Landscape;
             }
 
             (NavTab::Local, FilterChipKind::Resolution) => {
@@ -550,6 +587,22 @@ pub(crate) fn render_active_filter_chips(
                     FilterChipKind::Color,
                     c.label().to_string(),
                     Some(c.preview_rgba()),
+                ));
+            }
+        }
+        NavTab::Konachan => {
+            if f.kc_resolution != ResolutionTier::MatchPrimary {
+                chips.push((
+                    FilterChipKind::Resolution,
+                    format!("分辨率 {}", f.kc_resolution.label()),
+                    None,
+                ));
+            }
+            if f.kc_orientation != OrientationFilter::Landscape {
+                chips.push((
+                    FilterChipKind::Orientation,
+                    f.kc_orientation.label().to_string(),
+                    None,
                 ));
             }
         }
@@ -878,6 +931,43 @@ pub(crate) fn render_filter_popover(
             body = body.child(render_pill_group("排序", order_pills, tokens));
             body = body.child(render_color_palette(tab, f.us_color, tokens, cx));
         }
+        NavTab::Konachan => {
+            let res_pills = ResolutionTier::ALL
+                .iter()
+                .map(|tier| {
+                    let t = *tier;
+                    filter_pill(
+                        format!("filter-res-{t:?}"),
+                        t.label(),
+                        f.kc_resolution == t,
+                        tokens,
+                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
+                    )
+                })
+                .collect();
+            body = body.child(render_pill_group("分辨率", res_pills, tokens));
+
+            let ori_pills = OrientationFilter::ALL
+                .iter()
+                .map(|ori| {
+                    let o = *ori;
+                    filter_pill(
+                        format!("filter-ori-{o:?}"),
+                        o.label(),
+                        f.kc_orientation == o,
+                        tokens,
+                        cx.listener(move |this, _, _, cx| this.set_orientation_filter(tab, o, cx)),
+                    )
+                })
+                .collect();
+            body = body.child(render_pill_group("方向", ori_pills, tokens));
+            body = body.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(tokens.muted)
+                    .child("来源：konachan.net（已严格锁定全年龄 rating:safe，搜索支持最多 2 个英文标签）"),
+            );
+        }
         NavTab::Local => {
             let res_pills = ResolutionTier::ALL
                 .iter()
@@ -1123,7 +1213,7 @@ pub(crate) fn render_search_suggestions(
     cx: &mut Context<MainWindow>,
 ) -> Option<AnyElement> {
     let tab = view.active_tab;
-    let is_online = matches!(tab, NavTab::Wallhaven | NavTab::Pexels | NavTab::Unsplash);
+    let is_online = tab.is_online_tag_feed();
     let recent = view.service.snapshot().state.recent_searches;
     if recent.is_empty() && !is_online {
         return None;
@@ -1216,8 +1306,13 @@ pub(crate) fn render_search_suggestions(
     }
 
     if is_online {
+        let tags = if tab == NavTab::Konachan {
+            ANIME_INSPIRATION_TAGS
+        } else {
+            ONLINE_INSPIRATION_TAGS
+        };
         let mut row = div().flex().flex_row().flex_wrap().gap(px(5.0));
-        for tag in ONLINE_INSPIRATION_TAGS {
+        for tag in tags {
             let tag_str = (*tag).to_string();
             row = row.child(
                 div()

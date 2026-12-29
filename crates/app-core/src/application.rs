@@ -17,8 +17,8 @@ use crate::http::{NetRuntime, ProxyConfig, build_reqwest_client};
 use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
 use crate::provider::bing_archive::extract_ohr_id;
 use crate::provider::{
-    BingArchiveProvider, BingProvider, LocalFolderProvider, PexelsProvider, UnsplashProvider,
-    WallhavenProvider, WallpaperProvider,
+    BingArchiveProvider, BingProvider, KonachanProvider, LocalFolderProvider, PexelsProvider,
+    UnsplashProvider, WallhavenProvider, WallpaperProvider,
 };
 use crate::{
     RotationScheduler, ThemeTone as CoreThemeTone, mean_luminance_from_file,
@@ -64,6 +64,7 @@ struct ProviderGateway {
     wallhaven: WallhavenProvider,
     pexels: PexelsProvider,
     unsplash: UnsplashProvider,
+    konachan: KonachanProvider,
     local: LocalFolderProvider,
 }
 
@@ -75,6 +76,7 @@ impl ProviderGateway {
             wallhaven: WallhavenProvider::new(net.clone()),
             pexels: PexelsProvider::new(net.clone()),
             unsplash: UnsplashProvider::new(net.clone()),
+            konachan: KonachanProvider::new(net.clone()),
             local: LocalFolderProvider::new(config.local_folder_paths.clone()),
             net,
         }
@@ -196,6 +198,12 @@ impl FeedGateway for ProviderGateway {
                 self.net
                     .block_on(async move { provider.fetch_featured(&query).await })?
             }
+            FeedSource::Konachan => {
+                let provider = self.konachan.clone();
+                let query = query.clone();
+                self.net
+                    .block_on(async move { provider.fetch_featured(&query).await })?
+            }
             FeedSource::Local => Ok(FeedPage {
                 items: self.local.scan(&query),
                 page: 1,
@@ -215,6 +223,7 @@ impl FeedGateway for ProviderGateway {
         self.wallhaven.clear_cache();
         self.pexels.clear_cache();
         self.unsplash.clear_cache();
+        self.konachan.clear_cache();
     }
 
     fn reload_proxy(&self, proxy: &ProxyConfig) -> Result<(), AppError> {
@@ -884,6 +893,7 @@ impl ApplicationService {
             .or(snapshot.monitors.first());
         let mut query = primary.map(FeedQuery::for_monitor).unwrap_or_default();
         query.sorting = snapshot.config.wallhaven_sorting;
+        query.konachan_sorting = snapshot.config.konachan_sorting;
         query.purity = snapshot.config.wallhaven_purity.clone();
         query.theme_tone = tone.map(|tone| match tone {
             ThemeTone::Light => CoreThemeTone::Light,
@@ -892,7 +902,10 @@ impl ApplicationService {
         if let Some(tone) = tone
             && !matches!(
                 source,
-                RotationSource::Local | RotationSource::Favorites | RotationSource::Bing
+                RotationSource::Local
+                    | RotationSource::Favorites
+                    | RotationSource::Bing
+                    | RotationSource::Konachan
             )
         {
             query.keyword = tone
@@ -946,6 +959,7 @@ impl ApplicationService {
             RotationSource::Wallhaven => self.fetch(FeedSource::Wallhaven, &request.query)?.items,
             RotationSource::Pexels => self.fetch(FeedSource::Pexels, &request.query)?.items,
             RotationSource::Unsplash => self.fetch(FeedSource::Unsplash, &request.query)?.items,
+            RotationSource::Konachan => self.fetch(FeedSource::Konachan, &request.query)?.items,
             RotationSource::Local => self.fetch(FeedSource::Local, &request.query)?.items,
             RotationSource::Favorites => request.favorites,
         };
