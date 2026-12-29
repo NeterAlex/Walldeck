@@ -334,6 +334,7 @@ pub(crate) fn render_preview_overlay(
     let item_for_lock = item.clone();
     let item_for_download = item.clone();
     let item_for_fav = item.clone();
+    let reveal_path = preview.resolved_original.clone();
     let source_url = (!item.page_url.is_empty())
         .then(|| item.page_url.clone())
         .or_else(|| item.author_url.clone());
@@ -521,6 +522,39 @@ pub(crate) fn render_preview_overlay(
                 )
                 .child("拉黑"),
         );
+
+    if let Some(path) = reveal_path {
+        action_bar = action_bar.child(
+            div()
+                .id("preview-reveal-btn")
+                .role(Role::Button)
+                .test_support()
+                .aria_label("打开位置")
+                .h(px(30.0))
+                .px_3()
+                .rounded(px(6.0))
+                .bg(rgba(0x26303bd9))
+                .hover(|style| style.bg(rgba(0x394653f2)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .text_color(rgba(0xf8fafcff))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.reveal_file(&path, cx);
+                }))
+                .child(
+                    Icon::default()
+                        .path("icons/folder-open.svg")
+                        .xsmall()
+                        .text_color(rgba(0xf8fafcff)),
+                )
+                .child("打开位置"),
+        );
+    }
 
     if let Some(url) = source_url {
         action_bar = action_bar.child(

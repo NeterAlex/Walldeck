@@ -90,6 +90,10 @@ impl AppState {
         self.blacklist.remove(key);
     }
 
+    pub fn clear_blacklist(&mut self) {
+        self.blacklist.clear();
+    }
+
     pub fn record_applied(
         &mut self,
         entry: WallpaperEntry,

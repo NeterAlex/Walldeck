@@ -493,6 +493,38 @@ impl ApplicationService {
         Ok(())
     }
 
+    pub fn remove_blacklist(&self, key: &str) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        candidate.remove_blacklist(key);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        Ok(())
+    }
+
+    pub fn clear_blacklist(&self) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        candidate.clear_blacklist();
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        Ok(())
+    }
+
     pub fn record_applied(
         &self,
         entry: WallpaperEntry,
@@ -709,6 +741,14 @@ impl ApplicationService {
             .open_logs_dir(&self.snapshot().paths.logs_dir)
     }
 
+    pub fn open_dir(&self, dir: &Path) -> Result<(), AppError> {
+        self.system_actions.open_dir(dir)
+    }
+
+    pub fn reveal_file(&self, path: &Path) -> Result<(), AppError> {
+        self.system_actions.reveal_file(path)
+    }
+
     pub fn open_external_url(&self, url: &str) -> Result<(), AppError> {
         self.system_actions.open_external_url(url)
     }
@@ -862,7 +902,27 @@ impl ApplicationService {
         self.on_wallpaper_applied(&picked);
         let mut entry = picked.to_entry();
         entry.local_path = Some(path.clone());
-        self.record_applied(entry.clone(), path, "全部屏幕", now_epoch_secs(), scheduled)?;
+        self.record_applied(
+            entry.clone(),
+            path.clone(),
+            "全部屏幕",
+            now_epoch_secs(),
+            scheduled,
+        )?;
+        if self.snapshot().config.sync_lock_screen_with_rotation {
+            match self.apply_lock_screen(&path) {
+                Ok(_) => {
+                    if let Err(error) =
+                        self.record_lock_screen_applied(entry.clone(), path, now_epoch_secs())
+                    {
+                        tracing::warn!(%error, "failed to persist synced lock screen state");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed to sync lock screen during rotation");
+                }
+            }
+        }
         Ok(entry)
     }
 }
@@ -994,6 +1054,12 @@ mod tests {
             Ok(())
         }
         fn open_logs_dir(&self, _logs_dir: &Path) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn open_dir(&self, _dir: &Path) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn reveal_file(&self, _path: &Path) -> Result<(), AppError> {
             Ok(())
         }
         fn open_external_url(&self, _url: &str) -> Result<(), AppError> {

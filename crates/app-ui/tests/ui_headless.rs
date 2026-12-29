@@ -144,6 +144,12 @@ impl SystemActions for FakeSystemActions {
     fn open_logs_dir(&self, _logs_dir: &Path) -> Result<(), AppError> {
         Ok(())
     }
+    fn open_dir(&self, _dir: &Path) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn reveal_file(&self, _path: &Path) -> Result<(), AppError> {
+        Ok(())
+    }
     fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
         Ok(())
     }
@@ -769,12 +775,34 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
 
         // Blacklisting inside preview advances to next item, then closes when none remain.
         window.click("card-bing:p1", cx);
+        assert!(window.try_find("preview-reveal-btn").is_some());
         window.click("preview-ban-btn", cx);
         assert!(window.try_find("preview-overlay").is_some());
         assert_eq!(window.find("preview-title").label(), Some("Dusk Canyon"));
 
         window.click("preview-ban-btn", cx);
         assert!(window.try_find("preview-overlay").is_none());
+
+        // Blacklist entries appear under Settings -> Rotation (and via search) and can be restored or cleared.
+        window.click("tab-settings", cx);
+        view.update(cx, |v, cx| v.set_settings_search_query("黑名单", window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("blacklist-restore-0").is_some());
+        assert!(window.try_find("blacklist-restore-1").is_some());
+        assert!(window.try_find("clear-blacklist-btn").is_some());
+        window.click("blacklist-restore-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("blacklist-restore-1").is_none());
+        window.click("clear-blacklist-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("blacklist-restore-0").is_none());
+        assert!(window.try_find("clear-blacklist-btn").is_none());
+        window.click("settings-search-clear", cx);
+
+        // Wallhaven purity toggles remain hidden until an API key is configured.
+        window.click("settings-nav-sources", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("wh-purity-0").is_none());
     })
     .unwrap();
 

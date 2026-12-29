@@ -1,22 +1,26 @@
+use std::cell::Cell;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, HICON, IDI_APPLICATION, LoadIconW, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_POPUP,
-    CREATESTRUCTW, LR_DEFAULTCOLOR, MSG,
+    AppendMenuW, CREATESTRUCTW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IDI_APPLICATION, LR_DEFAULTCOLOR,
+    LoadIconW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -25,6 +29,7 @@ use crate::instance::{TRAY_WINDOW_CLASS_NAME, registered_wake_message};
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_UPDATE_TIP: u32 = WM_APP + 2;
+const WM_TRAY_UPDATE_HOTKEYS: u32 = WM_APP + 3;
 
 const CMD_OPEN_WINDOW: u32 = 1001;
 const CMD_NEXT_WALLPAPER: u32 = 1002;
@@ -33,6 +38,24 @@ const CMD_TOGGLE_FAVORITE: u32 = 1004;
 const CMD_BLACKLIST_NEXT: u32 = 1005;
 const CMD_TOGGLE_PAUSE: u32 = 1006;
 const CMD_QUIT: u32 = 1007;
+const CMD_SET_LOCK_SCREEN: u32 = 1008;
+
+const HOTKEY_NEXT: i32 = 1;
+const HOTKEY_PREV: i32 = 2;
+const HOTKEY_LOCK_SCREEN: i32 = 3;
+const HOTKEY_FAVORITE: i32 = 4;
+
+const GLOBAL_HOTKEYS: &[(i32, u32, &str, TrayEvent)] = &[
+    (HOTKEY_NEXT, b'N' as u32, "Ctrl+Alt+Shift+N", TrayEvent::NextWallpaper),
+    (HOTKEY_PREV, b'P' as u32, "Ctrl+Alt+Shift+P", TrayEvent::PrevWallpaper),
+    (
+        HOTKEY_LOCK_SCREEN,
+        b'L' as u32,
+        "Ctrl+Alt+Shift+L",
+        TrayEvent::SetCurrentAsLockScreen,
+    ),
+    (HOTKEY_FAVORITE, b'F' as u32, "Ctrl+Alt+Shift+F", TrayEvent::ToggleFavorite),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
@@ -40,6 +63,7 @@ pub enum TrayEvent {
     NextWallpaper,
     PrevWallpaper,
     ToggleFavorite,
+    SetCurrentAsLockScreen,
     BlacklistAndNext,
     TogglePause,
     Quit,
@@ -51,6 +75,7 @@ pub struct TrayMenuState {
     pub current_favorited: bool,
     pub has_prev: bool,
     pub has_current: bool,
+    pub hotkeys_enabled: bool,
     pub tooltip: String,
 }
 
@@ -61,6 +86,7 @@ impl Default for TrayMenuState {
             current_favorited: false,
             has_prev: false,
             has_current: false,
+            hotkeys_enabled: false,
             tooltip: "Walldeck".to_string(),
         }
     }
@@ -100,13 +126,18 @@ impl TrayHandle {
     }
 
     pub fn update_state(&self, new_state: TrayMenuState) {
-        {
+        let hotkeys_changed = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = guard.hotkeys_enabled != new_state.hotkeys_enabled;
             *guard = new_state;
-        }
+            changed
+        };
         let hwnd = HWND(self.hwnd_raw as *mut _);
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_TRAY_UPDATE_TIP, WPARAM(0), LPARAM(0));
+            if hotkeys_changed {
+                let _ = PostMessageW(Some(hwnd), WM_TRAY_UPDATE_HOTKEYS, WPARAM(0), LPARAM(0));
+            }
         }
     }
 }
@@ -129,8 +160,42 @@ struct TrayContext {
     owns_icon: bool,
     taskbar_created_msg: u32,
     wake_msg: u32,
+    hotkeys_registered: Cell<bool>,
     state: Arc<Mutex<TrayMenuState>>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
+}
+
+fn unregister_global_hotkeys(ctx: &TrayContext) {
+    if !ctx.hotkeys_registered.replace(false) {
+        return;
+    }
+    for (id, _, _, _) in GLOBAL_HOTKEYS {
+        unsafe {
+            let _ = UnregisterHotKey(Some(ctx.hwnd), *id);
+        }
+    }
+}
+
+fn sync_global_hotkeys(ctx: &TrayContext) {
+    let want = ctx
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .hotkeys_enabled;
+    if want == ctx.hotkeys_registered.get() {
+        return;
+    }
+    if want {
+        let mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+        for (id, vk, label, _) in GLOBAL_HOTKEYS {
+            if let Err(err) = unsafe { RegisterHotKey(Some(ctx.hwnd), *id, mods, *vk) } {
+                tracing::warn!(hotkey = label, error = %err, "failed to register global hotkey");
+            }
+        }
+        ctx.hotkeys_registered.set(true);
+    } else {
+        unregister_global_hotkeys(ctx);
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -230,6 +295,11 @@ fn show_context_menu(ctx: &TrayContext) {
         },
         snapshot.has_current,
     );
+    append(
+        CMD_SET_LOCK_SCREEN,
+        "将当前壁纸设为锁屏",
+        snapshot.has_current,
+    );
     append(CMD_BLACKLIST_NEXT, "拉黑并换下一张", snapshot.has_current);
     append(
         CMD_TOGGLE_PAUSE,
@@ -266,6 +336,7 @@ fn show_context_menu(ctx: &TrayContext) {
             CMD_NEXT_WALLPAPER => Some(TrayEvent::NextWallpaper),
             CMD_PREV_WALLPAPER => Some(TrayEvent::PrevWallpaper),
             CMD_TOGGLE_FAVORITE => Some(TrayEvent::ToggleFavorite),
+            CMD_SET_LOCK_SCREEN => Some(TrayEvent::SetCurrentAsLockScreen),
             CMD_BLACKLIST_NEXT => Some(TrayEvent::BlacklistAndNext),
             CMD_TOGGLE_PAUSE => Some(TrayEvent::TogglePause),
             CMD_QUIT => Some(TrayEvent::Quit),
@@ -324,7 +395,19 @@ unsafe extern "system" fn tray_wnd_proc(
             update_tray_tip(ctx);
             LRESULT(0)
         }
+        WM_TRAY_UPDATE_HOTKEYS => {
+            sync_global_hotkeys(ctx);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let id = wparam.0 as i32;
+            if let Some((_, _, _, ev)) = GLOBAL_HOTKEYS.iter().find(|(hid, _, _, _)| *hid == id) {
+                (ctx.on_event)(*ev);
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
+            unregister_global_hotkeys(ctx);
             remove_tray_icon(ctx);
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -386,6 +469,7 @@ fn tray_thread_main(
         owns_icon,
         taskbar_created_msg,
         wake_msg,
+        hotkeys_registered: Cell::new(false),
         state,
         on_event,
     });
@@ -424,6 +508,7 @@ fn tray_thread_main(
     };
     ctx.hwnd = hwnd;
     add_tray_icon(&ctx);
+    sync_global_hotkeys(&ctx);
 
     let _ = init_tx.send(Ok(hwnd.0 as isize));
 

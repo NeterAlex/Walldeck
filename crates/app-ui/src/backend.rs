@@ -5,8 +5,8 @@ use app_domain::{
 };
 use app_platform::{
     DesktopWallpaperClient, MonitorInfo, PlatformError, WallpaperFit as PlatformWallpaperFit,
-    WallpaperTarget as PlatformWallpaperTarget, open_url_in_browser, pick_folder_dialog,
-    set_autostart, set_lock_screen_image,
+    WallpaperTarget as PlatformWallpaperTarget, open_path_in_explorer, open_url_in_browser,
+    pick_folder_dialog, reveal_file_in_explorer, set_autostart, set_lock_screen_image,
 };
 use app_store::open_logs_dir;
 
@@ -85,6 +85,14 @@ impl SystemActions for WindowsSystemActions {
 
     fn open_logs_dir(&self, logs_dir: &Path) -> Result<(), AppError> {
         open_logs_dir(logs_dir).map_err(|error| AppError::Store(error.to_string()))
+    }
+
+    fn open_dir(&self, dir: &Path) -> Result<(), AppError> {
+        open_path_in_explorer(dir).map_err(|error| AppError::Platform(error.to_string()))
+    }
+
+    fn reveal_file(&self, path: &Path) -> Result<(), AppError> {
+        reveal_file_in_explorer(path).map_err(|error| AppError::Platform(error.to_string()))
     }
 
     fn open_external_url(&self, url: &str) -> Result<(), AppError> {

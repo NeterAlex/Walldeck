@@ -91,6 +91,7 @@ struct SettingEntry {
 struct SettingSection {
     category: SettingsCategory,
     title: &'static str,
+    header_action: Option<AnyElement>,
     rows: Vec<SettingEntry>,
 }
 
@@ -296,7 +297,12 @@ fn render_stacked_row(
         .into_any_element()
 }
 
-fn render_section_card(title: SharedString, rows: Vec<AnyElement>, tokens: FluentTokens) -> AnyElement {
+fn render_section_card_with_action(
+    title: SharedString,
+    header_action: Option<AnyElement>,
+    rows: Vec<AnyElement>,
+    tokens: FluentTokens,
+) -> AnyElement {
     let mut card = div()
         .w_full()
         .rounded(px(12.0))
@@ -315,20 +321,44 @@ fn render_section_card(title: SharedString, rows: Vec<AnyElement>, tokens: Fluen
         card = card.child(wrapper.child(row));
     }
 
+    let mut heading = div()
+        .w_full()
+        .px_1()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(tokens.muted)
+                .child(title),
+        );
+    if let Some(action) = header_action {
+        heading = heading.child(action);
+    }
+
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(
-            div()
-                .px_1()
-                .text_size(px(12.0))
-                .text_color(tokens.muted)
-                .child(title),
-        )
+        .child(heading)
         .child(card)
         .into_any_element()
+}
+
+fn format_blacklist_label(key: &str) -> (String, String) {
+    let (provider, id) = key.split_once(':').unwrap_or(("other", key));
+    let label = match provider {
+        "bing" | "bing-archive" => "Bing",
+        "wallhaven" => "Wallhaven",
+        "pexels" => "Pexels",
+        "unsplash" => "Unsplash",
+        "local" => "本地图库",
+        other => other,
+    };
+    (label.to_string(), id.to_string())
 }
 
 fn render_segmented_item(
@@ -422,6 +452,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Appearance,
             title: "主题",
+            header_action: None,
             rows: vec![SettingEntry {
                 search_text: "外观 主题 外观模式 浅色 深色 跟随系统 theme light dark system".into(),
                 element: render_row(
@@ -456,6 +487,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Appearance,
             title: "窗口",
+            header_action: None,
             rows: vec![SettingEntry {
                 search_text: "外观 窗口 窗口材质 纯色 mica mica alt acrylic 模糊 透明 backdrop"
                     .into(),
@@ -533,6 +565,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Appearance,
             title: "主题联动",
+            header_action: None,
             rows: sync_rows,
         });
     }
@@ -623,6 +656,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Rotation,
             title: "自动轮换",
+            header_action: None,
             rows: rot_rows,
         });
 
@@ -648,6 +682,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Rotation,
             title: "应用规则",
+            header_action: None,
             rows: vec![
                 SettingEntry {
                     search_text: "轮换 应用规则 全屏 避让 游戏 演示 跳过".into(),
@@ -665,6 +700,21 @@ pub(crate) fn render_settings(
                     ),
                 },
                 SettingEntry {
+                    search_text: "轮换 应用规则 锁屏 同步 自动轮换 切换".into(),
+                    element: render_row(
+                        "icons/lock.svg",
+                        "轮换时同步锁屏壁纸",
+                        "自动切换桌面壁纸后同步更新锁屏",
+                        Switch::new("switch-sync-lock-rotation")
+                            .checked(cfg.sync_lock_screen_with_rotation)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_sync_lock_screen_with_rotation(*checked, cx);
+                            }))
+                            .into_any_element(),
+                        tokens,
+                    ),
+                },
+                SettingEntry {
                     search_text: "轮换 应用规则 默认适应模式 填充 适应 居中 跨屏 拼接".into(),
                     element: render_row(
                         "icons/monitor.svg",
@@ -675,6 +725,70 @@ pub(crate) fn render_settings(
                     ),
                 },
             ],
+        });
+
+        let mut blacklisted: Vec<String> = view
+            .service
+            .snapshot()
+            .state
+            .blacklist
+            .into_iter()
+            .collect();
+        blacklisted.sort();
+        let clear_action = (!blacklisted.is_empty()).then(|| {
+            Button::new("clear-blacklist-btn")
+                .ghost()
+                .small()
+                .label("清空")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_blacklist(cx);
+                }))
+                .into_any_element()
+        });
+        let blacklist_rows = if blacklisted.is_empty() {
+            vec![SettingEntry {
+                search_text: "轮换 黑名单 屏蔽 恢复 暂无".into(),
+                element: render_row(
+                    "icons/ban.svg",
+                    "暂无拉黑壁纸",
+                    "被拉黑的壁纸会在此列出，支持随时恢复",
+                    div().into_any_element(),
+                    tokens,
+                ),
+            }]
+        } else {
+            blacklisted
+                .into_iter()
+                .enumerate()
+                .map(|(idx, key)| {
+                    let (provider, id) = format_blacklist_label(&key);
+                    let key_for_restore = key.clone();
+                    SettingEntry {
+                        search_text: format!("轮换 黑名单 屏蔽 恢复 {provider} {key}"),
+                        element: render_row_with_tooltip(
+                            SharedString::from(format!("blacklist-row-{idx}")),
+                            "icons/ban.svg",
+                            "已拉黑",
+                            format!("{provider} · {id}"),
+                            Button::new(SharedString::from(format!("blacklist-restore-{idx}")))
+                                .outline()
+                                .small()
+                                .label("恢复")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_blacklist_key(&key_for_restore, cx);
+                                }))
+                                .into_any_element(),
+                            tokens,
+                        ),
+                    }
+                })
+                .collect()
+        };
+        sections.push(SettingSection {
+            category: SettingsCategory::Rotation,
+            title: "黑名单",
+            header_action: clear_action,
+            rows: blacklist_rows,
         });
     }
 
@@ -695,49 +809,91 @@ pub(crate) fn render_settings(
                 )
             })
             .collect();
+        let mut wh_rows = vec![
+            SettingEntry {
+                search_text: "图源 wallhaven 默认排序 榜单 热门 最新 随机".into(),
+                element: render_row(
+                    "icons/images.svg",
+                    "默认排序",
+                    "打开 Wallhaven 时的初始列表顺序",
+                    render_segmented_track(wh_sort_items, tokens),
+                    tokens,
+                ),
+            },
+            SettingEntry {
+                search_text: "图源 wallhaven api key 密钥".into(),
+                element: render_stacked_row(
+                    "icons/eye-off.svg",
+                    "API Key（可选）",
+                    "留空仅浏览常规内容",
+                    Some(
+                        Button::new("save-wh-key-btn")
+                            .outline()
+                            .small()
+                            .label("保存")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_wallhaven_key(cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    Input::new(&view.wallhaven_key_input)
+                        .small()
+                        .mask_toggle()
+                        .into_any_element(),
+                    tokens,
+                ),
+            },
+        ];
+        if !cfg.wallhaven_api_key.is_empty() {
+            let purity_bytes = cfg.wallhaven_purity.as_bytes();
+            let purity_items = [(0usize, "SFW"), (1usize, "Sketchy"), (2usize, "NSFW")]
+                .into_iter()
+                .map(|(bit, label)| {
+                    let active = purity_bytes.get(bit).copied() == Some(b'1');
+                    render_segmented_item(
+                        SharedString::from(format!("wh-purity-{bit}")),
+                        label,
+                        active,
+                        tokens,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_wallhaven_purity_bit(bit, cx);
+                        }),
+                    )
+                })
+                .collect();
+            wh_rows.push(SettingEntry {
+                search_text: "图源 wallhaven 分级 purity sfw sketchy nsfw 内容过滤".into(),
+                element: render_row(
+                    "icons/eye.svg",
+                    "内容分级",
+                    "至少保留 1 项；留空 Key 时仅 SFW",
+                    render_segmented_track(purity_items, tokens),
+                    tokens,
+                ),
+            });
+        } else {
+            wh_rows.push(SettingEntry {
+                search_text: "图源 wallhaven 分级 purity sfw sketchy nsfw 内容过滤".into(),
+                element: render_row(
+                    "icons/eye.svg",
+                    "内容分级",
+                    "填写 API Key 后可切换 SFW / Sketchy / NSFW",
+                    div().into_any_element(),
+                    tokens,
+                ),
+            });
+        }
         sections.push(SettingSection {
             category: SettingsCategory::Sources,
             title: "Wallhaven",
-            rows: vec![
-                SettingEntry {
-                    search_text: "图源 wallhaven 默认排序 榜单 热门 最新 随机".into(),
-                    element: render_row(
-                        "icons/images.svg",
-                        "默认排序",
-                        "打开 Wallhaven 时的初始列表顺序",
-                        render_segmented_track(wh_sort_items, tokens),
-                        tokens,
-                    ),
-                },
-                SettingEntry {
-                    search_text: "图源 wallhaven api key 密钥".into(),
-                    element: render_stacked_row(
-                        "icons/eye-off.svg",
-                        "API Key（可选）",
-                        "留空仅浏览常规内容",
-                        Some(
-                            Button::new("save-wh-key-btn")
-                                .outline()
-                                .small()
-                                .label("保存")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save_wallhaven_key(cx);
-                                }))
-                                .into_any_element(),
-                        ),
-                        Input::new(&view.wallhaven_key_input)
-                            .small()
-                            .mask_toggle()
-                            .into_any_element(),
-                        tokens,
-                    ),
-                },
-            ],
+            header_action: None,
+            rows: wh_rows,
         });
 
         sections.push(SettingSection {
             category: SettingsCategory::Sources,
             title: "Pexels",
+            header_action: None,
             rows: vec![SettingEntry {
                 search_text: "图源 pexels api key 密钥 摄影师".into(),
                 element: render_stacked_row(
@@ -766,6 +922,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Sources,
             title: "Unsplash",
+            header_action: None,
             rows: vec![SettingEntry {
                 search_text: "图源 unsplash access key 密钥 署名 下载上报".into(),
                 element: render_stacked_row(
@@ -808,6 +965,7 @@ pub(crate) fn render_settings(
             });
         } else {
             for (idx, folder) in cfg.local_folder_paths.iter().enumerate() {
+                let folder_open = folder.clone();
                 let folder_clone = folder.clone();
                 let path_text = folder.display().to_string();
                 local_rows.push(SettingEntry {
@@ -817,13 +975,29 @@ pub(crate) fn render_settings(
                         "icons/folder.svg",
                         "已添加目录",
                         path_text,
-                        Button::new(SharedString::from(format!("remove-local-dir-{idx}")))
-                            .ghost()
-                            .small()
-                            .label("移除")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_local_folder(&folder_clone, cx);
-                            }))
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("open-local-dir-{idx}")))
+                                    .outline()
+                                    .small()
+                                    .label("打开")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_dir(&folder_open, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("remove-local-dir-{idx}")))
+                                    .ghost()
+                                    .small()
+                                    .label("移除")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_local_folder(&folder_clone, cx);
+                                    })),
+                            )
                             .into_any_element(),
                         tokens,
                     ),
@@ -881,6 +1055,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Local,
             title: "壁纸目录",
+            header_action: None,
             rows: local_rows,
         });
     }
@@ -943,6 +1118,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Network,
             title: "代理",
+            header_action: None,
             rows: net_rows,
         });
     }
@@ -952,6 +1128,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Storage,
             title: "缓存占用",
+            header_action: None,
             rows: vec![SettingEntry {
                 search_text: "存储 缓存 占用 清理缓存 缩略图 原图 内存".into(),
                 element: render_row(
@@ -982,6 +1159,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::Storage,
             title: "容量上限",
+            header_action: None,
             rows: vec![
                 SettingEntry {
                     search_text: "存储 容量上限 缩略图上限 缓存 大小".into(),
@@ -1030,6 +1208,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::System,
             title: "系统",
+            header_action: None,
             rows: vec![
                 SettingEntry {
                     search_text: "系统 开机自启 自启动 登录 启动".into(),
@@ -1041,6 +1220,22 @@ pub(crate) fn render_settings(
                             .checked(cfg.autostart)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.set_autostart(*checked, cx);
+                            }))
+                            .into_any_element(),
+                        tokens,
+                    ),
+                },
+                SettingEntry {
+                    search_text: "系统 全局快捷键 热键 hotkey ctrl alt shift 下一张 上一张 锁屏 收藏"
+                        .into(),
+                    element: render_row(
+                        "icons/sparkles.svg",
+                        "启用全局快捷键",
+                        "Ctrl+Alt+Shift + N/P/L/F（下一张/上一张/锁屏/收藏）",
+                        Switch::new("switch-global-hotkeys")
+                            .checked(cfg.global_hotkeys_enabled)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_global_hotkeys_enabled(*checked, cx);
                             }))
                             .into_any_element(),
                         tokens,
@@ -1073,6 +1268,7 @@ pub(crate) fn render_settings(
         sections.push(SettingSection {
             category: SettingsCategory::About,
             title: "Walldeck",
+            header_action: None,
             rows: vec![
                 SettingEntry {
                     search_text: "关于 版本 walldeck mit 许可证".into(),
@@ -1111,29 +1307,46 @@ pub(crate) fn render_settings(
                 },
             ],
         });
+        let roaming_dir = paths.roaming_dir.clone();
+        let local_dir = paths.local_dir.clone();
         sections.push(SettingSection {
             category: SettingsCategory::About,
             title: "数据位置",
+            header_action: None,
             rows: vec![
                 SettingEntry {
-                    search_text: "关于 数据位置 配置目录 config state appdata".into(),
+                    search_text: "关于 数据位置 配置目录 config state appdata 打开目录".into(),
                     element: render_row_with_tooltip(
                         "about-roaming-row",
                         "icons/settings.svg",
                         "配置与状态",
                         paths.roaming_dir.display().to_string(),
-                        div().into_any_element(),
+                        Button::new("open-roaming-dir-btn")
+                            .outline()
+                            .small()
+                            .label("打开目录")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_dir(&roaming_dir, cx);
+                            }))
+                            .into_any_element(),
                         tokens,
                     ),
                 },
                 SettingEntry {
-                    search_text: "关于 数据位置 缓存 下载目录 localappdata".into(),
+                    search_text: "关于 数据位置 缓存 下载目录 localappdata 打开目录".into(),
                     element: render_row_with_tooltip(
                         "about-local-row",
                         "icons/download.svg",
                         "缓存与下载",
                         paths.local_dir.display().to_string(),
-                        div().into_any_element(),
+                        Button::new("open-local-data-dir-btn")
+                            .outline()
+                            .small()
+                            .label("打开目录")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_dir(&local_dir, cx);
+                            }))
+                            .into_any_element(),
                         tokens,
                     ),
                 },
@@ -1293,7 +1506,12 @@ pub(crate) fn render_settings(
         } else {
             SharedString::from(section.title)
         };
-        content = content.child(render_section_card(heading, matched_rows, tokens));
+        content = content.child(render_section_card_with_action(
+            heading,
+            section.header_action,
+            matched_rows,
+            tokens,
+        ));
     }
 
     if !matched_any {

@@ -79,6 +79,34 @@ pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Opens Windows File Explorer with `path` selected.
+pub fn reveal_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
+    if !path.exists() {
+        return Err(PlatformError::FileNotFound(path.display().to_string()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let abs = std::path::absolute(path)?;
+        let clean = strip_extended_prefix(&abs);
+        if clean.contains('"') {
+            return Err(PlatformError::Win32 {
+                context: "reveal_file_in_explorer",
+                message: "path contains invalid quote character".to_string(),
+            });
+        }
+        // `explorer.exe /select,"path"` requires raw_arg so spaces are preserved properly.
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{clean}\""))
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        open_path_in_explorer(path.parent().unwrap_or(path))
+    }
+}
+
 /// Opens an `http://` or `https://` URL in the user's default browser.
 /// Rejects any other URI scheme for safety.
 pub fn open_url_in_browser(url: &str) -> Result<(), PlatformError> {

@@ -1290,6 +1290,7 @@ impl MainWindow {
         let key = self.wallhaven_key_input.read(cx).value().trim().to_string();
         self.update_config(|c| c.wallhaven_api_key = key, cx);
         self.service.clear_feed_caches();
+        self.pages.remove(&NavTab::Wallhaven);
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
             text: "Wallhaven API Key 已保存".to_string(),
@@ -1338,6 +1339,102 @@ impl MainWindow {
 
     pub(crate) fn set_sync_wallpaper_with_theme(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.update_config(|c| c.sync_wallpaper_with_theme = enabled, cx);
+    }
+
+    pub(crate) fn set_sync_lock_screen_with_rotation(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(|c| c.sync_lock_screen_with_rotation = enabled, cx);
+    }
+
+    pub(crate) fn set_global_hotkeys_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.global_hotkeys_enabled = enabled, cx);
+    }
+
+    pub(crate) fn toggle_wallhaven_purity_bit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let cfg = self.config_snapshot();
+        if cfg.wallhaven_api_key.is_empty() || index >= 3 {
+            return;
+        }
+        let mut bytes = cfg.wallhaven_purity.into_bytes();
+        if bytes.len() != 3 {
+            bytes = b"100".to_vec();
+        }
+        bytes[index] = if bytes[index] == b'1' { b'0' } else { b'1' };
+        if bytes == b"000" {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: "Wallhaven 分级至少需要保留 1 项".to_string(),
+                show_network_actions: false,
+            });
+            cx.notify();
+            return;
+        }
+        let next = String::from_utf8(bytes).unwrap_or_else(|_| "100".to_string());
+        self.update_config(|c| c.wallhaven_purity = next, cx);
+        self.service.clear_feed_caches();
+        self.pages.remove(&NavTab::Wallhaven);
+        if self.active_tab == NavTab::Wallhaven {
+            self.load_tab(NavTab::Wallhaven, 1, false, cx);
+        }
+    }
+
+    pub(crate) fn remove_blacklist_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.remove_blacklist(key) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+        } else {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Info,
+                text: "已从黑名单恢复该壁纸".to_string(),
+                show_network_actions: false,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_blacklist(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.clear_blacklist() {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+        } else {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Info,
+                text: "已清空黑名单".to_string(),
+                show_network_actions: false,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_dir(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.open_dir(path) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reveal_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.reveal_file(path) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
     }
 
     pub(crate) fn save_theme_keywords(&mut self, cx: &mut Context<Self>) {
@@ -1928,12 +2025,36 @@ impl MainWindow {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(tokens.muted)
-                                    .child("当前壁纸"),
-                            )
+                            .child({
+                                let mut row = div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(tokens.muted)
+                                            .child("当前壁纸"),
+                                    );
+                                if let Some(lock) = snapshot.state.lock_screen.as_ref() {
+                                    row = row.child(
+                                        div()
+                                            .id("sidebar-lockscreen-indicator")
+                                            .tooltip(ui_tooltip_text(format!(
+                                                "当前锁屏：{}",
+                                                lock.entry.title
+                                            )))
+                                            .child(
+                                                Icon::default()
+                                                    .path("icons/lock.svg")
+                                                    .xsmall()
+                                                    .text_color(tokens.muted),
+                                            ),
+                                    );
+                                }
+                                row
+                            })
                             .child(
                                 div()
                                     .text_size(px(11.5))

@@ -30,6 +30,7 @@ pub enum AppCommand {
     NextWallpaper,
     PrevWallpaper,
     ToggleFavoriteCurrent,
+    SetCurrentAsLockScreen,
     BlacklistCurrentAndNext,
     TogglePause,
     ConfigChanged,
@@ -63,6 +64,7 @@ pub fn tray_menu_state(service: &ApplicationService) -> TrayMenuState {
         current_favorited,
         has_prev: snapshot.state.can_step_prev(),
         has_current: snapshot.state.current.is_some(),
+        hotkeys_enabled: snapshot.config.global_hotkeys_enabled,
         tooltip: format!("Walldeck — {current_title}"),
     }
 }
@@ -99,6 +101,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                 TrayEvent::NextWallpaper => AppCommand::NextWallpaper,
                 TrayEvent::PrevWallpaper => AppCommand::PrevWallpaper,
                 TrayEvent::ToggleFavorite => AppCommand::ToggleFavoriteCurrent,
+                TrayEvent::SetCurrentAsLockScreen => AppCommand::SetCurrentAsLockScreen,
                 TrayEvent::BlacklistAndNext => AppCommand::BlacklistCurrentAndNext,
                 TrayEvent::TogglePause => AppCommand::TogglePause,
                 TrayEvent::Quit => AppCommand::Quit,
@@ -226,6 +229,61 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                 BannerMessage { kind: BannerKind::Warning, text: "尚未应用壁纸".to_string(), show_network_actions: false }
                             };
                             tray_loop.update_state(tray_menu_state(&service_loop));
+                            notify_open_window(&slot_loop, Some(banner), cx);
+                        }
+                        AppCommand::SetCurrentAsLockScreen => {
+                            let banner = match service_loop.snapshot().state.current {
+                                Some(current) if !current.local_path.is_file() => BannerMessage {
+                                    kind: BannerKind::Warning,
+                                    text: "当前壁纸原图已不存在，请重新应用".to_string(),
+                                    show_network_actions: false,
+                                },
+                                Some(current) => {
+                                    let service = service_loop.clone();
+                                    let title = current.entry.title.clone();
+                                    let result = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            let path = current.local_path;
+                                            let outcome = service.apply_lock_screen(&path)?;
+                                            let mut entry = current.entry;
+                                            entry.local_path = Some(path.clone());
+                                            if let Err(error) = service.record_lock_screen_applied(
+                                                entry,
+                                                path,
+                                                app_domain::now_epoch_secs(),
+                                            ) {
+                                                tracing::error!(%error, "failed to persist lock screen state");
+                                            }
+                                            Ok::<app_domain::LockScreenOutcome, AppError>(outcome)
+                                        })
+                                        .await;
+                                    match result {
+                                        Ok(outcome) => BannerMessage {
+                                            kind: BannerKind::Info,
+                                            text: if outcome.disabled_spotlight {
+                                                format!("已设为锁屏壁纸：{title}（已自动关闭 Windows 聚焦）")
+                                            } else {
+                                                format!("已设为锁屏壁纸：{title}")
+                                            },
+                                            show_network_actions: false,
+                                        },
+                                        Err(error) => {
+                                            tracing::error!(%error, "failed to set current wallpaper as lock screen");
+                                            BannerMessage {
+                                                kind: BannerKind::Error,
+                                                text: error.user_message(),
+                                                show_network_actions: false,
+                                            }
+                                        }
+                                    }
+                                }
+                                None => BannerMessage {
+                                    kind: BannerKind::Warning,
+                                    text: "尚未应用壁纸".to_string(),
+                                    show_network_actions: false,
+                                },
+                            };
                             notify_open_window(&slot_loop, Some(banner), cx);
                         }
                         AppCommand::PrevWallpaper => {
