@@ -847,26 +847,24 @@ impl MainWindow {
                 .spawn(async move {
                     let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
                     let outcome = service.apply_lock_screen(&path)?;
+                    // Persist before hopping back to the UI entity so closing the window
+                    // to tray mid-flight never drops the applied lock screen record.
+                    let mut entry = item_dl.to_entry();
+                    entry.local_path = Some(path.clone());
+                    if let Err(error) =
+                        service.record_lock_screen_applied(entry, path, now_epoch_secs())
+                    {
+                        tracing::error!(%error, "failed to persist lock screen state");
+                    }
                     service.on_wallpaper_applied(&item_dl);
-                    Ok::<(PathBuf, app_domain::LockScreenOutcome), app_core::CoreError>((
-                        path, outcome,
-                    ))
+                    Ok::<app_domain::LockScreenOutcome, app_core::CoreError>(outcome)
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
                 view.lock_screen_applying = false;
                 match res {
-                    Ok((local_path, outcome)) => {
-                        let mut entry = item.to_entry();
-                        entry.local_path = Some(local_path.clone());
-                        if let Err(error) = view.service.record_lock_screen_applied(
-                            entry,
-                            local_path,
-                            now_epoch_secs(),
-                        ) {
-                            tracing::error!(%error, "failed to persist lock screen state");
-                        }
+                    Ok(outcome) => {
                         view.cache_stats = view.service.cache_stats();
                         let text = if outcome.disabled_spotlight {
                             format!("已设为锁屏壁纸：{}（已自动关闭 Windows 聚焦）", item.title)
