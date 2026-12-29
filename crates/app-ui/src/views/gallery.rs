@@ -65,6 +65,8 @@ pub fn render_gallery(
     let show_footer = tab.is_feed() && tab != NavTab::Local;
     let total_rows = row_count + usize::from(show_footer);
     let total_item_count = items_rc.len();
+    let bing_is_searching =
+        tab == NavTab::Bing && !view.active_search_term().trim().is_empty();
     let bing_next_ym = (tab == NavTab::Bing)
         .then(|| view.bing_next_archive_ym())
         .flatten();
@@ -114,7 +116,6 @@ pub fn render_gallery(
                 }
             }
 
-            let flags = this.gallery_flags().clone();
             let mut rows = Vec::with_capacity(range.len());
             for row_ix in range {
                 if row_ix >= row_count {
@@ -124,6 +125,7 @@ pub fn render_gallery(
                         is_loading_more,
                         load_more_error_rc.as_deref(),
                         total_item_count,
+                        bing_is_searching,
                         bing_next_ym,
                         tokens,
                         cx,
@@ -152,10 +154,9 @@ pub fn render_gallery(
                     .gap(px(CARD_GAP_PX));
 
                 for item in slice {
-                    let is_fav = flags.favorite_keys.contains(&item.key);
-                    let is_current = flags.current_key.as_deref() == Some(item.key.as_str());
-                    let is_lock_screen =
-                        flags.lock_screen_key.as_deref() == Some(item.key.as_str());
+                    let is_fav = this.is_favorite(&item.key);
+                    let is_current = this.is_current(&item.key);
+                    let is_lock_screen = this.is_lock_screen(&item.key);
                     row_div = row_div.child(render_card(
                         this,
                         item,
@@ -203,6 +204,7 @@ fn render_footer_row(
     is_loading_more: bool,
     load_more_error: Option<&str>,
     total_item_count: usize,
+    bing_is_searching: bool,
     bing_next_ym: Option<(i32, u32)>,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
@@ -308,7 +310,11 @@ fn render_footer_row(
             .child(label)
     } else {
         let label: SharedString = if tab == NavTab::Bing {
-            "已到达 Bing 归档最早月份（2016 年 3 月）".into()
+            if bing_is_searching {
+                format!("当月共匹配 {total_item_count} 张壁纸").into()
+            } else {
+                "已到达 Bing 归档最早月份（2016 年 3 月）".into()
+            }
         } else {
             format!("已加载全部 {total_item_count} 张壁纸").into()
         };

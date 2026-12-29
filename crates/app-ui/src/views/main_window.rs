@@ -561,10 +561,6 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn gallery_flags(&self) -> &GalleryStateFlags {
-        &self.cached_flags
-    }
-
     pub(crate) fn is_favorite(&self, key: &str) -> bool {
         self.cached_flags.favorite_keys.contains(key)
     }
@@ -1147,12 +1143,15 @@ impl MainWindow {
             return;
         }
         state.auto_load_queued = true;
+        let queued_seq = self.tab_load_seq.get(&tab).copied().unwrap_or(0);
         let entity = cx.entity().clone();
         window.defer(cx, move |_, cx| {
             entity.update(cx, |view, cx| {
                 let p = view.pagination.entry(tab).or_default();
                 p.auto_load_queued = false;
-                if view.active_tab == tab {
+                if view.active_tab == tab
+                    && view.tab_load_seq.get(&tab).copied().unwrap_or(0) == queued_seq
+                {
                     view.load_next_page_for(tab, cx);
                 }
             });
@@ -1343,7 +1342,7 @@ impl MainWindow {
                         if append
                             && let Some((existing, cur_page, has_more)) = view.pages.get_mut(&tab)
                         {
-                            let seen: HashSet<String> = if tab == NavTab::Bing {
+                            let mut seen: HashSet<String> = if tab == NavTab::Bing {
                                 existing
                                     .iter()
                                     .map(|i| {
@@ -1355,7 +1354,6 @@ impl MainWindow {
                             } else {
                                 existing.iter().map(|i| i.key.clone()).collect()
                             };
-                            let mut seen = seen;
                             added_count = 0;
                             for item in feed.items {
                                 let dedup = if tab == NavTab::Bing {
