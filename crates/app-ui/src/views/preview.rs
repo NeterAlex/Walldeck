@@ -19,6 +19,8 @@ pub(crate) fn render_preview_overlay(
     let item = &preview.item;
     let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
+    let is_lock_screen = view.is_lock_screen(&item.key);
+    let is_lock_applying = view.lock_screen_applying;
     let is_downloading = view.is_downloading(&item.key);
     let display_path = preview
         .resolved_original
@@ -72,6 +74,23 @@ pub(crate) fn render_preview_overlay(
                 .text_size(px(11.0))
                 .text_color(rgba(0xeff6ffff))
                 .child("当前壁纸"),
+        );
+    }
+    if is_lock_screen {
+        title_row = title_row.child(
+            div()
+                .id("preview-lockscreen-badge")
+                .test_support()
+                .aria_label("当前锁屏")
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(rgba(0x10b98133))
+                .border_1()
+                .border_color(rgba(0x34d39977))
+                .text_size(px(11.0))
+                .text_color(rgba(0xd1fae5ff))
+                .child("当前锁屏"),
         );
     }
 
@@ -312,6 +331,7 @@ pub(crate) fn render_preview_overlay(
         .child(next_btn);
 
     let item_for_apply = item.clone();
+    let item_for_lock = item.clone();
     let item_for_download = item.clone();
     let item_for_fav = item.clone();
     let source_url = (!item.page_url.is_empty())
@@ -356,6 +376,47 @@ pub(crate) fn render_preview_overlay(
                 }))
                 .child(Icon::default().path("icons/monitor.svg").xsmall())
                 .child("设为壁纸"),
+        )
+        .child(
+            div()
+                .id("preview-lockscreen-btn")
+                .role(Role::Button)
+                .test_support()
+                .aria_label(if is_lock_applying {
+                    "正在设置锁屏"
+                } else {
+                    "设为锁屏"
+                })
+                .h(px(30.0))
+                .px_3()
+                .rounded(px(6.0))
+                .bg(rgba(0x26303bd9))
+                .when(!is_lock_applying, |d| d.hover(|style| style.bg(rgba(0x394653f2))))
+                .opacity(if is_lock_applying { 0.55 } else { 1.0 })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .text_color(rgba(0xf8fafcff))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !is_lock_applying {
+                        this.apply_lock_screen_item(item_for_lock.clone(), cx);
+                    }
+                }))
+                .child(
+                    Icon::default()
+                        .path(if is_lock_applying {
+                            "icons/loader.svg"
+                        } else {
+                            "icons/lock.svg"
+                        })
+                        .xsmall()
+                        .text_color(rgba(0xf8fafcff)),
+                )
+                .child(if is_lock_applying { "设置中…" } else { "设为锁屏" }),
         )
         .child(
             div()

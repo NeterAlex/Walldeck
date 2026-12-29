@@ -38,6 +38,8 @@ pub struct AppState {
     pub history: VecDeque<HistoryRecord>,
     pub blacklist: HashSet<String>,
     pub current: Option<HistoryRecord>,
+    #[serde(default)]
+    pub lock_screen: Option<HistoryRecord>,
     pub history_cursor: Option<usize>,
 }
 
@@ -114,6 +116,20 @@ impl AppState {
         self.history_cursor = Some(0);
     }
 
+    pub fn record_lock_screen(
+        &mut self,
+        entry: WallpaperEntry,
+        local_path: PathBuf,
+        applied_at_epoch_secs: u64,
+    ) {
+        self.lock_screen = Some(HistoryRecord {
+            entry,
+            local_path,
+            target_desc: "锁屏".to_string(),
+            applied_at_epoch_secs,
+        });
+    }
+
     pub fn can_step_prev(&self) -> bool {
         match self.history_cursor {
             Some(index) => index + 1 < self.history.len(),
@@ -150,6 +166,9 @@ impl AppState {
         }
         if let Some(current) = &self.current {
             paths.insert(current.local_path.clone());
+        }
+        if let Some(lock_screen) = &self.lock_screen {
+            paths.insert(lock_screen.local_path.clone());
         }
         paths
     }

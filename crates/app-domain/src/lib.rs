@@ -51,6 +51,11 @@ pub enum WallpaperTarget {
     Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LockScreenOutcome {
+    pub disabled_spotlight: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WallpaperFit {
     Fill,
@@ -195,6 +200,7 @@ pub trait WallpaperPlatform: Send + Sync + 'static {
         path: &Path,
         fit: WallpaperFit,
     ) -> Result<(), AppError>;
+    fn apply_lock_screen(&self, path: &Path) -> Result<LockScreenOutcome, AppError>;
 }
 
 pub trait SystemActions: Send + Sync + 'static {
@@ -215,6 +221,7 @@ pub struct AppPaths {
     pub state_file: PathBuf,
     pub thumbs_dir: PathBuf,
     pub wallpapers_dir: PathBuf,
+    pub lockscreen_dir: PathBuf,
     pub downloads_dir: PathBuf,
     pub logs_dir: PathBuf,
 }
@@ -229,6 +236,7 @@ impl AppPaths {
             state_file: roaming_dir.join("state.json"),
             thumbs_dir: cache_dir.join("thumbs"),
             wallpapers_dir: local_dir.join("wallpapers"),
+            lockscreen_dir: local_dir.join("lockscreen"),
             downloads_dir: local_dir.join("downloads"),
             logs_dir: local_dir.join("logs"),
             roaming_dir,
@@ -242,6 +250,7 @@ impl AppPaths {
             &self.local_dir,
             &self.thumbs_dir,
             &self.wallpapers_dir,
+            &self.lockscreen_dir,
             &self.downloads_dir,
             &self.logs_dir,
         ] {

@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -13,6 +14,9 @@ use crate::CoreError;
 
 const MAX_THUMB_WIDTH: u32 = 640;
 const THUMB_JPEG_QUALITY: u8 = 82;
+const LOCK_SCREEN_JPEG_QUALITY: u8 = 92;
+const LOCK_SCREEN_FILE_PREFIX: &str = "lockscreen_";
+static LOCK_SCREEN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Deterministic 64-bit FNV-1a hex digest used for cache file names.
 pub fn stable_hash_hex(input: &str) -> String {
@@ -242,32 +246,24 @@ impl DiskCache {
     }
 }
 
-fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
+fn write_rgb_jpeg_atomic(
+    rgb: &image::RgbImage,
+    dest: &Path,
+    quality: u8,
+) -> Result<(), CoreError> {
     let parent = dest
         .parent()
-        .ok_or_else(|| CoreError::Decode("thumbnail path has no parent".into()))?;
+        .ok_or_else(|| CoreError::Decode("image path has no parent".into()))?;
     fs::create_dir_all(parent)?;
-
-    let img = image::open(src).map_err(|e| CoreError::Decode(e.to_string()))?;
-    let thumb = if img.width() > MAX_THUMB_WIDTH {
-        let new_h = ((img.height() as f64) * (MAX_THUMB_WIDTH as f64 / img.width() as f64))
-            .round()
-            .max(1.0) as u32;
-        img.resize_exact(MAX_THUMB_WIDTH, new_h, FilterType::Triangle)
-    } else {
-        img
-    };
-    let rgb = thumb.to_rgb8();
-
     let tmp = parent.join(format!(
         ".{}.tmp.{}",
-        dest.file_name().and_then(|s| s.to_str()).unwrap_or("thumb"),
+        dest.file_name().and_then(|s| s.to_str()).unwrap_or("img"),
         std::process::id()
     ));
     let encode_res = (|| -> Result<(), CoreError> {
         let file = File::create(&tmp)?;
         let mut writer = BufWriter::new(file);
-        let mut enc = JpegEncoder::new_with_quality(&mut writer, THUMB_JPEG_QUALITY);
+        let mut enc = JpegEncoder::new_with_quality(&mut writer, quality);
         enc.encode(
             rgb.as_raw(),
             rgb.width(),
@@ -288,6 +284,94 @@ fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
         CoreError::Io(err)
     })?;
     Ok(())
+}
+
+/// Stages a source image into `staging_dir` under a unique filename so Windows
+/// does not treat consecutive lock screen updates as a no-op.
+///
+/// Copies `jpg`/`jpeg`/`png` losslessly with zero re-encoding, and transcodes
+/// `webp` (or unknown formats) to RGB JPEG for universal WIC compatibility.
+pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf, CoreError> {
+    if !src.is_file() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("lock screen source file not found: {}", src.display()),
+        )));
+    }
+    fs::create_dir_all(staging_dir)?;
+
+    let raw_ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let passthrough_ext = match raw_ext.as_deref() {
+        Some("jpg" | "jpeg") => Some("jpg"),
+        Some("png") => Some("png"),
+        _ => None,
+    };
+
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = LOCK_SCREEN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let hash = &stable_hash_hex(&src.to_string_lossy())[..6];
+    let target_ext = passthrough_ext.unwrap_or("jpg");
+    let dest = staging_dir.join(format!(
+        "{LOCK_SCREEN_FILE_PREFIX}{ts_ms}_{seq}_{hash}.{target_ext}"
+    ));
+
+    if passthrough_ext.is_some() {
+        let tmp = staging_dir.join(format!(
+            ".{}.tmp.{}",
+            dest.file_name().and_then(|s| s.to_str()).unwrap_or("lock"),
+            std::process::id()
+        ));
+        if let Err(err) = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, &dest)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(CoreError::Io(err));
+        }
+    } else {
+        let rgb = image::open(src)
+            .map_err(|e| CoreError::Decode(e.to_string()))?
+            .to_rgb8();
+        write_rgb_jpeg_atomic(&rgb, &dest, LOCK_SCREEN_JPEG_QUALITY)?;
+    }
+
+    Ok(dest)
+}
+
+/// Removes previous staged `lockscreen_*` files in `staging_dir`, keeping `keep`.
+pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(staging_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let is_staged = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(LOCK_SCREEN_FILE_PREFIX));
+        if is_staged && entry.metadata().is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
+    let img = image::open(src).map_err(|e| CoreError::Decode(e.to_string()))?;
+    let thumb = if img.width() > MAX_THUMB_WIDTH {
+        let new_h = ((img.height() as f64) * (MAX_THUMB_WIDTH as f64 / img.width() as f64))
+            .round()
+            .max(1.0) as u32;
+        img.resize_exact(MAX_THUMB_WIDTH, new_h, FilterType::Triangle)
+    } else {
+        img
+    };
+    write_rgb_jpeg_atomic(&thumb.to_rgb8(), dest, THUMB_JPEG_QUALITY)
 }
 
 fn touch_file(path: &Path) {

@@ -20,6 +20,12 @@ pub enum PlatformError {
     FileNotFound(String),
     #[error("invalid window handle")]
     InvalidWindowHandle,
+    #[error("lock screen personalization is blocked by Windows policy")]
+    LockScreenPolicyBlocked,
+    #[error("lock screen API is not supported: {0}")]
+    LockScreenUnsupported(&'static str),
+    #[error("lock screen update timed out")]
+    LockScreenTimeout,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -31,6 +37,8 @@ pub mod dwm;
 #[cfg(windows)]
 pub mod instance;
 #[cfg(windows)]
+pub mod lock_screen;
+#[cfg(windows)]
 pub mod registry;
 #[cfg(windows)]
 pub mod tray;
@@ -38,8 +46,8 @@ pub mod tray;
 pub mod wallpaper;
 
 pub use app_domain::{
-    MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget, aspect_label_for,
-    resolution_badge_for, wallhaven_ratio_for,
+    LockScreenOutcome, MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget,
+    aspect_label_for, resolution_badge_for, wallhaven_ratio_for,
 };
 #[cfg(windows)]
 pub use dialog::pick_folder_dialog;
@@ -48,9 +56,14 @@ pub use dwm::{BackdropKind, apply_system_backdrop, set_immersive_dark_mode};
 #[cfg(windows)]
 pub use instance::SingleInstanceGuard;
 #[cfg(windows)]
+pub use lock_screen::{
+    read_lock_screen_original_uri, set_lock_screen_image, strip_extended_prefix,
+};
+#[cfg(windows)]
 pub use registry::{
-    ThemeWatcherGuard, format_autostart_command, is_autostart_enabled, read_apps_use_light_theme,
-    set_autostart, spawn_theme_watcher,
+    ThemeWatcherGuard, format_autostart_command, is_autostart_enabled,
+    is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled, read_apps_use_light_theme,
+    set_autostart, set_lock_screen_spotlight, spawn_theme_watcher,
 };
 #[cfg(windows)]
 pub use tray::{TrayEvent, TrayHandle, TrayMenuState};

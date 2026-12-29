@@ -5,12 +5,14 @@ use std::time::Instant;
 
 use app_domain::{
     AppConfig, AppError, AppPaths, AppState, ConfigRepository, FeedSource, HistoryRecord,
-    MonitorInfo, RotationSource, StateRepository, SystemActions, ThemeTone, WallpaperEntry,
-    WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget, current_year_month,
-    now_epoch_secs,
+    LockScreenOutcome, MonitorInfo, RotationSource, StateRepository, SystemActions, ThemeTone,
+    WallpaperEntry, WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget,
+    current_year_month, now_epoch_secs,
 };
 
-use crate::cache::{CacheStats, DiskCache, EvictionReport};
+use crate::cache::{
+    CacheStats, DiskCache, EvictionReport, cleanup_old_lock_screen_files, stage_lock_screen_image,
+};
 use crate::http::{NetRuntime, ProxyConfig, build_reqwest_client};
 use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
 use crate::provider::bing_archive::extract_ohr_id;
@@ -516,6 +518,27 @@ impl ApplicationService {
         Ok(())
     }
 
+    pub fn record_lock_screen_applied(
+        &self,
+        entry: WallpaperEntry,
+        path: PathBuf,
+        now: u64,
+    ) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        candidate.record_lock_screen(entry, path, now);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        Ok(())
+    }
+
     pub fn step_history(&self, next: bool) -> Result<Option<HistoryRecord>, AppError> {
         let _persistence = self
             .persistence
@@ -584,6 +607,21 @@ impl ApplicationService {
                 WallpaperFitMode::Span => WallpaperFit::Span,
             },
         )
+    }
+
+    pub fn apply_lock_screen(&self, src: &Path) -> Result<LockScreenOutcome, AppError> {
+        let staging_dir = self.snapshot().paths.lockscreen_dir;
+        let staged = stage_lock_screen_image(src, &staging_dir)?;
+        match self.platform.apply_lock_screen(&staged) {
+            Ok(outcome) => {
+                cleanup_old_lock_screen_files(&staging_dir, &staged);
+                Ok(outcome)
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&staged);
+                Err(err)
+            }
+        }
     }
 
     pub fn is_user_busy_fullscreen(&self) -> Result<bool, AppError> {
@@ -933,6 +971,13 @@ mod tests {
                 .unwrap()
                 .push((target, path.to_path_buf(), fit));
             Ok(())
+        }
+
+        fn apply_lock_screen(&self, _path: &Path) -> Result<LockScreenOutcome, AppError> {
+            if *self.fail_apply.lock().unwrap() {
+                return Err(AppError::Platform("apply failed".into()));
+            }
+            Ok(LockScreenOutcome::default())
         }
     }
 

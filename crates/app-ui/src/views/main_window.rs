@@ -206,6 +206,7 @@ pub struct MainWindow {
     pub(crate) thumb_in_flight: HashSet<String>,
     pub(crate) thumb_failed: HashSet<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
+    pub(crate) lock_screen_applying: bool,
     pub(crate) banner: Option<BannerMessage>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
@@ -370,6 +371,7 @@ impl MainWindow {
             thumb_in_flight: HashSet::new(),
             thumb_failed: HashSet::new(),
             downloads_in_flight: HashSet::new(),
+            lock_screen_applying: false,
             banner: None,
             preview: None,
             preview_request_id: 0,
@@ -441,6 +443,15 @@ impl MainWindow {
             .snapshot()
             .state
             .current
+            .as_ref()
+            .is_some_and(|c| c.entry.key == key)
+    }
+
+    pub(crate) fn is_lock_screen(&self, key: &str) -> bool {
+        self.service
+            .snapshot()
+            .state
+            .lock_screen
             .as_ref()
             .is_some_and(|c| c.entry.key == key)
     }
@@ -811,6 +822,81 @@ impl MainWindow {
     pub fn cancel_monitor_picker(&mut self, cx: &mut Context<Self>) {
         self.monitor_picker_item = None;
         cx.notify();
+    }
+
+    pub fn apply_lock_screen_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
+        if self.lock_screen_applying {
+            return;
+        }
+        let snapshot = self.service.snapshot();
+        let limit_bytes = snapshot.config.original_cache_limit_mb * 1024 * 1024;
+        let protected = snapshot.state.protected_paths();
+        let service = self.service.clone();
+        self.lock_screen_applying = true;
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: format!("正在设置锁屏壁纸：{}...", item.title),
+            show_network_actions: false,
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let item_dl = item.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
+                    let outcome = service.apply_lock_screen(&path)?;
+                    service.on_wallpaper_applied(&item_dl);
+                    Ok::<(PathBuf, app_domain::LockScreenOutcome), app_core::CoreError>((
+                        path, outcome,
+                    ))
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.lock_screen_applying = false;
+                match res {
+                    Ok((local_path, outcome)) => {
+                        let mut entry = item.to_entry();
+                        entry.local_path = Some(local_path.clone());
+                        if let Err(error) = view.service.record_lock_screen_applied(
+                            entry,
+                            local_path,
+                            now_epoch_secs(),
+                        ) {
+                            tracing::error!(%error, "failed to persist lock screen state");
+                        }
+                        view.cache_stats = view.service.cache_stats();
+                        let text = if outcome.disabled_spotlight {
+                            format!("已设为锁屏壁纸：{}（已自动关闭 Windows 聚焦）", item.title)
+                        } else {
+                            format!("已设为锁屏壁纸：{}", item.title)
+                        };
+                        view.banner = Some(BannerMessage {
+                            kind: BannerKind::Info,
+                            text,
+                            show_network_actions: false,
+                        });
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to set lock screen wallpaper");
+                        let text = if err.to_string().contains("blocked by Windows policy") {
+                            "系统策略已锁定锁屏壁纸设置，无法修改".to_string()
+                        } else {
+                            err.user_message()
+                        };
+                        view.banner = Some(BannerMessage {
+                            kind: BannerKind::Error,
+                            text,
+                            show_network_actions: err.is_network_or_proxy(),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_preview(

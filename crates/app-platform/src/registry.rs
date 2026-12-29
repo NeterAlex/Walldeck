@@ -3,9 +3,9 @@ use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_NOTIFY_CHANGE_LAST_SET,
-    REG_SZ, RegCloseKey, RegDeleteValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_QUERY_VALUE, KEY_SET_VALUE,
+    REG_DWORD, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+    RegDeleteValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 use windows::core::PCWSTR;
@@ -16,6 +16,12 @@ const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "Walldeck";
 const PERSONALIZE_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
+const LOCK_POLICY_KEY_PATH: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization";
+const NO_CHANGING_LOCK_SCREEN_VALUE: &str = "NoChangingLockScreen";
+const LOCK_SCREEN_POLICY_IMAGE_VALUE: &str = "LockScreenImage";
+const CONTENT_DELIVERY_KEY_PATH: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager";
+const ROTATING_LOCK_SCREEN_VALUE: &str = "RotatingLockScreenEnabled";
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -122,39 +128,166 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
     Ok(())
 }
 
-/// Reads Windows `AppsUseLightTheme` (`true` = light mode, `false` = dark mode).
-/// Defaults to `true` if the registry value cannot be read.
-pub fn read_apps_use_light_theme() -> bool {
-    let subkey = to_wide(PERSONALIZE_KEY_PATH);
-    let value_name = to_wide(APPS_USE_LIGHT_THEME_VALUE);
+fn read_reg_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
+    let subkey_w = to_wide(subkey);
+    let value_w = to_wide(value_name);
     let mut hkey = HKEY::default();
     let status = unsafe {
         RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
+            root,
+            PCWSTR(subkey_w.as_ptr()),
             Some(0),
             KEY_QUERY_VALUE,
             &mut hkey,
         )
     };
     if status.is_err() {
-        return true;
+        return None;
     }
     let _guard = HkeyGuard(hkey);
-    let mut data: u32 = 1;
+    let mut data: u32 = 0;
     let mut size: u32 = size_of::<u32>() as u32;
-    let mut kind = REG_DWORD;
+    let mut kind = REG_VALUE_TYPE::default();
     let status = unsafe {
         RegQueryValueExW(
             hkey,
-            PCWSTR(value_name.as_ptr()),
+            PCWSTR(value_w.as_ptr()),
             None,
             Some(&mut kind),
             Some((&mut data as *mut u32).cast::<u8>()),
             Some(&mut size),
         )
     };
-    if status.is_ok() { data != 0 } else { true }
+    (status.is_ok() && kind == REG_DWORD && size == size_of::<u32>() as u32).then_some(data)
+}
+
+fn read_reg_non_empty_sz(root: HKEY, subkey: &str, value_name: &str) -> bool {
+    let subkey_w = to_wide(subkey);
+    let value_w = to_wide(value_name);
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if status.is_err() {
+        return false;
+    }
+    let _guard = HkeyGuard(hkey);
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut byte_len = 0u32;
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if status.is_err() || (kind != REG_SZ && kind != REG_EXPAND_SZ) || byte_len == 0 {
+        return false;
+    }
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(size_of::<u16>())];
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut byte_len),
+        )
+    };
+    if status.is_err() {
+        return false;
+    }
+    let len_u16 = (byte_len as usize / size_of::<u16>()).min(buf.len());
+    let end = buf[..len_u16]
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(len_u16);
+    !String::from_utf16_lossy(&buf[..end]).trim().is_empty()
+}
+
+/// Returns `true` when enterprise Group Policy or MDM locks the lock screen image.
+pub fn is_lock_screen_policy_blocked() -> bool {
+    read_reg_dword(
+        HKEY_LOCAL_MACHINE,
+        LOCK_POLICY_KEY_PATH,
+        NO_CHANGING_LOCK_SCREEN_VALUE,
+    ) == Some(1)
+        || read_reg_non_empty_sz(
+            HKEY_LOCAL_MACHINE,
+            LOCK_POLICY_KEY_PATH,
+            LOCK_SCREEN_POLICY_IMAGE_VALUE,
+        )
+}
+
+/// Returns `true` when Windows Spotlight rotation is enabled for the lock screen.
+pub fn is_lock_screen_spotlight_enabled() -> bool {
+    read_reg_dword(
+        HKEY_CURRENT_USER,
+        CONTENT_DELIVERY_KEY_PATH,
+        ROTATING_LOCK_SCREEN_VALUE,
+    ) == Some(1)
+}
+
+/// Enables or disables Windows Spotlight lock screen rotation.
+pub fn set_lock_screen_spotlight(enabled: bool) -> Result<(), PlatformError> {
+    let subkey = to_wide(CONTENT_DELIVERY_KEY_PATH);
+    let value_name = to_wide(ROTATING_LOCK_SCREEN_VALUE);
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if status.is_err() {
+        return Err(PlatformError::Win32 {
+            context: "RegOpenKeyExW(ContentDeliveryManager)",
+            message: format!("Win32 error code {}", status.0),
+        });
+    }
+    let _guard = HkeyGuard(hkey);
+    let value: u32 = u32::from(enabled);
+    let status = unsafe {
+        RegSetValueExW(
+            hkey,
+            PCWSTR(value_name.as_ptr()),
+            Some(0),
+            REG_DWORD,
+            Some(&value.to_le_bytes()),
+        )
+    };
+    if status.is_err() {
+        return Err(PlatformError::Win32 {
+            context: "RegSetValueExW(RotatingLockScreenEnabled)",
+            message: format!("Win32 error code {}", status.0),
+        });
+    }
+    Ok(())
+}
+
+/// Reads Windows `AppsUseLightTheme` (`true` = light mode, `false` = dark mode).
+/// Defaults to `true` if the registry value cannot be read.
+pub fn read_apps_use_light_theme() -> bool {
+    read_reg_dword(
+        HKEY_CURRENT_USER,
+        PERSONALIZE_KEY_PATH,
+        APPS_USE_LIGHT_THEME_VALUE,
+    )
+    .map(|v| v != 0)
+    .unwrap_or(true)
 }
 
 /// Watches `AppsUseLightTheme` changes with zero polling via `RegNotifyChangeKeyValue`.

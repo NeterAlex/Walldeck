@@ -27,6 +27,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("icons/images.svg", include_bytes!("../../../assets/icons/images.svg")),
     ("icons/info.svg", include_bytes!("../../../assets/icons/info.svg")),
     ("icons/loader.svg", include_bytes!("../../../assets/icons/loader.svg")),
+    ("icons/lock.svg", include_bytes!("../../../assets/icons/lock.svg")),
     ("icons/minus.svg", include_bytes!("../../../assets/icons/minus.svg")),
     ("icons/monitor.svg", include_bytes!("../../../assets/icons/monitor.svg")),
     ("icons/moon.svg", include_bytes!("../../../assets/icons/moon.svg")),

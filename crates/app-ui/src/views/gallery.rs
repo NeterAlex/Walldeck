@@ -18,7 +18,7 @@ const PANEL_MARGIN_EXPANDED_PX: f32 = 8.0;
 const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
 const CONTENT_PADDING_PX: f32 = 32.0;
 const CARD_GAP_PX: f32 = 12.0;
-const MIN_CARD_WIDTH_PX: f32 = 200.0;
+const MIN_CARD_WIDTH_PX: f32 = 240.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
@@ -43,7 +43,7 @@ pub fn render_gallery(
             .max(MIN_CARD_WIDTH_PX);
     let cols = (((available_w + CARD_GAP_PX) / (MIN_CARD_WIDTH_PX + CARD_GAP_PX)).floor() as usize)
         .clamp(1, 5);
-    let card_w = ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(180.0);
+    let card_w = ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(220.0);
     let aspect = view.target_card_aspect();
     let img_h = (card_w / aspect).round();
 
@@ -219,6 +219,8 @@ fn render_card(
 
     let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
+    let is_lock_screen = view.is_lock_screen(&item.key);
+    let is_lock_applying = view.lock_screen_applying;
     let is_downloading = view.is_downloading(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();
     let badge = match item.resolution_badge() {
@@ -231,6 +233,7 @@ fn render_card(
     let key = item.key.clone();
     let item_for_preview = item.clone();
     let item_for_apply = item.clone();
+    let item_for_lock = item.clone();
     let item_for_download = item.clone();
     let item_for_fav = item.clone();
     let key_for_ban = item.key.clone();
@@ -311,7 +314,7 @@ fn render_card(
         );
     }
 
-    if is_fav || is_current {
+    if is_fav || is_current || is_lock_screen {
         let mut status_pills = div()
             .absolute()
             .top_2()
@@ -331,6 +334,19 @@ fn render_card(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(0xf8fafcff))
                     .child("当前"),
+            );
+        }
+        if is_lock_screen {
+            status_pills = status_pills.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x065f46cc))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xd1fae5ff))
+                    .child("锁屏"),
             );
         }
         if is_fav {
@@ -377,6 +393,7 @@ fn render_card(
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgba(0xf8fafae8))
+            .truncate()
             .child(dims),
     );
     if let Some(author) = item.author_name.clone() {
@@ -518,12 +535,54 @@ fn render_card(
                 .text_color(rgba(0xf8fafaff)),
         );
 
+    let lock_action = div()
+        .id(SharedString::from(format!("lockscreen-{key}")))
+        .role(Role::Button)
+        .test_support()
+        .aria_label(if is_lock_applying {
+            "正在设置锁屏"
+        } else {
+            "设为锁屏"
+        })
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .when(!is_lock_applying, |d| d.hover(|style| style.bg(rgba(0x3f4c5cf2))))
+        .opacity(if is_lock_applying { 0.55 } else { 1.0 })
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip(if is_lock_applying {
+            "正在设置锁屏"
+        } else {
+            "设为锁屏"
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if !is_lock_applying {
+                this.apply_lock_screen_item(item_for_lock.clone(), cx);
+            }
+        }))
+        .child(
+            Icon::default()
+                .path(if is_lock_applying {
+                    "icons/loader.svg"
+                } else {
+                    "icons/lock.svg"
+                })
+                .xsmall()
+                .text_color(rgba(0xf8fafaff)),
+        );
+
     let mut actions = div()
         .flex()
+        .flex_none()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .child(apply)
+        .child(lock_action)
         .child(download_action)
         .child(fav_action)
         .child(ban_action);

@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use app_domain::{AppError, SystemActions, WallpaperFit, WallpaperPlatform, WallpaperTarget};
+use app_domain::{
+    AppError, LockScreenOutcome, SystemActions, WallpaperFit, WallpaperPlatform, WallpaperTarget,
+};
 use app_platform::{
     DesktopWallpaperClient, MonitorInfo, WallpaperFit as PlatformWallpaperFit,
     WallpaperTarget as PlatformWallpaperTarget, open_url_in_browser, pick_folder_dialog,
-    set_autostart,
+    set_autostart, set_lock_screen_image,
 };
 use app_store::open_logs_dir;
 
@@ -52,6 +54,10 @@ impl WallpaperPlatform for WindowsWallpaperPlatform {
         self.wallpaper
             .set_wallpaper(platform_target, path, platform_fit)
             .map_err(|error| AppError::Platform(error.to_string()))
+    }
+
+    fn apply_lock_screen(&self, path: &Path) -> Result<LockScreenOutcome, AppError> {
+        set_lock_screen_image(path).map_err(|error| AppError::Platform(error.to_string()))
     }
 }
 

@@ -8,7 +8,10 @@ pub mod scheduler;
 pub mod theme_sync;
 
 pub use application::{ApplicationService, FeedGateway, RotationRequest, ServiceSnapshot};
-pub use cache::{CacheStats, DiskCache, EvictionReport, stable_hash_hex};
+pub use cache::{
+    CacheStats, DiskCache, EvictionReport, cleanup_old_lock_screen_files, stable_hash_hex,
+    stage_lock_screen_image,
+};
 pub use http::{NetRuntime, ProxyConfig, build_reqwest_client};
 pub use model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 pub use provider::{

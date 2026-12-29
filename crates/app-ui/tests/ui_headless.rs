@@ -7,8 +7,8 @@ use app_core::{
     ProxyConfig, WallpaperItem,
 };
 use app_domain::{
-    AppConfig, AppError, AppPaths, FeedSource, MonitorInfo, SystemActions, WallpaperFit,
-    WallpaperPlatform, WallpaperTarget,
+    AppConfig, AppError, AppPaths, FeedSource, LockScreenOutcome, MonitorInfo, SystemActions,
+    WallpaperFit, WallpaperPlatform, WallpaperTarget,
 };
 use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
@@ -22,6 +22,7 @@ struct FakeBackend {
     bing_items: Vec<WallpaperItem>,
     fail_bing: Mutex<Option<CoreError>>,
     applied: Mutex<Vec<(WallpaperTarget, PathBuf)>>,
+    applied_lock_screens: Mutex<Vec<PathBuf>>,
     applied_hooks: Mutex<Vec<String>>,
     dummy_file: PathBuf,
 }
@@ -37,6 +38,7 @@ impl FakeBackend {
             bing_items,
             fail_bing: Mutex::new(None),
             applied: Mutex::new(Vec::new()),
+            applied_lock_screens: Mutex::new(Vec::new()),
             applied_hooks: Mutex::new(Vec::new()),
             dummy_file,
         }
@@ -48,6 +50,10 @@ impl FakeBackend {
 
     fn applied_calls(&self) -> Vec<(WallpaperTarget, PathBuf)> {
         self.applied.lock().unwrap().clone()
+    }
+
+    fn applied_lock_screen_calls(&self) -> Vec<PathBuf> {
+        self.applied_lock_screens.lock().unwrap().clone()
     }
 
     fn applied_hook_keys(&self) -> Vec<String> {
@@ -118,6 +124,14 @@ impl WallpaperPlatform for FakeBackend {
             .unwrap()
             .push((target, path.to_path_buf()));
         Ok(())
+    }
+
+    fn apply_lock_screen(&self, path: &Path) -> Result<LockScreenOutcome, AppError> {
+        self.applied_lock_screens
+            .lock()
+            .unwrap()
+            .push(path.to_path_buf());
+        Ok(LockScreenOutcome::default())
     }
 }
 
@@ -666,6 +680,7 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
         ],
         dummy,
     ));
+    let backend_check = backend.clone();
     let service = make_service(paths, backend);
 
     cx.update(gpui_kit::init);
@@ -711,6 +726,20 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
         window.press("left", cx);
         assert_eq!(window.find("preview-title").label(), Some("Morning Ridge"));
 
+        // Lock screen button applies directly even on multi-monitor setups (no picker dialog).
+        window.click("preview-lockscreen-btn", cx);
+        assert!(window.try_find("monitor-picker-overlay").is_none());
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("preview-lockscreen-badge").is_some()
+            && !backend_check.applied_lock_screen_calls().is_empty()
+    })
+    .await;
+    assert_eq!(backend_check.applied_lock_screen_calls().len(), 1);
+
+    cx.update_window(handle, |_, window, cx| {
         // Multi-monitor picker opens above preview; Escape closes picker first, then preview.
         window.click("preview-apply-btn", cx);
         assert!(window.try_find("monitor-picker-overlay").is_some());
