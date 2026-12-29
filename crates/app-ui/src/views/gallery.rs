@@ -43,7 +43,8 @@ pub fn render_gallery(
             .max(MIN_CARD_WIDTH_PX);
     let cols = (((available_w + CARD_GAP_PX) / (MIN_CARD_WIDTH_PX + CARD_GAP_PX)).floor() as usize)
         .clamp(1, 5);
-    let card_w = ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(220.0);
+    let card_w =
+        ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(MIN_CARD_WIDTH_PX);
     let aspect = view.target_card_aspect();
     let img_h = (card_w / aspect).round();
 

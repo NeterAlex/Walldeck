@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -271,7 +271,7 @@ fn write_rgb_jpeg_atomic(
             image::ExtendedColorType::Rgb8,
         )
         .map_err(|e| CoreError::Decode(e.to_string()))?;
-        drop(writer);
+        writer.flush()?;
         Ok(())
     })();
 
@@ -284,6 +284,21 @@ fn write_rgb_jpeg_atomic(
         CoreError::Io(err)
     })?;
     Ok(())
+}
+
+fn clear_readonly_if_set(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            // Safe on Windows: clears FILE_ATTRIBUTE_READONLY without changing NTFS ACLs.
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 fn sniff_image_kind(src: &Path) -> Option<&'static str> {
@@ -314,6 +329,9 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
             std::io::ErrorKind::NotFound,
             format!("lock screen source file not found: {}", src.display()),
         )));
+    }
+    if fs::metadata(src)?.len() == 0 {
+        return Err(CoreError::Decode("lock screen source image is empty".into()));
     }
     fs::create_dir_all(staging_dir)?;
 
@@ -350,7 +368,11 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
             dest.file_name().and_then(|s| s.to_str()).unwrap_or("lock"),
             std::process::id()
         ));
-        if let Err(err) = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, &dest)) {
+        if let Err(err) = fs::copy(src, &tmp).and_then(|_| {
+            clear_readonly_if_set(&tmp);
+            fs::rename(&tmp, &dest)
+        }) {
+            clear_readonly_if_set(&tmp);
             let _ = fs::remove_file(&tmp);
             return Err(CoreError::Io(err));
         }
@@ -386,7 +408,11 @@ pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
                 n.starts_with(LOCK_SCREEN_FILE_PREFIX)
                     || (n.starts_with(".lockscreen_") && n.contains(".tmp."))
             });
-        if is_staged_or_tmp && entry.metadata().is_ok_and(|m| m.is_file()) {
+        if is_staged_or_tmp
+            && entry.metadata().is_ok_and(|m| m.is_file())
+            && fs::remove_file(&path).is_err()
+        {
+            clear_readonly_if_set(&path);
             let _ = fs::remove_file(&path);
         }
     }
@@ -542,6 +568,14 @@ mod tests {
         let stale_tmp = staging.join(".lockscreen_old.jpg.tmp.999");
         fs::write(&stale_tmp, b"tmp").unwrap();
 
+        let readonly_src = dir.join("readonly.jpg");
+        fs::write(&readonly_src, b"fakejpg").unwrap();
+        let mut perms = fs::metadata(&readonly_src).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&readonly_src, perms).unwrap();
+        let ro_staged = stage_lock_screen_image(&readonly_src, &staging).unwrap();
+        assert!(!fs::metadata(&ro_staged).unwrap().permissions().readonly());
+
         let first = stage_lock_screen_image(&mislabeled, &staging).unwrap();
         let second = stage_lock_screen_image(&mislabeled, &staging).unwrap();
         assert_ne!(first, second);
@@ -550,9 +584,11 @@ mod tests {
 
         cleanup_old_lock_screen_files(&staging, &second);
         assert!(!first.exists());
+        assert!(!ro_staged.exists());
         assert!(!stale_tmp.exists());
         assert!(second.exists());
 
+        clear_readonly_if_set(&readonly_src);
         let _ = fs::remove_dir_all(&dir);
     }
 }
