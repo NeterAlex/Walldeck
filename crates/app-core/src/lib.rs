@@ -7,7 +7,9 @@ pub mod rate_limit;
 pub mod scheduler;
 pub mod theme_sync;
 
-pub use application::{ApplicationService, FeedGateway, RotationRequest, ServiceSnapshot};
+pub use application::{
+    ApplicationService, FeedGateway, GalleryStateFlags, RotationRequest, ServiceSnapshot,
+};
 pub use cache::{
     CacheStats, DiskCache, EvictionReport, cleanup_old_lock_screen_files, stable_hash_hex,
     stage_lock_screen_image,
@@ -19,6 +21,7 @@ pub use provider::{
     PexelsProvider, UnsplashProvider, WallhavenProvider, WallpaperProvider, clamp_year_month,
     scan_local_folders, shift_year_month,
 };
+pub use provider::bing_archive::extract_ohr_id;
 pub use rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
 pub use scheduler::{RotationScheduler, RotationSkipReason, pick_next_candidate};
 pub use theme_sync::{

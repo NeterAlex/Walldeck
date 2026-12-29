@@ -17,10 +17,13 @@ use gpui_kit::{
     AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
 };
 
+type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send>;
+
 struct FakeBackend {
     monitors: Vec<MonitorInfo>,
     bing_items: Vec<WallpaperItem>,
     fail_bing: Mutex<Option<CoreError>>,
+    wallhaven_handler: Mutex<Option<WallhavenHandler>>,
     applied: Mutex<Vec<(WallpaperTarget, PathBuf)>>,
     applied_lock_screens: Mutex<Vec<PathBuf>>,
     applied_hooks: Mutex<Vec<String>>,
@@ -37,11 +40,19 @@ impl FakeBackend {
             monitors,
             bing_items,
             fail_bing: Mutex::new(None),
+            wallhaven_handler: Mutex::new(None),
             applied: Mutex::new(Vec::new()),
             applied_lock_screens: Mutex::new(Vec::new()),
             applied_hooks: Mutex::new(Vec::new()),
             dummy_file,
         }
+    }
+
+    fn set_wallhaven_handler(
+        &self,
+        handler: impl Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send + 'static,
+    ) {
+        *self.wallhaven_handler.lock().unwrap() = Some(Box::new(handler));
     }
 
     fn set_bing_error(&self, err: CoreError) {
@@ -71,6 +82,13 @@ impl FeedGateway for FakeBackend {
                 self.bing_items.clone()
             }
             FeedSource::Wallhaven => {
+                if let Some(handler) = self.wallhaven_handler.lock().unwrap().as_ref() {
+                    let mut page = handler(query)?;
+                    for item in &mut page.items {
+                        item.local_path = Some(self.dummy_file.clone());
+                    }
+                    return Ok(page);
+                }
                 vec![sample_item("wallhaven", "wh1", "Cyber Dawn", 3840, 2160)]
             }
             FeedSource::Pexels if query.api_key.is_none() => {
@@ -825,6 +843,170 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
         assert!(window.try_find("wh-purity-0").is_none());
     })
     .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn infinite_scroll_appends_pages_handles_error_and_halts_on_empty_delta(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let (root, paths) = make_temp_paths("infinite");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let monitors = vec![MonitorInfo {
+        id: "mon-1".into(),
+        index: 1,
+        width: 1920,
+        height: 1080,
+        left: 0,
+        top: 0,
+        is_primary: true,
+    }];
+    let backend = Arc::new(FakeBackend::new(monitors, Vec::new(), dummy));
+    let req_pages = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let p3_attempts = Arc::new(AtomicU32::new(0));
+    let req_pages_cb = req_pages.clone();
+    let p3_attempts_cb = p3_attempts.clone();
+    backend.set_wallhaven_handler(move |q| {
+        req_pages_cb.lock().unwrap().push(q.page);
+        match q.page {
+            1 => Ok(FeedPage {
+                items: (1..=18)
+                    .map(|i| sample_item("wallhaven", &format!("p1_{i}"), "P1", 3840, 2160))
+                    .collect(),
+                page: 1,
+                has_more: true,
+                from_cache: false,
+            }),
+            2 => Ok(FeedPage {
+                items: (1..=12)
+                    .map(|i| sample_item("wallhaven", &format!("p2_{i}"), "P2", 3840, 2160))
+                    .collect(),
+                page: 2,
+                has_more: true,
+                from_cache: false,
+            }),
+            3 => {
+                let attempt = p3_attempts_cb.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    Err(CoreError::Network("timeout".into()))
+                } else {
+                    // Return only duplicates of page 2 to verify empty-delta halt.
+                    Ok(FeedPage {
+                        items: vec![sample_item("wallhaven", "p2_1", "Dup", 3840, 2160)],
+                        page: 3,
+                        has_more: true,
+                        from_cache: false,
+                    })
+                }
+            }
+            _ => Ok(FeedPage {
+                items: Vec::new(),
+                page: q.page,
+                has_more: false,
+                from_cache: false,
+            }),
+        }
+    });
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("tab-wallhaven", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-wallhaven:p1_1").is_some()
+    })
+    .await;
+
+    // Opening a scrollable page 1 at offset 0 must not auto-fetch page 2 immediately.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(*req_pages.lock().unwrap(), vec![1]);
+
+    // Scroll to bottom to trigger page 2 auto-load seamlessly.
+    view.update(cx, |v, _| {
+        v.scroll_handle(NavTab::Wallhaven).scroll_to_bottom();
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-wallhaven:p2_1").is_some()
+    })
+    .await;
+    assert_eq!(*req_pages.lock().unwrap(), vec![1, 2]);
+
+    // Scroll to bottom again -> page 3 fails, inline retry appears, no auto-retry loop.
+    view.update(cx, |v, _| {
+        v.scroll_handle(NavTab::Wallhaven).scroll_to_bottom();
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("gallery-footer-retry").is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(*req_pages.lock().unwrap(), vec![1, 2, 3]);
+
+    // Retrying returns only duplicates -> halts auto-loading with manual fallback button.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("gallery-footer-retry", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("load-more-btn").is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(*req_pages.lock().unwrap(), vec![1, 2, 3, 3]);
+
+    // Refresh resets pagination cleanly back to page 1.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("toolbar-refresh", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |_, _| {
+        req_pages.lock().unwrap().len() == 5
+    })
+    .await;
+    assert_eq!(*req_pages.lock().unwrap(), vec![1, 2, 3, 3, 1]);
 
     let _ = std::fs::remove_dir_all(&root);
 }

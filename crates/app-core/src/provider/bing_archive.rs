@@ -225,7 +225,7 @@ impl BingArchiveProvider {
     }
 }
 
-pub(crate) fn extract_ohr_id(url: &str) -> Option<&str> {
+pub fn extract_ohr_id(url: &str) -> Option<&str> {
     let after = url.split("OHR.").nth(1)?;
     let end = ["_UHD", "_1920x1080", "_1366x768", ".jpg", "&"]
         .into_iter()

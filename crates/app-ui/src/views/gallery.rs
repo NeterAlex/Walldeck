@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
-use app_core::{WallpaperItem, shift_year_month};
-use app_domain::current_year_month;
+use app_core::WallpaperItem;
 use gpui_kit::base::v_virtual_list;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -19,6 +18,7 @@ const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
 const CONTENT_PADDING_PX: f32 = 32.0;
 const CARD_GAP_PX: f32 = 12.0;
 const MIN_CARD_WIDTH_PX: f32 = 260.0;
+const FOOTER_ROW_HEIGHT_PX: f32 = 56.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
@@ -48,37 +48,98 @@ pub fn render_gallery(
     let aspect = view.target_card_aspect();
     let img_h = (card_w / aspect).round();
 
-    let items = view.visible_items();
-    if items.is_empty() {
-        if view.loading && view.active_tab.is_feed() {
+    let tab = view.active_tab;
+    let items_rc = view.visible_items_rc();
+    if items_rc.is_empty() {
+        if view.is_loading_initial(tab) && tab.is_feed() {
             return render_skeleton_grid(cols, img_h, tokens);
         }
         return render_empty_state(view, tokens, cx);
     }
 
     let row_h = img_h + CARD_GAP_PX;
-    let row_count = items.len().div_ceil(cols);
+    let row_count = items_rc.len().div_ceil(cols);
+    let has_more = view.has_more_for(tab);
+    let is_loading_more = view.is_loading_more(tab);
+    let load_more_error = view.load_more_error(tab).map(str::to_string);
+    let show_footer = tab.is_feed() && tab != NavTab::Local;
+    let total_rows = row_count + usize::from(show_footer);
+    let total_item_count = items_rc.len();
+    let bing_next_ym = (tab == NavTab::Bing)
+        .then(|| view.bing_next_archive_ym())
+        .flatten();
 
-    // Precompute row sizes for `v_virtual_list`.
-    let row_sizes = Rc::new(vec![size(px(available_w), px(row_h)); row_count]);
-    let items_rc = Rc::new(items);
-    let has_more = view.current_has_more();
-    let is_loading = view.loading;
+    // Precompute row sizes for `v_virtual_list` (including trailing status/load-more row).
+    let mut sizes = Vec::with_capacity(total_rows);
+    sizes.resize(row_count, size(px(available_w), px(row_h)));
+    if show_footer {
+        sizes.push(size(px(available_w), px(FOOTER_ROW_HEIGHT_PX)));
+    }
+    let row_sizes = Rc::new(sizes);
+    let total_content_h = row_count as f32 * row_h
+        + if show_footer {
+            FOOTER_ROW_HEIGHT_PX
+        } else {
+            0.0
+        };
+
+    let scroll_handle = view.scroll_handle(tab);
+    let scroll_handle_for_closure = scroll_handle.clone();
+    let load_more_error_rc: Option<Rc<str>> = load_more_error.map(Rc::from);
 
     let list_el = v_virtual_list(
         cx.entity(),
         "gallery-virtual-grid",
         row_sizes,
-        move |this, range, _window, cx| {
+        move |this, range, window, cx| {
+            // `VirtualList::measure_item` probes `0..1` during `request_layout`;
+            // avoid triggering thumbnail fetches or auto-pagination from the probe pass.
+            let is_measure_probe = range.start == 0 && range.end == 1 && total_rows > 1;
+            if !is_measure_probe && show_footer {
+                let base = scroll_handle_for_closure.base_handle();
+                let offset_y = f32::from(base.offset().y);
+                let measured_vp_h = f32::from(base.bounds().size.height);
+                let viewport_h = if measured_vp_h > 0.0 {
+                    measured_vp_h
+                } else {
+                    (f32::from(window.viewport_size().height) - 96.0).max(0.0)
+                };
+                let is_scrollable = viewport_h > 0.0 && total_content_h > viewport_h + 1.0;
+                let remaining_px = total_content_h - viewport_h + offset_y;
+                let trigger_px = (row_h * 1.5).max(280.0);
+                let near_end = range.end >= row_count
+                    || (is_scrollable && remaining_px <= trigger_px);
+                if near_end {
+                    this.queue_auto_load_more(tab, offset_y, is_scrollable, window, cx);
+                }
+            }
+
+            let flags = this.gallery_flags().clone();
             let mut rows = Vec::with_capacity(range.len());
             for row_ix in range {
+                if row_ix >= row_count {
+                    rows.push(render_footer_row(
+                        tab,
+                        has_more,
+                        is_loading_more,
+                        load_more_error_rc.as_deref(),
+                        total_item_count,
+                        bing_next_ym,
+                        tokens,
+                        cx,
+                    ));
+                    continue;
+                }
+
                 let start = row_ix * cols;
                 let end = (start + cols).min(items_rc.len());
                 let slice = &items_rc[start..end];
 
                 // Lazily trigger L2 thumbnail loads ONLY for currently visible rows.
-                for item in slice {
-                    this.request_thumbnail_if_needed(item, cx);
+                if !is_measure_probe {
+                    for item in slice {
+                        this.request_thumbnail_if_needed(item, cx);
+                    }
                 }
 
                 let mut row_div = div()
@@ -91,7 +152,21 @@ pub fn render_gallery(
                     .gap(px(CARD_GAP_PX));
 
                 for item in slice {
-                    row_div = row_div.child(render_card(this, item, card_w, img_h, tokens, cx));
+                    let is_fav = flags.favorite_keys.contains(&item.key);
+                    let is_current = flags.current_key.as_deref() == Some(item.key.as_str());
+                    let is_lock_screen =
+                        flags.lock_screen_key.as_deref() == Some(item.key.as_str());
+                    row_div = row_div.child(render_card(
+                        this,
+                        item,
+                        card_w,
+                        img_h,
+                        is_fav,
+                        is_current,
+                        is_lock_screen,
+                        tokens,
+                        cx,
+                    ));
                 }
                 // Fill trailing empty slots so cards keep uniform widths.
                 for pad in slice.len()..cols {
@@ -103,11 +178,11 @@ pub fn render_gallery(
             rows
         },
     )
-    .track_scroll(&view.gallery_scroll)
+    .track_scroll(&scroll_handle)
     .flex_1()
     .size_full();
 
-    let mut wrapper = div()
+    div()
         .id("gallery-container")
         .flex()
         .flex_col()
@@ -117,37 +192,81 @@ pub fn render_gallery(
         .px_4()
         .pt_2()
         .pb_3()
-        .child(list_el);
+        .child(list_el)
+        .into_any_element()
+}
 
-    if has_more {
-        let btn_label: SharedString = if is_loading {
-            "加载中...".into()
-        } else if view.active_tab == NavTab::Bing {
-            let (prev_y, prev_m) = shift_year_month(
-                view.archive_year,
-                view.archive_month,
-                -1,
-                current_year_month(),
-            );
-            format!("查看 {prev_y} 年 {prev_m} 月").into()
+#[allow(clippy::too_many_arguments)]
+fn render_footer_row(
+    tab: NavTab,
+    has_more: bool,
+    is_loading_more: bool,
+    load_more_error: Option<&str>,
+    total_item_count: usize,
+    bing_next_ym: Option<(i32, u32)>,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let inner = if is_loading_more {
+        let label: SharedString = if let Some((y, m)) = bing_next_ym {
+            format!("正在加载 {y} 年 {m} 月...").into()
         } else {
-            "加载更多".into()
+            "正在加载更多...".into()
         };
-        wrapper = wrapper.child(
-            div().w_full().pt_2().pb_1().flex().justify_center().child(
+        div()
+            .id("gallery-footer-loading")
+            .test_support()
+            .aria_label(label.clone())
+            .h(px(30.0))
+            .px_4()
+            .rounded(px(999.0))
+            .bg(tokens.segment_track)
+            .border_1()
+            .border_color(tokens.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(12.0))
+            .text_color(tokens.muted)
+            .child(
+                Icon::default()
+                    .path("icons/loader.svg")
+                    .xsmall()
+                    .text_color(tokens.muted),
+            )
+            .child(label)
+    } else if let Some(err) = load_more_error {
+        let msg: SharedString = format!("加载失败：{err}").into();
+        div()
+            .id("gallery-footer-error")
+            .test_support()
+            .aria_label(msg.clone())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
                 div()
-                    .id("load-more-btn")
+                    .max_w(px(360.0))
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(tokens.muted)
+                    .child(msg),
+            )
+            .child(
+                div()
+                    .id("gallery-footer-retry")
                     .role(Role::Button)
                     .test_support()
-                    .aria_label(btn_label.clone())
-                    .h(px(30.0))
-                    .px_5()
+                    .aria_label("重试")
+                    .h(px(28.0))
+                    .px_4()
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
                     .border_1()
                     .border_color(tokens.border)
-                    .when(!is_loading, |d| d.hover(|style| style.bg(tokens.hover)))
-                    .opacity(if is_loading { 0.55 } else { 1.0 })
+                    .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -155,16 +274,61 @@ pub fn render_gallery(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !is_loading {
-                            this.load_next_page(cx);
-                        }
+                        this.retry_load_more(tab, cx);
                     }))
-                    .child(btn_label),
-            ),
-        );
-    }
+                    .child("重试"),
+            )
+    } else if has_more {
+        let label: SharedString = if let Some((y, m)) = bing_next_ym {
+            format!("加载 {y} 年 {m} 月").into()
+        } else {
+            "继续加载更多".into()
+        };
+        div()
+            .id("load-more-btn")
+            .role(Role::Button)
+            .test_support()
+            .aria_label(label.clone())
+            .h(px(30.0))
+            .px_5()
+            .rounded(px(999.0))
+            .bg(tokens.segment_track)
+            .border_1()
+            .border_color(tokens.border)
+            .hover(|style| style.bg(tokens.hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(tokens.text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.retry_load_more(tab, cx);
+            }))
+            .child(label)
+    } else {
+        let label: SharedString = if tab == NavTab::Bing {
+            "已到达 Bing 归档最早月份（2016 年 3 月）".into()
+        } else {
+            format!("已加载全部 {total_item_count} 张壁纸").into()
+        };
+        div()
+            .id("gallery-footer-end")
+            .test_support()
+            .aria_label(label.clone())
+            .text_size(px(11.5))
+            .text_color(tokens.muted)
+            .child(label)
+    };
 
-    wrapper.into_any_element()
+    div()
+        .id("gallery-footer-row")
+        .w_full()
+        .h(px(FOOTER_ROW_HEIGHT_PX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(inner)
 }
 
 fn render_skeleton_grid(cols: usize, img_h: f32, tokens: FluentTokens) -> gpui_kit::AnyElement {
@@ -208,19 +372,20 @@ fn render_skeleton_grid(cols: usize, img_h: f32, tokens: FluentTokens) -> gpui_k
     grid.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_card(
     view: &MainWindow,
     item: &WallpaperItem,
     card_w: f32,
     img_h: f32,
+    is_fav: bool,
+    is_current: bool,
+    is_lock_screen: bool,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
-    let is_fav = view.is_favorite(&item.key);
-    let is_current = view.is_current(&item.key);
-    let is_lock_screen = view.is_lock_screen(&item.key);
     let is_lock_applying = view.lock_screen_applying;
     let is_downloading = view.is_downloading(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();

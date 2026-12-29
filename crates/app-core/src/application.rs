@@ -237,8 +237,18 @@ impl FeedGateway for ProviderGateway {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GalleryStateFlags {
+    pub rev: u64,
+    pub favorite_keys: HashSet<String>,
+    pub blacklist_keys: HashSet<String>,
+    pub current_key: Option<String>,
+    pub lock_screen_key: Option<String>,
+}
+
 struct ServiceState {
     snapshot: ServiceSnapshot,
+    state_rev: u64,
 }
 
 pub struct ApplicationService {
@@ -358,6 +368,7 @@ impl ApplicationService {
                     scheduler,
                     rotation_cursor: 0,
                 },
+                state_rev: 1,
             }),
             persistence: Mutex::new(()),
             lock_screen_mu: Mutex::new(()),
@@ -377,6 +388,21 @@ impl ApplicationService {
             .unwrap_or_else(|error| error.into_inner())
             .snapshot
             .clone()
+    }
+
+    pub fn gallery_state_flags_if_changed(&self, known_rev: u64) -> Option<GalleryStateFlags> {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if guard.state_rev == known_rev {
+            return None;
+        }
+        let state = &guard.snapshot.state;
+        Some(GalleryStateFlags {
+            rev: guard.state_rev,
+            favorite_keys: state.favorites.iter().map(|f| f.key.clone()).collect(),
+            blacklist_keys: state.blacklist.clone(),
+            current_key: state.current.as_ref().map(|c| c.entry.key.clone()),
+            lock_screen_key: state.lock_screen.as_ref().map(|c| c.entry.key.clone()),
+        })
     }
 
     pub fn update_config(
@@ -474,6 +500,7 @@ impl ApplicationService {
         self.state_repository.save(&candidate)?;
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(favorite)
     }
 
@@ -490,6 +517,7 @@ impl ApplicationService {
         self.state_repository.save(&candidate)?;
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(())
     }
 
@@ -506,6 +534,7 @@ impl ApplicationService {
         self.state_repository.save(&candidate)?;
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(())
     }
 
@@ -522,6 +551,7 @@ impl ApplicationService {
         self.state_repository.save(&candidate)?;
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(())
     }
 
@@ -596,6 +626,7 @@ impl ApplicationService {
         self.state_repository.save(&candidate)?;
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         if scheduled {
             guard.snapshot.rotation_cursor = guard.snapshot.rotation_cursor.wrapping_add(1);
             guard.snapshot.scheduler.mark_applied(Instant::now());
@@ -621,6 +652,7 @@ impl ApplicationService {
         self.state_repository.save(&candidate)?;
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(())
     }
 
@@ -642,6 +674,7 @@ impl ApplicationService {
             self.state_repository.save(&candidate)?;
             let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
             guard.snapshot.state = candidate;
+            guard.state_rev = guard.state_rev.wrapping_add(1);
         }
         Ok(record)
     }
