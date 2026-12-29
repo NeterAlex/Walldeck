@@ -244,6 +244,7 @@ struct ServiceState {
 pub struct ApplicationService {
     state: Mutex<ServiceState>,
     persistence: Mutex<()>,
+    lock_screen_mu: Mutex<()>,
     config_repository: Arc<dyn ConfigRepository>,
     state_repository: Arc<dyn StateRepository>,
     platform: Arc<dyn WallpaperPlatform>,
@@ -359,6 +360,7 @@ impl ApplicationService {
                 },
             }),
             persistence: Mutex::new(()),
+            lock_screen_mu: Mutex::new(()),
             config_repository,
             state_repository,
             platform,
@@ -610,6 +612,10 @@ impl ApplicationService {
     }
 
     pub fn apply_lock_screen(&self, src: &Path) -> Result<LockScreenOutcome, AppError> {
+        let _guard = self
+            .lock_screen_mu
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let staging_dir = self.snapshot().paths.lockscreen_dir;
         let staged = stage_lock_screen_image(src, &staging_dir)?;
         match self.platform.apply_lock_screen(&staged) {

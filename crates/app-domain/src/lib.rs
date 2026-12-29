@@ -125,6 +125,12 @@ pub enum AppError {
     Io(#[from] std::io::Error),
     #[error("store error: {0}")]
     Store(String),
+    #[error("lock screen personalization is blocked by Windows policy")]
+    LockScreenPolicyBlocked,
+    #[error("lock screen update timed out")]
+    LockScreenTimeout,
+    #[error("lock screen API is not supported: {0}")]
+    LockScreenUnsupported(String),
     #[error("platform error: {0}")]
     Platform(String),
     #[error("no matching wallpapers available")]
@@ -160,6 +166,11 @@ impl AppError {
             Self::Decode(message) => format!("数据或图片解析失败：{message}"),
             Self::Io(error) => format!("本地文件读写失败：{error}"),
             Self::Store(error) => format!("存储异常：{error}"),
+            Self::LockScreenPolicyBlocked => "系统策略已锁定锁屏壁纸设置，无法修改".to_string(),
+            Self::LockScreenTimeout => "设置锁屏壁纸超时，请稍后重试".to_string(),
+            Self::LockScreenUnsupported(message) => {
+                format!("当前环境不支持设置锁屏壁纸：{message}")
+            }
             Self::Platform(message) => format!("系统接口调用失败：{message}"),
             Self::EmptyFeed => "当前筛选条件下没有找到合适的壁纸".to_string(),
             Self::FullscreenBusy => "全屏应用运行中，已暂缓自动轮换".to_string(),

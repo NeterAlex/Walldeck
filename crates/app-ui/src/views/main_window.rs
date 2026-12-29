@@ -881,14 +881,9 @@ impl MainWindow {
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "failed to set lock screen wallpaper");
-                        let text = if err.to_string().contains("blocked by Windows policy") {
-                            "系统策略已锁定锁屏壁纸设置，无法修改".to_string()
-                        } else {
-                            err.user_message()
-                        };
                         view.banner = Some(BannerMessage {
                             kind: BannerKind::Error,
-                            text,
+                            text: err.user_message(),
                             show_network_actions: err.is_network_or_proxy(),
                         });
                     }

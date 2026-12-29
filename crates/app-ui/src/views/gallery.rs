@@ -18,7 +18,7 @@ const PANEL_MARGIN_EXPANDED_PX: f32 = 8.0;
 const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
 const CONTENT_PADDING_PX: f32 = 32.0;
 const CARD_GAP_PX: f32 = 12.0;
-const MIN_CARD_WIDTH_PX: f32 = 240.0;
+const MIN_CARD_WIDTH_PX: f32 = 260.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
@@ -374,7 +374,7 @@ fn render_card(
         .right_0()
         .bottom_0()
         .h(px(48.0))
-        .px(px(10.0))
+        .px(px(8.0))
         .bg(gpui_kit::linear_gradient(
             180.0,
             gpui_kit::linear_color_stop(rgba(0x090b1000), 0.0),
@@ -384,7 +384,7 @@ fn render_card(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .opacity(0.0)
         .group_hover("wallpaper-card", |style| style.opacity(1.0));
 
@@ -580,7 +580,7 @@ fn render_card(
         .flex_none()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(3.0))
         .child(apply)
         .child(lock_action)
         .child(download_action)

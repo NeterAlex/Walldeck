@@ -2,6 +2,7 @@
 //!
 //! All Shell COM (`IDesktopWallpaper`) operations are isolated onto a dedicated
 //! STA thread (`COINIT_APARTMENTTHREADED`) and exposed via message passing.
+//! WinRT `LockScreen` updates run on short-lived MTA threads to avoid deadlocks.
 
 use std::path::Path;
 

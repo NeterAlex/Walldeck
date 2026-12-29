@@ -26,11 +26,15 @@ use crate::registry::{
 
 const LOCK_SCREEN_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Strips the Windows extended-length verbatim path prefix (`\\?\`) rejected by
-/// `StorageFile::GetFileFromPathAsync`.
+/// Strips Windows extended-length verbatim prefixes (`\\?\` and `\\?\UNC\`)
+/// rejected by `StorageFile::GetFileFromPathAsync`.
 pub fn strip_extended_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    }
 }
 
 /// Applies `path` as the current user's Windows lock screen image.
@@ -47,6 +51,9 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
         return Err(PlatformError::LockScreenPolicyBlocked);
     }
 
+    let abs_path = std::path::absolute(path)?;
+    let clean_path = strip_extended_prefix(&abs_path);
+
     let disabled_spotlight = if is_lock_screen_spotlight_enabled() {
         set_lock_screen_spotlight(false)?;
         true
@@ -54,7 +61,6 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
         false
     };
 
-    let clean_path = strip_extended_prefix(path);
     if let Err(err) = run_on_mta_thread(move || set_lock_screen_on_mta(&clean_path)) {
         if disabled_spotlight {
             let _ = set_lock_screen_spotlight(true);
@@ -176,6 +182,10 @@ mod tests {
         assert_eq!(
             strip_extended_prefix(Path::new(r"\\?\C:\Users\demo\lock.jpg")),
             r"C:\Users\demo\lock.jpg"
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\UNC\server\share\lock.jpg")),
+            r"\\server\share\lock.jpg"
         );
         assert_eq!(
             strip_extended_prefix(Path::new(r"C:\Users\demo\lock.jpg")),

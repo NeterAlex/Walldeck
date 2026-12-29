@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -286,11 +286,28 @@ fn write_rgb_jpeg_atomic(
     Ok(())
 }
 
+fn sniff_image_kind(src: &Path) -> Option<&'static str> {
+    let mut buf = [0u8; 12];
+    let mut file = File::open(src).ok()?;
+    let n = file.read(&mut buf).ok()?;
+    let head = &buf[..n];
+    if head.len() >= 3 && head[..3] == [0xFF, 0xD8, 0xFF] {
+        Some("jpg")
+    } else if head.len() >= 8 && head[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+        Some("png")
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
 /// Stages a source image into `staging_dir` under a unique filename so Windows
 /// does not treat consecutive lock screen updates as a no-op.
 ///
 /// Copies `jpg`/`jpeg`/`png` losslessly with zero re-encoding, and transcodes
-/// `webp` (or unknown formats) to RGB JPEG for universal WIC compatibility.
+/// `webp` (including WebP bytes mislabeled as `.jpg`) or unknown formats to RGB
+/// JPEG for universal WIC compatibility.
 pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf, CoreError> {
     if !src.is_file() {
         return Err(CoreError::Io(std::io::Error::new(
@@ -300,14 +317,20 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
     }
     fs::create_dir_all(staging_dir)?;
 
+    let sniffed = sniff_image_kind(src);
     let raw_ext = src
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    let passthrough_ext = match raw_ext.as_deref() {
-        Some("jpg" | "jpeg") => Some("jpg"),
+    let passthrough_ext = match sniffed {
+        Some("jpg") => Some("jpg"),
         Some("png") => Some("png"),
-        _ => None,
+        Some("webp") => None,
+        _ => match raw_ext.as_deref() {
+            Some("jpg" | "jpeg") => Some("jpg"),
+            Some("png") => Some("png"),
+            _ => None,
+        },
     };
 
     let ts_ms = SystemTime::now()
@@ -332,30 +355,38 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
             return Err(CoreError::Io(err));
         }
     } else {
-        let rgb = image::open(src)
+        let img = image::ImageReader::open(src)
             .map_err(|e| CoreError::Decode(e.to_string()))?
-            .to_rgb8();
-        write_rgb_jpeg_atomic(&rgb, &dest, LOCK_SCREEN_JPEG_QUALITY)?;
+            .with_guessed_format()
+            .map_err(|e| CoreError::Decode(e.to_string()))?
+            .decode()
+            .map_err(|e| CoreError::Decode(e.to_string()))?;
+        write_rgb_jpeg_atomic(&img.to_rgb8(), &dest, LOCK_SCREEN_JPEG_QUALITY)?;
     }
 
     Ok(dest)
 }
 
-/// Removes previous staged `lockscreen_*` files in `staging_dir`, keeping `keep`.
+/// Removes previous staged `lockscreen_*` files and leftover `.lockscreen_*.tmp.*`
+/// files in `staging_dir`, keeping `keep`.
 pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
     let Ok(entries) = fs::read_dir(staging_dir) else {
         return;
     };
+    let keep_name = keep.file_name();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == keep {
+        let name = path.file_name();
+        if name == keep_name {
             continue;
         }
-        let is_staged = path
-            .file_name()
+        let is_staged_or_tmp = name
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(LOCK_SCREEN_FILE_PREFIX));
-        if is_staged && entry.metadata().is_ok_and(|m| m.is_file()) {
+            .is_some_and(|n| {
+                n.starts_with(LOCK_SCREEN_FILE_PREFIX)
+                    || (n.starts_with(".lockscreen_") && n.contains(".tmp."))
+            });
+        if is_staged_or_tmp && entry.metadata().is_ok_and(|m| m.is_file()) {
             let _ = fs::remove_file(&path);
         }
     }
@@ -492,6 +523,35 @@ mod tests {
         assert!(p1.exists(), "protected favorite must remain");
         assert!(!p2.exists(), "oldest unprotected file must be evicted");
         assert!(p3.exists(), "newer file must remain");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_mislabeled_webp_as_jpeg_and_cleans_old_and_tmp_files() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("walldeck_lock_stage_{nanos}"));
+        let staging = dir.join("lockscreen");
+        fs::create_dir_all(&staging).unwrap();
+
+        // Write valid WebP bytes under a deceptive `.jpg` extension.
+        let mislabeled = dir.join("fake.jpg");
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10, 120, 220]))
+            .save_with_format(&mislabeled, image::ImageFormat::WebP)
+            .unwrap();
+        let stale_tmp = staging.join(".lockscreen_old.jpg.tmp.999");
+        fs::write(&stale_tmp, b"tmp").unwrap();
+
+        let first = stage_lock_screen_image(&mislabeled, &staging).unwrap();
+        let second = stage_lock_screen_image(&mislabeled, &staging).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(sniff_image_kind(&second), Some("jpg"));
+
+        cleanup_old_lock_screen_files(&staging, &second);
+        assert!(!first.exists());
+        assert!(!stale_tmp.exists());
+        assert!(second.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

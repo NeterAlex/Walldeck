@@ -4,7 +4,7 @@ use app_domain::{
     AppError, LockScreenOutcome, SystemActions, WallpaperFit, WallpaperPlatform, WallpaperTarget,
 };
 use app_platform::{
-    DesktopWallpaperClient, MonitorInfo, WallpaperFit as PlatformWallpaperFit,
+    DesktopWallpaperClient, MonitorInfo, PlatformError, WallpaperFit as PlatformWallpaperFit,
     WallpaperTarget as PlatformWallpaperTarget, open_url_in_browser, pick_folder_dialog,
     set_autostart, set_lock_screen_image,
 };
@@ -57,7 +57,14 @@ impl WallpaperPlatform for WindowsWallpaperPlatform {
     }
 
     fn apply_lock_screen(&self, path: &Path) -> Result<LockScreenOutcome, AppError> {
-        set_lock_screen_image(path).map_err(|error| AppError::Platform(error.to_string()))
+        set_lock_screen_image(path).map_err(|error| match error {
+            PlatformError::LockScreenPolicyBlocked => AppError::LockScreenPolicyBlocked,
+            PlatformError::LockScreenTimeout => AppError::LockScreenTimeout,
+            PlatformError::LockScreenUnsupported(reason) => {
+                AppError::LockScreenUnsupported(reason.to_string())
+            }
+            other => AppError::Platform(other.to_string()),
+        })
     }
 }
 
