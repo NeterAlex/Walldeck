@@ -273,6 +273,21 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
             window.find("active-tab-title").label(),
             Some(NavTab::Wallhaven.label())
         );
+        // Context-aware filter popover + active chips + Escape priority.
+        window.click("toolbar-filter-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("filter-popover-panel").is_some());
+        assert!(window.try_find("filter-cat-0").is_some());
+        assert!(window.try_find("filter-color-0").is_some());
+        window.click("filter-color-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("active-filter-chips").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("filter-popover-panel").is_none());
+        window.click("active-chips-reset-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("active-filter-chips").is_none());
 
         window.click("tab-local", cx);
         assert_eq!(
@@ -295,6 +310,11 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
             window.find("active-tab-title").label(),
             Some(NavTab::Favorites.label())
         );
+        window.click("toolbar-filter-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("filter-col-src-All").is_some());
+        assert!(window.try_find("filter-color-0").is_none());
+        window.press("escape", cx);
 
         window.click("tab-history", cx);
         assert_eq!(

@@ -103,8 +103,19 @@ impl WallhavenProvider {
             // Strictly SFW when browsing without a BYOK API key.
             "100"
         };
+        let categories = if query.categories.len() == 3
+            && query
+                .categories
+                .bytes()
+                .all(|byte| byte == b'0' || byte == b'1')
+            && query.categories != "000"
+        {
+            query.categories.as_str()
+        } else {
+            "111"
+        };
         let mut url = format!(
-            "{}/api/v1/search?categories=111&purity={purity}&sorting={}&page={}",
+            "{}/api/v1/search?categories={categories}&purity={purity}&sorting={}&page={}",
             self.base_url,
             query.sorting.as_api_param(),
             query.page.max(1)
@@ -117,6 +128,9 @@ impl WallhavenProvider {
         {
             url.push_str(&format!("&ratios={}", encode_query_component(ratio.trim())));
         }
+        if let Some(color) = query.color {
+            url.push_str(&format!("&colors={}", color.wallhaven_hex()));
+        }
         let kw = query.keyword.trim();
         let tone_kw = if kw.is_empty() {
             query.theme_tone.map(|t| t.effective_keyword("", ""))
@@ -128,9 +142,8 @@ impl WallhavenProvider {
         } else if let Some(tk) = tone_kw {
             url.push_str(&format!("&q={}", encode_query_component(tk)));
         }
-        if query.sorting == app_domain::WallhavenSorting::Toplist && kw.is_empty() && tone_kw.is_none()
-        {
-            url.push_str("&topRange=1M");
+        if query.sorting == app_domain::WallhavenSorting::Toplist {
+            url.push_str(&format!("&topRange={}", query.top_range.as_api_param()));
         }
         url
     }

@@ -224,7 +224,352 @@ pub trait SystemActions: Send + Sync + 'static {
 }
 
 pub const MAX_HISTORY_LEN: usize = 50;
+pub const MAX_RECENT_SEARCHES: usize = 8;
 pub const APP_DIR_NAME: &str = "Walldeck";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ResolutionTier {
+    Any,
+    #[default]
+    MatchPrimary,
+    Qhd2k,
+    Uhd4k,
+}
+
+impl ResolutionTier {
+    pub const ALL: &'static [Self] = &[Self::Any, Self::MatchPrimary, Self::Qhd2k, Self::Uhd4k];
+    pub const COLLECTION_ALL: &'static [Self] = &[Self::Any, Self::Qhd2k, Self::Uhd4k];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "不限",
+            Self::MatchPrimary => "主屏",
+            Self::Qhd2k => "2K+",
+            Self::Uhd4k => "4K+",
+        }
+    }
+
+    pub fn min_dims(self, primary: Option<&MonitorInfo>) -> (u32, u32) {
+        match self {
+            Self::Any => (0, 0),
+            Self::MatchPrimary => primary.map(|m| (m.width, m.height)).unwrap_or((0, 0)),
+            Self::Qhd2k => (2560, 1440),
+            Self::Uhd4k => (3840, 2160),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OrientationFilter {
+    #[default]
+    Landscape,
+    Portrait,
+    Any,
+}
+
+impl OrientationFilter {
+    pub const ALL: &'static [Self] = &[Self::Landscape, Self::Portrait, Self::Any];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Landscape => "横屏",
+            Self::Portrait => "竖屏",
+            Self::Any => "全部",
+        }
+    }
+
+    pub fn api_param(self) -> Option<&'static str> {
+        match self {
+            Self::Landscape => Some("landscape"),
+            Self::Portrait => Some("portrait"),
+            Self::Any => None,
+        }
+    }
+
+    pub fn matches_dims(self, width: u32, height: u32) -> bool {
+        match self {
+            Self::Landscape => width >= height,
+            Self::Portrait => height > width,
+            Self::Any => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AspectFilter {
+    Any,
+    #[default]
+    Primary,
+    R16x9,
+    R16x10,
+    R21x9,
+    R32x9,
+    R9x16,
+}
+
+impl AspectFilter {
+    pub const ALL: &'static [Self] = &[
+        Self::Primary,
+        Self::Any,
+        Self::R16x9,
+        Self::R16x10,
+        Self::R21x9,
+        Self::R32x9,
+        Self::R9x16,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Primary => "主屏",
+            Self::Any => "不限",
+            Self::R16x9 => "16:9",
+            Self::R16x10 => "16:10",
+            Self::R21x9 => "21:9",
+            Self::R32x9 => "32:9",
+            Self::R9x16 => "9:16",
+        }
+    }
+
+    pub fn wallhaven_ratio(self, primary: Option<&MonitorInfo>) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::Primary => primary.map(MonitorInfo::wallhaven_ratio),
+            Self::R16x9 => Some("16x9"),
+            Self::R16x10 => Some("16x10"),
+            Self::R21x9 => Some("21x9"),
+            Self::R32x9 => Some("32x9"),
+            Self::R9x16 => Some("9x16"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WallhavenTopRange {
+    Day1,
+    Day3,
+    Week1,
+    #[default]
+    Month1,
+    Month3,
+    Month6,
+    Year1,
+}
+
+impl WallhavenTopRange {
+    pub const ALL: &'static [Self] = &[
+        Self::Day1,
+        Self::Day3,
+        Self::Week1,
+        Self::Month1,
+        Self::Month3,
+        Self::Month6,
+        Self::Year1,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day1 => "1天",
+            Self::Day3 => "3天",
+            Self::Week1 => "1周",
+            Self::Month1 => "1月",
+            Self::Month3 => "3月",
+            Self::Month6 => "6月",
+            Self::Year1 => "1年",
+        }
+    }
+
+    pub fn as_api_param(self) -> &'static str {
+        match self {
+            Self::Day1 => "1d",
+            Self::Day3 => "3d",
+            Self::Week1 => "1w",
+            Self::Month1 => "1M",
+            Self::Month3 => "3M",
+            Self::Month6 => "6M",
+            Self::Year1 => "1y",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UnsplashOrder {
+    #[default]
+    Relevant,
+    Latest,
+}
+
+impl UnsplashOrder {
+    pub const ALL: &'static [Self] = &[Self::Relevant, Self::Latest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Relevant => "相关",
+            Self::Latest => "最新",
+        }
+    }
+
+    pub fn as_api_param(self) -> &'static str {
+        match self {
+            Self::Relevant => "relevant",
+            Self::Latest => "latest",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LocalSortMode {
+    #[default]
+    Newest,
+    Name,
+    Resolution,
+}
+
+impl LocalSortMode {
+    pub const ALL: &'static [Self] = &[Self::Newest, Self::Name, Self::Resolution];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Newest => "最新",
+            Self::Name => "名称",
+            Self::Resolution => "分辨率",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CollectionSortMode {
+    #[default]
+    Recent,
+    Resolution,
+}
+
+impl CollectionSortMode {
+    pub const ALL: &'static [Self] = &[Self::Recent, Self::Resolution];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => "最近",
+            Self::Resolution => "分辨率",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorSwatch {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+    Brown,
+    Black,
+    Gray,
+    White,
+}
+
+impl ColorSwatch {
+    pub const ALL: &'static [Self] = &[
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Teal,
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+        Self::Brown,
+        Self::Black,
+        Self::Gray,
+        Self::White,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Red => "红色",
+            Self::Orange => "橙色",
+            Self::Yellow => "黄色",
+            Self::Green => "绿色",
+            Self::Teal => "青色",
+            Self::Blue => "蓝色",
+            Self::Purple => "紫色",
+            Self::Pink => "粉色",
+            Self::Brown => "棕色",
+            Self::Black => "黑色",
+            Self::Gray => "灰色",
+            Self::White => "白色",
+        }
+    }
+
+    pub fn preview_rgba(self) -> u32 {
+        match self {
+            Self::Red => 0xdc2626ff,
+            Self::Orange => 0xf97316ff,
+            Self::Yellow => 0xeab308ff,
+            Self::Green => 0x22c55eff,
+            Self::Teal => 0x14b8a6ff,
+            Self::Blue => 0x2563ebff,
+            Self::Purple => 0x7c3aedff,
+            Self::Pink => 0xec4899ff,
+            Self::Brown => 0x92400eff,
+            Self::Black => 0x18181bff,
+            Self::Gray => 0x71717aff,
+            Self::White => 0xf8fafcff,
+        }
+    }
+
+    pub fn wallhaven_hex(self) -> &'static str {
+        match self {
+            Self::Red => "cc0000",
+            Self::Orange => "ff6600",
+            Self::Yellow => "ffcc33",
+            Self::Green => "77cc33",
+            Self::Teal => "009999",
+            Self::Blue => "0066cc",
+            Self::Purple => "663399",
+            Self::Pink => "cc33cc",
+            Self::Brown => "996633",
+            Self::Black => "000000",
+            Self::Gray => "999999",
+            Self::White => "ffffff",
+        }
+    }
+
+    pub fn pexels_color(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Teal => "turquoise",
+            Self::Blue => "blue",
+            Self::Purple => "violet",
+            Self::Pink => "pink",
+            Self::Brown => "brown",
+            Self::Black => "black",
+            Self::Gray => "gray",
+            Self::White => "white",
+        }
+    }
+
+    pub fn unsplash_color(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange | Self::Brown => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Teal => "teal",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+            Self::Pink => "magenta",
+            Self::Black => "black",
+            Self::Gray => "black_and_white",
+            Self::White => "white",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {

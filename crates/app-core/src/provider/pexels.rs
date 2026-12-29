@@ -148,14 +148,25 @@ impl PexelsProvider {
                 .map(|t| t.effective_keyword("", "").to_string())
         };
 
-        let url = if force_search || effective_kw.is_some() {
-            let q = effective_kw.unwrap_or_else(|| "landscape wallpaper".to_string());
-            format!(
-                "{}/v1/search?query={}&orientation=landscape&per_page=24&page={}",
+        let needs_search = force_search
+            || effective_kw.is_some()
+            || query.color.is_some()
+            || query.orientation == app_domain::OrientationFilter::Portrait;
+        let url = if needs_search {
+            let q = effective_kw.unwrap_or_else(|| "wallpaper".to_string());
+            let mut u = format!(
+                "{}/v1/search?query={}&per_page=24&page={}",
                 self.base_url,
                 encode_query_component(&q),
                 query.page.max(1)
-            )
+            );
+            if let Some(orientation) = query.orientation.api_param() {
+                u.push_str(&format!("&orientation={orientation}"));
+            }
+            if let Some(color) = query.color {
+                u.push_str(&format!("&color={}", color.pexels_color()));
+            }
+            u
         } else {
             format!(
                 "{}/v1/curated?per_page=24&page={}",
@@ -168,7 +179,7 @@ impl PexelsProvider {
         let mut items: Vec<WallpaperItem> = resp
             .photos
             .into_iter()
-            .filter(|p| p.width >= p.height)
+            .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
                 (query.min_width == 0 || p.width >= query.min_width)
                     && (query.min_height == 0 || p.height >= query.min_height)

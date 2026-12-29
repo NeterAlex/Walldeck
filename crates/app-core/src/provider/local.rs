@@ -1,11 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
-use crate::cache::stable_hash_hex;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
-use crate::provider::{BoxFuture, WallpaperProvider};
+use app_domain::{LocalSortMode, OrientationFilter};
+
 use crate::CoreError;
+use crate::cache::stable_hash_hex;
+use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
+use crate::provider::{BoxFuture, WallpaperProvider};
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_FILES: usize = 5000;
@@ -33,11 +36,17 @@ impl LocalFolderProvider {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        scan_local_folders(
-            &folders,
+        let scoped: Vec<PathBuf> = match &query.local_folder {
+            Some(selected) if folders.iter().any(|f| f == selected) => vec![selected.clone()],
+            Some(_) => Vec::new(),
+            None => folders,
+        };
+        scan_local_folders_with_options(
+            &scoped,
             query.min_width,
             query.min_height,
-            true,
+            query.orientation,
+            query.local_sort,
             &query.keyword,
         )
     }
@@ -85,6 +94,29 @@ pub fn scan_local_folders(
     landscape_only: bool,
     keyword: &str,
 ) -> Vec<WallpaperItem> {
+    let orientation = if landscape_only {
+        OrientationFilter::Landscape
+    } else {
+        OrientationFilter::Any
+    };
+    scan_local_folders_with_options(
+        folders,
+        min_width,
+        min_height,
+        orientation,
+        LocalSortMode::Name,
+        keyword,
+    )
+}
+
+pub fn scan_local_folders_with_options(
+    folders: &[PathBuf],
+    min_width: u32,
+    min_height: u32,
+    orientation: OrientationFilter,
+    sort: LocalSortMode,
+    keyword: &str,
+) -> Vec<WallpaperItem> {
     let mut files = Vec::new();
     for folder in folders {
         if folder.is_dir() {
@@ -94,8 +126,7 @@ pub fn scan_local_folders(
     files.sort();
     files.dedup();
 
-    let kw = keyword.trim().to_ascii_lowercase();
-    let mut items = Vec::new();
+    let mut entries: Vec<(WallpaperItem, SystemTime)> = Vec::new();
 
     for path in files {
         let Some(ext) = supported_ext(&path) else {
@@ -106,13 +137,13 @@ pub fn scan_local_folders(
             .and_then(|s| s.to_str())
             .unwrap_or("本地壁纸")
             .to_string();
-        if !kw.is_empty() && !title.to_ascii_lowercase().contains(&kw) {
+        if !matches_all_terms(&title, keyword) {
             continue;
         }
         let Ok((width, height)) = image::image_dimensions(&path) else {
             continue;
         };
-        if landscape_only && width < height {
+        if !orientation.matches_dims(width, height) {
             continue;
         }
         if min_width > 0 && width < min_width {
@@ -121,29 +152,49 @@ pub fn scan_local_folders(
         if min_height > 0 && height < min_height {
             continue;
         }
+        let mtime = if sort == LocalSortMode::Newest {
+            fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        } else {
+            SystemTime::UNIX_EPOCH
+        };
         let normalized = path.to_string_lossy().to_ascii_lowercase();
         let id = stable_hash_hex(&normalized);
-        items.push(WallpaperItem {
-            key: format!("local:{id}"),
-            provider_id: "local".to_string(),
-            id,
-            title,
-            width,
-            height,
-            thumb_url: String::new(),
-            full_url: String::new(),
-            fallback_full_url: None,
-            page_url: String::new(),
-            local_path: Some(path),
-            category: Some("本地图库".to_string()),
-            file_ext: ext.to_string(),
-            author_name: None,
-            author_url: None,
-            download_location: None,
-        });
+        entries.push((
+            WallpaperItem {
+                key: format!("local:{id}"),
+                provider_id: "local".to_string(),
+                id,
+                title,
+                width,
+                height,
+                thumb_url: String::new(),
+                full_url: String::new(),
+                fallback_full_url: None,
+                page_url: String::new(),
+                local_path: Some(path),
+                category: Some("本地图库".to_string()),
+                file_ext: ext.to_string(),
+                author_name: None,
+                author_url: None,
+                download_location: None,
+            },
+            mtime,
+        ));
     }
 
-    items
+    match sort {
+        LocalSortMode::Newest => entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title))),
+        LocalSortMode::Name => entries.sort_by_cached_key(|a| a.0.title.to_lowercase()),
+        LocalSortMode::Resolution => entries.sort_by(|a, b| {
+            let area_a = u64::from(a.0.width) * u64::from(a.0.height);
+            let area_b = u64::from(b.0.width) * u64::from(b.0.height);
+            area_b.cmp(&area_a).then_with(|| a.0.title.cmp(&b.0.title))
+        }),
+    }
+
+    entries.into_iter().map(|(item, _)| item).collect()
 }
 
 impl WallpaperProvider for LocalFolderProvider {

@@ -1,11 +1,22 @@
 use std::path::PathBuf;
 
 use app_domain::{
-    MonitorInfo, WallhavenSorting, WallpaperEntry, aspect_label_for, now_epoch_secs,
-    resolution_badge_for,
+    ColorSwatch, LocalSortMode, MonitorInfo, OrientationFilter, UnsplashOrder, WallhavenSorting,
+    WallhavenTopRange, WallpaperEntry, aspect_label_for, now_epoch_secs, resolution_badge_for,
 };
 
 use crate::theme_sync::ThemeTone;
+
+/// Case-insensitive Unicode multi-term AND matcher used across local, Bing,
+/// favorites, and history filtering.
+pub fn matches_all_terms(haystack: &str, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = haystack.to_lowercase();
+    q.split_whitespace().all(|term| hay.contains(term))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WallpaperItem {
@@ -117,6 +128,13 @@ pub struct FeedQuery {
     pub ratio: Option<String>,
     pub sorting: WallhavenSorting,
     pub purity: String,
+    pub categories: String,
+    pub top_range: WallhavenTopRange,
+    pub color: Option<ColorSwatch>,
+    pub orientation: OrientationFilter,
+    pub unsplash_order: UnsplashOrder,
+    pub local_sort: LocalSortMode,
+    pub local_folder: Option<PathBuf>,
     pub api_key: Option<String>,
     pub collections_only: bool,
     pub theme_tone: Option<ThemeTone>,
@@ -134,6 +152,13 @@ impl Default for FeedQuery {
             ratio: None,
             sorting: WallhavenSorting::Toplist,
             purity: "100".to_string(),
+            categories: "111".to_string(),
+            top_range: WallhavenTopRange::Month1,
+            color: None,
+            orientation: OrientationFilter::Landscape,
+            unsplash_order: UnsplashOrder::Relevant,
+            local_sort: LocalSortMode::Newest,
+            local_folder: None,
             api_key: None,
             collections_only: false,
             theme_tone: None,
@@ -155,14 +180,19 @@ impl FeedQuery {
 
     pub fn cache_key(&self, provider_id: &str) -> String {
         format!(
-            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
-            self.keyword.trim().to_ascii_lowercase(),
+            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|pu={}|cat={}|tr={}|c={}|o={}|uo={}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
+            self.keyword.trim().to_lowercase(),
             self.page.max(1),
             self.min_width,
             self.min_height,
             self.ratio.as_deref().unwrap_or(""),
             self.sorting.as_api_param(),
             self.purity,
+            self.categories,
+            self.top_range.as_api_param(),
+            self.color.map(ColorSwatch::wallhaven_hex).unwrap_or(""),
+            self.orientation.api_param().unwrap_or("any"),
+            self.unsplash_order.as_api_param(),
             self.collections_only,
             self.api_key.as_deref().is_some_and(|k| !k.is_empty()),
             self.theme_tone,
@@ -186,4 +216,37 @@ pub struct DownloadSource {
     pub fallback_url: Option<String>,
     pub local_path: Option<PathBuf>,
     pub ext: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_all_terms_supports_unicode_and_multiword() {
+        assert!(matches_all_terms("阿尔卑斯雪山与星空之夜", "雪山 星空"));
+        assert!(matches_all_terms("Minimal Dark Forest", "forest minimal"));
+        assert!(!matches_all_terms("Minimal Dark Forest", "forest ocean"));
+        assert!(matches_all_terms("anything", "   "));
+    }
+
+    #[test]
+    fn cache_key_distinguishes_all_filter_dimensions() {
+        let base = FeedQuery::default();
+        let mut with_cat = base.clone();
+        with_cat.categories = "010".into();
+        let mut with_color = base.clone();
+        with_color.color = Some(ColorSwatch::Blue);
+        let mut with_range = base.clone();
+        with_range.top_range = WallhavenTopRange::Week1;
+        let mut with_ori = base.clone();
+        with_ori.orientation = OrientationFilter::Portrait;
+        let mut with_order = base.clone();
+        with_order.unsplash_order = UnsplashOrder::Latest;
+
+        let k_base = base.cache_key("wallhaven");
+        for other in [with_cat, with_color, with_range, with_ori, with_order] {
+            assert_ne!(k_base, other.cache_key("wallhaven"));
+        }
+    }
 }

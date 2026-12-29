@@ -13,7 +13,7 @@ pub use cache::{
     stage_lock_screen_image,
 };
 pub use http::{NetRuntime, ProxyConfig, build_reqwest_client};
-pub use model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
+pub use model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
 pub use provider::{
     BING_ARCHIVE_MIN_YM, BingArchiveProvider, BingProvider, BoxFuture, LocalFolderProvider,
     PexelsProvider, UnsplashProvider, WallhavenProvider, WallpaperProvider, clamp_year_month,

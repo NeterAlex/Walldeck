@@ -1,3 +1,4 @@
+pub mod filters;
 pub mod gallery;
 pub mod main_window;
 pub mod monitor_picker;

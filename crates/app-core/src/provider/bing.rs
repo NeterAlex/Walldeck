@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
+use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
 use crate::provider::{BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
 use crate::CoreError;
@@ -156,10 +156,9 @@ impl BingProvider {
         let page = query.page.max(1);
         let idx = if page <= 1 { 0 } else { 7 };
         let (entries, from_cache) = self.fetch_entries(idx).await?;
-        let kw = query.keyword.trim().to_lowercase();
         let items: Vec<WallpaperItem> = entries
             .into_iter()
-            .filter(|entry| kw.is_empty() || entry.search_text.contains(&kw))
+            .filter(|entry| matches_all_terms(&entry.search_text, &query.keyword))
             .map(|entry| entry.item)
             .collect();
 

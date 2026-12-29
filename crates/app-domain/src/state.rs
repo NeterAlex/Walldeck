@@ -40,6 +40,8 @@ pub struct AppState {
     pub current: Option<HistoryRecord>,
     #[serde(default)]
     pub lock_screen: Option<HistoryRecord>,
+    #[serde(default)]
+    pub recent_searches: Vec<String>,
     pub history_cursor: Option<usize>,
 }
 
@@ -55,6 +57,29 @@ impl AppState {
                 Some(index.min(self.history.len() - 1))
             }
         });
+        self.recent_searches.truncate(super::MAX_RECENT_SEARCHES);
+    }
+
+    pub fn push_recent_search(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lower = trimmed.to_lowercase();
+        self.recent_searches
+            .retain(|existing| existing.to_lowercase() != lower);
+        self.recent_searches.insert(0, trimmed.to_string());
+        self.recent_searches.truncate(super::MAX_RECENT_SEARCHES);
+    }
+
+    pub fn remove_recent_search(&mut self, query: &str) {
+        let lower = query.trim().to_lowercase();
+        self.recent_searches
+            .retain(|existing| existing.to_lowercase() != lower);
+    }
+
+    pub fn clear_recent_searches(&mut self) {
+        self.recent_searches.clear();
     }
 
     pub fn is_favorite(&self, key: &str) -> bool {

@@ -525,6 +525,57 @@ impl ApplicationService {
         Ok(())
     }
 
+    pub fn push_recent_search(&self, query: &str) -> Result<(), AppError> {
+        if query.trim().is_empty() {
+            return Ok(());
+        }
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        candidate.push_recent_search(query);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        Ok(())
+    }
+
+    pub fn remove_recent_search(&self, query: &str) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        candidate.remove_recent_search(query);
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        Ok(())
+    }
+
+    pub fn clear_recent_searches(&self) -> Result<(), AppError> {
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        candidate.clear_recent_searches();
+        self.state_repository.save(&candidate)?;
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.snapshot.state = candidate;
+        Ok(())
+    }
+
     pub fn record_applied(
         &self,
         entry: WallpaperEntry,

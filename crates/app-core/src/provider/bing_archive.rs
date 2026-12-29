@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
+use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
 use crate::provider::{BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
 
@@ -211,10 +211,9 @@ impl BingArchiveProvider {
             _ => max_ym,
         };
         let (entries, from_cache) = self.fetch_month(requested.0, requested.1).await?;
-        let kw = query.keyword.trim().to_lowercase();
         let items: Vec<WallpaperItem> = entries
             .into_iter()
-            .filter(|entry| kw.is_empty() || entry.search_text.contains(&kw))
+            .filter(|entry| matches_all_terms(&entry.search_text, &query.keyword))
             .map(|entry| entry.item)
             .collect();
         Ok(FeedPage {

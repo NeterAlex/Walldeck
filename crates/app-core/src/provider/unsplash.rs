@@ -184,7 +184,7 @@ impl UnsplashProvider {
     fn map_photos(photos: Vec<UnsplashPhoto>, query: &FeedQuery) -> Vec<WallpaperItem> {
         photos
             .into_iter()
-            .filter(|p| p.width >= p.height)
+            .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
                 (query.min_width == 0 || p.width >= query.min_width)
                     && (query.min_height == 0 || p.height >= query.min_height)
@@ -253,13 +253,24 @@ impl UnsplashProvider {
         };
 
         let page = query.page.max(1);
-        let feed = if force_search || effective_kw.is_some() {
-            let q = effective_kw.unwrap_or_else(|| "landscape wallpaper".to_string());
-            let url = format!(
-                "{}/search/photos?query={}&orientation=landscape&per_page=24&page={page}",
+        let needs_search = force_search
+            || effective_kw.is_some()
+            || query.color.is_some()
+            || query.orientation == app_domain::OrientationFilter::Portrait;
+        let feed = if needs_search {
+            let q = effective_kw.unwrap_or_else(|| "wallpaper".to_string());
+            let mut url = format!(
+                "{}/search/photos?query={}&per_page=24&page={page}&order_by={}",
                 self.base_url,
-                encode_query_component(&q)
+                encode_query_component(&q),
+                query.unsplash_order.as_api_param()
             );
+            if let Some(orientation) = query.orientation.api_param() {
+                url.push_str(&format!("&orientation={orientation}"));
+            }
+            if let Some(color) = query.color {
+                url.push_str(&format!("&color={}", color.unsplash_color()));
+            }
             let bytes = self.get_bytes_with_backoff(&url, api_key).await?;
             let resp: UnsplashSearchResponse =
                 serde_json::from_slice(&bytes).map_err(|e| CoreError::Decode(e.to_string()))?;
@@ -271,10 +282,11 @@ impl UnsplashProvider {
                 from_cache: false,
             }
         } else {
-            let url = format!(
-                "{}/photos?per_page=24&page={page}&order_by=popular",
-                self.base_url
-            );
+            let order = match query.unsplash_order {
+                app_domain::UnsplashOrder::Latest => "latest",
+                app_domain::UnsplashOrder::Relevant => "popular",
+            };
+            let url = format!("{}/photos?per_page=24&page={page}&order_by={order}", self.base_url);
             let bytes = self.get_bytes_with_backoff(&url, api_key).await?;
             let photos: Vec<UnsplashPhoto> =
                 serde_json::from_slice(&bytes).map_err(|e| CoreError::Decode(e.to_string()))?;
