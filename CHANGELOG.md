@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0](https://github.com/NeterAlex/Walldeck/compare/v0.6.0...v0.7.0) (2026-12-29)
+
+
+### ✨ 新功能
+
+* add blacklist UI, lock screen sync, tray hotkeys, purity toggles, and explorer reveal ([f5780a1](https://github.com/NeterAlex/Walldeck/commit/f5780a180996b6a4dccc39c33dc7baef59537084))
+* add contextual filter popover, search suggestions, active chips, and provider filters ([9ef4619](https://github.com/NeterAlex/Walldeck/commit/9ef46191f2f7e3d5221041004467f1846c6274a4))
+* add smooth infinite scroll with per-tab pagination, Bing archive append, and snapshot caching ([02f8bf0](https://github.com/NeterAlex/Walldeck/commit/02f8bf01c83198a82e15a20e0b4b29a47b655e5f))
+
+
+### 🐛 问题修复
+
+* drop per-frame flag clones, guard deferred auto-load, and refine Bing search footer ([fe2c493](https://github.com/NeterAlex/Walldeck/commit/fe2c49330b0ec1f75ed18f352e5674cca065becc))
+* handle portrait resolution filtering, Wallhaven palette hexes, popover layout, and empty states ([a66ed9d](https://github.com/NeterAlex/Walldeck/commit/a66ed9d29f4e5a91f7bb219174af564710c2c7a8))
+* surface hotkey conflicts, validate explorer dir, and detach tray lock screen ([49b2e9f](https://github.com/NeterAlex/Walldeck/commit/49b2e9ffa04ca4fadc0a2a592c05534402858c5b))
+
 ## [0.6.0](https://github.com/NeterAlex/Walldeck/compare/v0.5.1...v0.6.0) (2026-12-29)
 
 
