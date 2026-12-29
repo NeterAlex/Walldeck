@@ -1274,7 +1274,10 @@ impl MainWindow {
             NavTab::Unsplash => {
                 (!cfg.unsplash_access_key.is_empty()).then_some(cfg.unsplash_access_key)
             }
-            _ => (!cfg.wallhaven_api_key.is_empty()).then_some(cfg.wallhaven_api_key),
+            NavTab::Wallhaven => {
+                (!cfg.wallhaven_api_key.is_empty()).then_some(cfg.wallhaven_api_key)
+            }
+            _ => None,
         };
         query
     }

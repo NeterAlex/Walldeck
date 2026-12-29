@@ -18,6 +18,7 @@ const THUMB_JPEG_QUALITY: u8 = 82;
 const LOCK_SCREEN_JPEG_QUALITY: u8 = 92;
 const LOCK_SCREEN_FILE_PREFIX: &str = "lockscreen_";
 static LOCK_SCREEN_SEQ: AtomicU64 = AtomicU64::new(0);
+static THUMB_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Deterministic 64-bit FNV-1a hex digest used for cache file names.
 pub fn stable_hash_hex(input: &str) -> String {
@@ -118,9 +119,10 @@ impl DiskCache {
         } else if !item.thumb_url.is_empty() {
             let url = item.thumb_url.clone();
             let fallback = item.fallback_full_url.clone();
+            let seq = THUMB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
             let tmp_src = self
                 .thumbs_dir
-                .join(format!(".{}.dl.tmp", stable_hash_hex(&item.key)));
+                .join(format!(".{}.dl.tmp.{seq}", stable_hash_hex(&item.key)));
             let tmp_dl = tmp_src.clone();
             let net_clone = net.clone();
             let res =
@@ -143,7 +145,7 @@ impl DiskCache {
                     if let Some(fb) = fallback {
                         let tmp_fb = self
                             .thumbs_dir
-                            .join(format!(".{}.fb.tmp", stable_hash_hex(&item.key)));
+                            .join(format!(".{}.fb.tmp.{seq}", stable_hash_hex(&item.key)));
                         let tmp_clone = tmp_fb.clone();
                         let net_clone = net.clone();
                         let fb_res = net.block_on(async move {
@@ -274,8 +276,9 @@ fn write_rgb_jpeg_atomic(
         .parent()
         .ok_or_else(|| CoreError::Decode("image path has no parent".into()))?;
     fs::create_dir_all(parent)?;
+    let seq = THUMB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{seq}",
         dest.file_name().and_then(|s| s.to_str()).unwrap_or("img"),
         std::process::id()
     ));
@@ -438,7 +441,12 @@ pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
 }
 
 fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
-    let img = image::open(src).map_err(|e| CoreError::Decode(e.to_string()))?;
+    let img = image::ImageReader::open(src)
+        .map_err(|e| CoreError::Decode(e.to_string()))?
+        .with_guessed_format()
+        .map_err(|e| CoreError::Decode(e.to_string()))?
+        .decode()
+        .map_err(|e| CoreError::Decode(e.to_string()))?;
     let thumb = if img.width() > MAX_THUMB_WIDTH {
         let new_h = ((img.height() as f64) * (MAX_THUMB_WIDTH as f64 / img.width() as f64))
             .round()

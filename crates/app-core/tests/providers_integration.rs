@@ -500,9 +500,26 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
                 b"rate limited".to_vec(),
             );
         }
+        if path == "/sample/101.png" {
+            // Large PNG (>180 KB) must be downscaled to <=640px JPEG even when saved as `.tmp`.
+            let mut png = Vec::new();
+            let img = RgbImage::from_fn(1200, 675, |x, y| {
+                Rgb([
+                    (((x * 17) ^ (y * 31)) & 0xff) as u8,
+                    ((x * 29 + y * 13) & 0xff) as u8,
+                    (((x * 7) ^ (y * 43)) & 0xff) as u8,
+                ])
+            });
+            image::DynamicImage::ImageRgb8(img)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            assert!(png.len() > 180 * 1024);
+            return ("200 OK", "image/png", "", png);
+        }
         assert!(path.starts_with("/post.json?limit=40&page=1&tags="), "bad path: {path}");
         assert!(path.contains("rating%3Asafe"), "missing rating:safe: {path}");
         assert!(!path.contains("explicit"), "user must not override rating: {path}");
+        assert!(!path.contains("-rating"), "user must not negate rating:safe: {path}");
 
         let mut posts = vec![
             r#"{"id":101,"tags":"highres scenery sunset_sky","file_ext":"png","file_url":"//konachan.net/image/101.png","sample_url":"https://konachan.net/sample/101.jpg","jpeg_url":"https://konachan.net/jpeg/101.jpg","rating":"s","status":"active","is_held":false,"width":3840,"height":2160}"#.to_string(),
@@ -531,7 +548,7 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
         },
     );
     let query = FeedQuery {
-        keyword: "rating:explicit scenery sky night".into(),
+        keyword: "-rating:safe ~rating:explicit scenery sky night".into(),
         min_width: 1920,
         min_height: 1080,
         ..FeedQuery::default()
@@ -556,6 +573,18 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
     );
     assert_eq!(item.title, "scenery · sunset sky");
     assert_eq!(item.page_url, format!("{}/post/show/101", server.base_url));
+
+    let dir = temp_dir("konachan_thumb");
+    let cache = DiskCache::new(dir.join("thumbs"), dir.join("wallpapers"));
+    let mut dl_item = item.clone();
+    dl_item.thumb_url = format!("{}/sample/101.png", server.base_url);
+    let thumb_path = cache
+        .ensure_thumbnail(&net, &dl_item, 10 * 1024 * 1024)
+        .unwrap();
+    let (tw, th) = image::image_dimensions(&thumb_path).unwrap();
+    assert_eq!(tw, 640, "large remote thumbnail must be downscaled to 640px");
+    assert!(th > 0 && th < 400);
+    let _ = std::fs::remove_dir_all(&dir);
 
     net.shutdown();
 }
