@@ -207,7 +207,7 @@ fn make_temp_paths(label: &str) -> (PathBuf, AppPaths) {
     let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
     paths.ensure_dirs().unwrap();
     let dummy = paths.wallpapers_dir.join("dummy.jpg");
-    std::fs::write(&dummy, b"img").unwrap();
+    std::fs::write(&dummy, include_bytes!("../../../assets/walldeck-32.png")).unwrap();
     (root, paths)
 }
 
