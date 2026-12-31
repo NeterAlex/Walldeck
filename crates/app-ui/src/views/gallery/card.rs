@@ -68,6 +68,7 @@ pub(super) fn render_card(
                     .h_full()
                     .object_fit(ObjectFit::Cover),
             )
+            .into_any_element()
     } else if thumb_failed {
         div()
             .id(SharedString::from(format!("thumb-failed-{id_key}")))
@@ -94,6 +95,7 @@ pub(super) fn render_card(
                     .text_color(tokens.muted)
                     .child("缩略图加载失败"),
             )
+            .into_any_element()
     } else {
         div()
             .relative()
@@ -105,6 +107,7 @@ pub(super) fn render_card(
             .items_center()
             .justify_center()
             .child(Icon::new(IconName::Loader).small().text_color(tokens.muted))
+            .into_any_element()
     };
 
     let apply_id = SharedString::from(format!("apply-{id_key}"));

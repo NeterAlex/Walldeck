@@ -869,9 +869,9 @@ mod tests {
 
         cx.update(|cx| {
             let v = view.read(cx);
-            assert!(v.wallhaven_key_input.read(cx).is_masked());
-            assert!(v.pexels_key_input.read(cx).is_masked());
-            assert!(v.unsplash_key_input.read(cx).is_masked());
+            assert!(v.wallhaven_key_input.read(cx).presentation().is_masked());
+            assert!(v.pexels_key_input.read(cx).presentation().is_masked());
+            assert!(v.unsplash_key_input.read(cx).presentation().is_masked());
         });
 
         let _ = std::fs::remove_dir_all(&root);
