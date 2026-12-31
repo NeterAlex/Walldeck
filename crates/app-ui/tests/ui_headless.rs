@@ -1070,6 +1070,7 @@ async fn history_duplicate_entries_preview_nav_and_blacklist(cx: &mut TestAppCon
     }];
     let backend = Arc::new(FakeBackend::new(monitors, Vec::new(), dummy.clone()));
     let service = make_service(paths, backend);
+    let service_check = service.clone();
 
     let entry_a = sample_item("bing", "a", "Title A", 3840, 2160).to_entry();
     let entry_b = sample_item("bing", "b", "Title B", 3840, 2160).to_entry();
@@ -1121,13 +1122,15 @@ async fn history_duplicate_entries_preview_nav_and_blacklist(cx: &mut TestAppCon
         assert_eq!(window.find("preview-title").label(), Some("Title A"));
         assert_eq!(window.find("preview-counter").label(), Some("3 / 3"));
 
-        // Blacklisting bing:a removes both duplicate entries and lands cleanly on Title B.
+        // Blacklisting bing:a persists it in the blacklist while keeping history records intact.
         window.click("preview-ban-btn", cx);
-        assert_eq!(window.find("preview-title").label(), Some("Title B"));
-        assert_eq!(window.find("preview-counter").label(), Some("1 / 1"));
+        assert!(service_check.snapshot().state.is_blacklisted("bing:a"));
+        assert_eq!(window.find("preview-title").label(), Some("Title A"));
+        assert_eq!(window.find("preview-counter").label(), Some("3 / 3"));
 
-        window.click("preview-ban-btn", cx);
-        assert!(window.try_find("preview-overlay").is_none());
+        window.press("left", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Title B"));
+        assert_eq!(window.find("preview-counter").label(), Some("2 / 3"));
     })
     .unwrap();
 
