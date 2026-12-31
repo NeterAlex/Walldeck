@@ -204,3 +204,154 @@ impl AppState {
         paths
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(id: &str, local: Option<&str>) -> WallpaperEntry {
+        WallpaperEntry {
+            key: format!("bing:{id}"),
+            provider_id: "bing".to_string(),
+            id: id.to_string(),
+            title: format!("Title {id}"),
+            width: 1920,
+            height: 1080,
+            thumb_url: String::new(),
+            full_url: String::new(),
+            page_url: String::new(),
+            local_path: local.map(PathBuf::from),
+            added_at_epoch_secs: 1,
+            author_name: None,
+            author_url: None,
+            download_location: None,
+        }
+    }
+
+    #[test]
+    fn sanitize_caps_history_cursor_and_recent_searches() {
+        let mut state = AppState::default();
+        for i in 0..(super::super::MAX_HISTORY_LEN + 5) {
+            state.history.push_back(HistoryRecord {
+                entry: sample_entry(&i.to_string(), Some("a.jpg")),
+                local_path: PathBuf::from("a.jpg"),
+                target_desc: "all".into(),
+                applied_at_epoch_secs: i as u64,
+            });
+        }
+        state.history_cursor = Some(999);
+        state.recent_searches = (0..20).map(|i| format!("q{i}")).collect();
+        state.sanitize();
+        assert_eq!(state.history.len(), super::super::MAX_HISTORY_LEN);
+        assert_eq!(
+            state.history_cursor,
+            Some(super::super::MAX_HISTORY_LEN - 1)
+        );
+        assert_eq!(
+            state.recent_searches.len(),
+            super::super::MAX_RECENT_SEARCHES
+        );
+
+        state.history.clear();
+        state.sanitize();
+        assert_eq!(state.history_cursor, None);
+    }
+
+    #[test]
+    fn recent_searches_dedup_case_insensitively_and_remove() {
+        let mut state = AppState::default();
+        state.push_recent_search("   ");
+        assert!(state.recent_searches.is_empty());
+
+        state.push_recent_search("Alpine");
+        state.push_recent_search("Sunset");
+        state.push_recent_search("  alpine  ");
+        assert_eq!(state.recent_searches, vec!["alpine", "Sunset"]);
+
+        for i in 0..12 {
+            state.push_recent_search(&format!("term-{i}"));
+        }
+        assert_eq!(
+            state.recent_searches.len(),
+            super::super::MAX_RECENT_SEARCHES
+        );
+        assert_eq!(state.recent_searches[0], "term-11");
+
+        state.remove_recent_search(" TERM-11 ");
+        assert_eq!(state.recent_searches[0], "term-10");
+
+        state.clear_recent_searches();
+        assert!(state.recent_searches.is_empty());
+    }
+
+    #[test]
+    fn favorites_and_blacklist_mutually_exclude_and_clear() {
+        let mut state = AppState::default();
+        let entry = sample_entry("fav1", Some("fav1.jpg"));
+        assert!(!state.is_favorite(&entry.key));
+        assert!(state.toggle_favorite(entry.clone()));
+        assert!(state.is_favorite(&entry.key));
+
+        state.blacklist_key(entry.key.clone());
+        assert!(!state.is_favorite(&entry.key));
+        assert!(state.is_blacklisted(&entry.key));
+
+        assert!(state.toggle_favorite(entry.clone()));
+        assert!(state.is_favorite(&entry.key));
+        assert!(!state.is_blacklisted(&entry.key));
+
+        assert!(!state.toggle_favorite(entry.clone()));
+        assert!(!state.is_favorite(&entry.key));
+
+        state.blacklist_key("bing:x");
+        state.blacklist_key("bing:y");
+        state.remove_blacklist("bing:x");
+        assert!(!state.is_blacklisted("bing:x"));
+        assert!(state.is_blacklisted("bing:y"));
+        state.clear_blacklist();
+        assert!(state.blacklist.is_empty());
+    }
+
+    #[test]
+    fn record_applied_dedups_consecutive_head_and_steps_history() {
+        let mut state = AppState::default();
+        let a = sample_entry("a", Some("a.jpg"));
+        let b = sample_entry("b", Some("b.jpg"));
+        state.record_applied(a.clone(), PathBuf::from("a.jpg"), "all", 10);
+        state.record_applied(a.clone(), PathBuf::from("a.jpg"), "mon1", 20);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].target_desc, "mon1");
+        assert_eq!(state.history_cursor, Some(0));
+        assert!(!state.can_step_prev());
+        assert!(state.step_next().is_none());
+
+        state.record_applied(b.clone(), PathBuf::from("b.jpg"), "all", 30);
+        state.record_applied(a.clone(), PathBuf::from("a.jpg"), "all", 40);
+        // Non-consecutive duplicate A -> B -> A must remain 3 entries.
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.prev_history_index(), Some(1));
+        assert_eq!(state.step_prev().unwrap().entry.key, "bing:b");
+        assert_eq!(state.step_prev().unwrap().entry.key, "bing:a");
+        assert!(!state.can_step_prev());
+        assert!(state.step_prev().is_none());
+        assert_eq!(state.step_next().unwrap().entry.key, "bing:b");
+        assert_eq!(state.step_next().unwrap().entry.key, "bing:a");
+        assert!(state.step_next().is_none());
+    }
+
+    #[test]
+    fn protected_paths_includes_favorites_current_and_lock_screen() {
+        let mut state = AppState::default();
+        state.toggle_favorite(sample_entry("f", Some("fav.jpg")));
+        state.toggle_favorite(sample_entry("fnopath", None));
+        state.record_applied(sample_entry("c", None), PathBuf::from("cur.jpg"), "all", 1);
+        state.record_lock_screen(sample_entry("l", None), PathBuf::from("lock.jpg"), 2);
+
+        let protected = state.protected_paths();
+        assert_eq!(protected.len(), 3);
+        assert!(protected.contains(&PathBuf::from("fav.jpg")));
+        assert!(protected.contains(&PathBuf::from("cur.jpg")));
+        assert!(protected.contains(&PathBuf::from("lock.jpg")));
+        assert_eq!(state.lock_screen.as_ref().unwrap().target_desc, "锁屏");
+    }
+}

@@ -123,3 +123,62 @@ pub fn wake_channel<T>() -> (WakeSender<T>, WakeReceiver<T>) {
         WakeReceiver { inner },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Wake, Waker};
+
+    struct CountingWake(AtomicUsize);
+
+    impl Wake for CountingWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn recv_wakes_on_send_and_final_sender_drop_in_fifo_order() {
+        let (tx1, mut rx) = wake_channel::<u32>();
+        let tx2 = tx1.clone();
+        let wakes = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        let mut fut = rx.recv();
+        assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+
+        assert!(tx1.send(10));
+        assert!(tx2.send(20));
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Ready(Some(10)));
+        drop(fut);
+
+        let mut fut2 = rx.recv();
+        assert_eq!(Pin::new(&mut fut2).poll(&mut cx), Poll::Ready(Some(20)));
+        drop(fut2);
+
+        let mut fut3 = rx.recv();
+        assert_eq!(Pin::new(&mut fut3).poll(&mut cx), Poll::Pending);
+        let wakes_before_drop = wakes.0.load(Ordering::SeqCst);
+        drop(tx1);
+        // Channel stays open while tx2 is alive.
+        assert_eq!(wakes.0.load(Ordering::SeqCst), wakes_before_drop);
+        assert_eq!(Pin::new(&mut fut3).poll(&mut cx), Poll::Pending);
+
+        drop(tx2);
+        // Dropping the last sender wakes the pending receiver and yields None.
+        assert_eq!(wakes.0.load(Ordering::SeqCst), wakes_before_drop + 1);
+        assert_eq!(Pin::new(&mut fut3).poll(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn send_returns_false_after_receiver_dropped() {
+        let (tx, rx) = wake_channel::<u32>();
+        assert!(tx.send(1));
+        drop(rx);
+        assert!(!tx.send(2));
+    }
+}

@@ -132,4 +132,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn backup_corrupted_file_preserves_existing_bak() {
+        let dir = temp_dir("bak_collision");
+        let target = dir.join("config.toml");
+        let first_bak = dir.join("config.toml.bak");
+        fs::write(&first_bak, b"original-bak").unwrap();
+        fs::write(&target, b"second-corrupt").unwrap();
+
+        backup_corrupted_file(&target);
+
+        assert!(!target.exists());
+        assert_eq!(fs::read_to_string(&first_bak).unwrap(), "original-bak");
+        let extra_baks: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                n.starts_with("config.toml.") && n.ends_with(".bak") && n != "config.toml.bak"
+            })
+            .collect();
+        assert_eq!(
+            extra_baks.len(),
+            1,
+            "expected timestamped backup: {extra_baks:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(&extra_baks[0])).unwrap(),
+            "second-corrupt"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_cleans_temp_file_on_rename_failure() {
+        let dir = temp_dir("rename_fail");
+        let target_dir = dir.join("is_a_dir");
+        fs::create_dir_all(&target_dir).unwrap();
+
+        assert!(atomic_write(&target_dir, b"data").is_err());
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        assert!(target_dir.is_dir());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -417,4 +417,42 @@ mod tests {
         assert!(!is_valid_wallhaven_bitstring("10"));
         assert!(!is_valid_wallhaven_bitstring("100&sorting=random"));
     }
+
+    #[test]
+    fn sanitize_trims_clamps_and_resets_invalid_purity() {
+        let mut cfg = AppConfig {
+            thumb_cache_limit_mb: 1,
+            original_cache_limit_mb: u64::MAX,
+            custom_proxy_url: "  http://127.0.0.1:8080  ".into(),
+            wallhaven_api_key: "  wh-key  ".into(),
+            pexels_api_key: "  px-key ".into(),
+            unsplash_access_key: "\tus-key\n".into(),
+            light_wallpaper_keyword: " sky ".into(),
+            dark_wallpaper_keyword: " night ".into(),
+            wallhaven_purity: "110".into(),
+            ..AppConfig::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.thumb_cache_limit_mb, MIN_THUMB_CACHE_MB);
+        assert_eq!(cfg.original_cache_limit_mb, MAX_ORIGINAL_CACHE_MB);
+        assert_eq!(cfg.custom_proxy_url, "http://127.0.0.1:8080");
+        assert_eq!(cfg.wallhaven_api_key, "wh-key");
+        assert_eq!(cfg.pexels_api_key, "px-key");
+        assert_eq!(cfg.unsplash_access_key, "us-key");
+        assert_eq!(cfg.light_wallpaper_keyword, "sky");
+        assert_eq!(cfg.dark_wallpaper_keyword, "night");
+        assert_eq!(cfg.wallhaven_purity, "110");
+
+        cfg.wallhaven_purity = "000".into();
+        cfg.sanitize();
+        assert_eq!(cfg.wallhaven_purity, "100");
+
+        cfg.wallhaven_purity = "111".into();
+        cfg.wallhaven_api_key.clear();
+        cfg.sanitize();
+        assert_eq!(cfg.wallhaven_purity, "100");
+
+        cfg.thumb_cache_limit_mb = u64::MAX;
+        assert_eq!(cfg.thumb_cache_limit_bytes(), u64::MAX);
+    }
 }

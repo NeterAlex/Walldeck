@@ -194,4 +194,36 @@ mod tests {
         assert_eq!(loaded.history_cursor, None);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
+
+    #[test]
+    fn read_only_degraded_blocks_save_and_recovers_after_valid_reload() {
+        use app_domain::StateRepository as _;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir_as_file = std::env::temp_dir()
+            .join(format!("walldeck_state_degraded_{nanos}"))
+            .join("state.json");
+        fs::create_dir_all(&dir_as_file).unwrap();
+        let repo = FileStateRepository::new(dir_as_file.clone());
+        assert!(!repo.is_read_only_degraded());
+
+        let loaded = repo.load();
+        assert!(loaded.favorites.is_empty());
+        assert!(repo.is_read_only_degraded());
+        assert!(matches!(repo.save(&loaded), Err(AppError::Store(_))));
+
+        fs::remove_dir_all(&dir_as_file).unwrap();
+        let mut valid = AppState::default();
+        valid.toggle_favorite(sample("ok"));
+        fs::write(&dir_as_file, serde_json::to_vec_pretty(&valid).unwrap()).unwrap();
+        let recovered = repo.load();
+        assert!(!repo.is_read_only_degraded());
+        assert_eq!(recovered.favorites.len(), 1);
+        assert!(repo.save(&recovered).is_ok());
+
+        let _ = fs::remove_dir_all(dir_as_file.parent().unwrap());
+    }
 }

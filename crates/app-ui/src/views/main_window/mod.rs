@@ -711,3 +711,169 @@ impl Render for MainWindow {
         root
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use app_core::{DiskCache, FeedGateway, FeedPage, FeedQuery, NetRuntime, ProxyConfig};
+    use app_domain::{
+        AppConfig, AppError, AppPaths, AppState, ConfigRepository, FeedSource, LockScreenOutcome,
+        MonitorInfo, StateRepository, SystemActions, WallpaperFit, WallpaperPlatform,
+        WallpaperTarget,
+    };
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+
+    use super::*;
+
+    struct MemConfigRepo(AppConfig);
+    impl ConfigRepository for MemConfigRepo {
+        fn load(&self) -> AppConfig {
+            self.0.clone()
+        }
+        fn save(&self, _config: &AppConfig) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    struct MemStateRepo(AppState);
+    impl StateRepository for MemStateRepo {
+        fn load(&self) -> AppState {
+            self.0.clone()
+        }
+        fn save(&self, _state: &AppState) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    struct StubBackend;
+    impl FeedGateway for StubBackend {
+        fn fetch(&self, _source: FeedSource, _query: &FeedQuery) -> Result<FeedPage, AppError> {
+            Ok(FeedPage {
+                items: Vec::new(),
+                page: 1,
+                has_more: false,
+                from_cache: false,
+            })
+        }
+        fn set_local_folders(&self, _folders: Vec<PathBuf>) {}
+        fn clear_caches(&self) {}
+        fn reload_proxy(&self, _proxy: &ProxyConfig) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn on_wallpaper_applied(&self, _item: &WallpaperItem, _config: &AppConfig) {}
+    }
+
+    impl WallpaperPlatform for StubBackend {
+        fn list_monitors(&self) -> Result<Vec<MonitorInfo>, AppError> {
+            Ok(vec![MonitorInfo {
+                id: "mon-1".into(),
+                index: 1,
+                width: 1920,
+                height: 1080,
+                left: 0,
+                top: 0,
+                is_primary: true,
+            }])
+        }
+        fn is_user_busy_fullscreen(&self) -> Result<bool, AppError> {
+            Ok(false)
+        }
+        fn apply_wallpaper(
+            &self,
+            _target: WallpaperTarget,
+            _path: &Path,
+            _fit: WallpaperFit,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn apply_lock_screen(&self, _path: &Path) -> Result<LockScreenOutcome, AppError> {
+            Ok(LockScreenOutcome::default())
+        }
+    }
+
+    impl SystemActions for StubBackend {
+        fn apply_autostart(&self, _enabled: bool) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn open_logs_dir(&self, _logs_dir: &Path) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn open_dir(&self, _dir: &Path) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn reveal_file(&self, _path: &Path) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn open_external_url(&self, _url: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn pick_folder(&self, _owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, AppError> {
+            Ok(None)
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn api_key_inputs_default_to_masked(cx: &mut TestAppContext) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("walldeck_mw_masked_{nanos}"));
+        let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
+        paths.ensure_dirs().unwrap();
+        let cfg = AppConfig {
+            wallhaven_api_key: "wh-secret".into(),
+            pexels_api_key: "px-secret".into(),
+            unsplash_access_key: "us-secret".into(),
+            ..AppConfig::default()
+        };
+        let net = NetRuntime::spawn(&ProxyConfig::default()).unwrap();
+        let disk_cache = DiskCache::new(paths.thumbs_dir.clone(), paths.wallpapers_dir.clone());
+        let stub = Arc::new(StubBackend);
+        let service = Arc::new(
+            ApplicationService::new_with_feed_gateway(
+                paths,
+                Arc::new(MemConfigRepo(cfg)),
+                Arc::new(MemStateRepo(AppState::default())),
+                stub.clone(),
+                stub.clone(),
+                stub,
+                net,
+                disk_cache,
+            )
+            .unwrap(),
+        );
+
+        cx.update(gpui_kit::init);
+        let (_handle, view) = cx
+            .update(|cx| {
+                let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1200.), px(760.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        cx.new(|cx| MainWindow::new(service, cache, None, window, cx))
+                    },
+                )
+            })
+            .await
+            .expect("open test window");
+
+        cx.update(|cx| {
+            let v = view.read(cx);
+            assert!(v.wallhaven_key_input.read(cx).is_masked());
+            assert!(v.pexels_key_input.read(cx).is_masked());
+            assert!(v.unsplash_key_input.read(cx).is_masked());
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

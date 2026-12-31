@@ -289,6 +289,8 @@ pub(crate) fn render_preview_overlay(
     } else if preview.original_error.is_some() {
         div()
             .id("preview-image-surface")
+            .test_support()
+            .aria_label("图片加载失败")
             .size(px(240.0))
             .rounded(px(8.0))
             .bg(rgba(0x181c24cc))

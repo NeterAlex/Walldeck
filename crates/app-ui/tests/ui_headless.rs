@@ -7,8 +7,9 @@ use app_core::{
     ProxyConfig, WallpaperItem,
 };
 use app_domain::{
-    AppConfig, AppError, AppPaths, FeedSource, LockScreenOutcome, MonitorInfo, SystemActions,
-    WallpaperFit, WallpaperPlatform, WallpaperTarget,
+    AppConfig, AppError, AppPaths, ConfigRepository, FeedSource, KonachanSorting,
+    LockScreenOutcome, MonitorInfo, SystemActions, ThemeMode, WallhavenSorting, WallpaperFit,
+    WallpaperPlatform, WallpaperTarget,
 };
 use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
@@ -19,7 +20,8 @@ type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + S
 
 struct FakeBackend {
     monitors: Vec<MonitorInfo>,
-    bing_items: Vec<WallpaperItem>,
+    bing_items: Mutex<Vec<WallpaperItem>>,
+    bing_attach_dummy: Mutex<bool>,
     fail_bing: Mutex<Option<CoreError>>,
     wallhaven_handler: Mutex<Option<WallhavenHandler>>,
     applied: Mutex<Vec<(WallpaperTarget, PathBuf)>>,
@@ -36,7 +38,8 @@ impl FakeBackend {
     ) -> Self {
         Self {
             monitors,
-            bing_items,
+            bing_items: Mutex::new(bing_items),
+            bing_attach_dummy: Mutex::new(true),
             fail_bing: Mutex::new(None),
             wallhaven_handler: Mutex::new(None),
             applied: Mutex::new(Vec::new()),
@@ -44,6 +47,11 @@ impl FakeBackend {
             applied_hooks: Mutex::new(Vec::new()),
             dummy_file,
         }
+    }
+
+    fn set_bing_raw_items(&self, items: Vec<WallpaperItem>, attach_dummy: bool) {
+        *self.bing_items.lock().unwrap() = items;
+        *self.bing_attach_dummy.lock().unwrap() = attach_dummy;
     }
 
     fn set_wallhaven_handler(
@@ -72,12 +80,14 @@ impl FakeBackend {
 
 impl FeedGateway for FakeBackend {
     fn fetch(&self, source: FeedSource, query: &FeedQuery) -> Result<FeedPage, AppError> {
+        let mut attach_dummy = true;
         let mut items = match source {
             FeedSource::Bing => {
                 if let Some(error) = self.fail_bing.lock().unwrap().take() {
                     return Err(error);
                 }
-                self.bing_items.clone()
+                attach_dummy = *self.bing_attach_dummy.lock().unwrap();
+                self.bing_items.lock().unwrap().clone()
             }
             FeedSource::Wallhaven => {
                 if let Some(handler) = self.wallhaven_handler.lock().unwrap().as_ref() {
@@ -104,8 +114,10 @@ impl FeedGateway for FakeBackend {
                 vec![sample_item("konachan", "101", "scenery · sky", 3840, 2160)]
             }
         };
-        for item in &mut items {
-            item.local_path = Some(self.dummy_file.clone());
+        if attach_dummy {
+            for item in &mut items {
+                item.local_path = Some(self.dummy_file.clone());
+            }
         }
         Ok(FeedPage {
             items,
@@ -1023,6 +1035,336 @@ async fn infinite_scroll_appends_pages_handles_error_and_halts_on_empty_delta(
     })
     .await;
     assert_eq!(*req_pages.lock().unwrap(), vec![1, 2, 3, 3, 1]);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+struct DegradedConfigRepo;
+
+impl ConfigRepository for DegradedConfigRepo {
+    fn load(&self) -> AppConfig {
+        AppConfig::default()
+    }
+
+    fn save(&self, _config: &AppConfig) -> Result<(), AppError> {
+        Err(AppError::Store("read-only protection".to_string()))
+    }
+
+    fn is_read_only_degraded(&self) -> bool {
+        true
+    }
+}
+
+#[gpui_kit::test]
+async fn history_duplicate_entries_preview_nav_and_blacklist(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("hist_dup");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let monitors = vec![MonitorInfo {
+        id: "mon-1".into(),
+        index: 1,
+        width: 1920,
+        height: 1080,
+        left: 0,
+        top: 0,
+        is_primary: true,
+    }];
+    let backend = Arc::new(FakeBackend::new(monitors, Vec::new(), dummy.clone()));
+    let service = make_service(paths, backend);
+
+    let entry_a = sample_item("bing", "a", "Title A", 3840, 2160).to_entry();
+    let entry_b = sample_item("bing", "b", "Title B", 3840, 2160).to_entry();
+    service
+        .record_applied(entry_a.clone(), dummy.clone(), "all", 10, false)
+        .unwrap();
+    service
+        .record_applied(entry_b, dummy.clone(), "all", 20, false)
+        .unwrap();
+    service
+        .record_applied(entry_a, dummy, "all", 30, false)
+        .unwrap();
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("tab-history", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("card-hist-0-bing:a").is_some());
+        assert!(window.try_find("card-hist-1-bing:b").is_some());
+        assert!(window.try_find("card-hist-2-bing:a").is_some());
+
+        window.click("card-hist-0-bing:a", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Title A"));
+        assert_eq!(window.find("preview-counter").label(), Some("1 / 3"));
+
+        window.press("right", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Title B"));
+        assert_eq!(window.find("preview-counter").label(), Some("2 / 3"));
+
+        window.press("right", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Title A"));
+        assert_eq!(window.find("preview-counter").label(), Some("3 / 3"));
+
+        // Blacklisting bing:a removes both duplicate entries and lands cleanly on Title B.
+        window.click("preview-ban-btn", cx);
+        assert_eq!(window.find("preview-title").label(), Some("Title B"));
+        assert_eq!(window.find("preview-counter").label(), Some("1 / 1"));
+
+        window.click("preview-ban-btn", cx);
+        assert!(window.try_find("preview-overlay").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn topbar_sorting_persists_for_wallhaven_and_konachan(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("sorting_persist");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let monitors = vec![MonitorInfo {
+        id: "mon-1".into(),
+        index: 1,
+        width: 1920,
+        height: 1080,
+        left: 0,
+        top: 0,
+        is_primary: true,
+    }];
+    let backend = Arc::new(FakeBackend::new(monitors, Vec::new(), dummy));
+    let service = make_service(paths.clone(), backend);
+    let service_check = service.clone();
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("tab-wallhaven", cx);
+        window.render_frame(cx);
+        window.click("toolbar-sort-Hot", cx);
+
+        window.click("tab-konachan", cx);
+        window.render_frame(cx);
+        window.click("toolbar-kc-sort-Newest", cx);
+    })
+    .unwrap();
+
+    let cfg = service_check.snapshot().config;
+    assert_eq!(cfg.wallhaven_sorting, WallhavenSorting::Hot);
+    assert_eq!(cfg.konachan_sorting, KonachanSorting::Newest);
+
+    let reloaded =
+        app_domain::ConfigRepository::load(&FileConfigRepository::new(paths.config_file));
+    assert_eq!(reloaded.wallhaven_sorting, WallhavenSorting::Hot);
+    assert_eq!(reloaded.konachan_sorting, KonachanSorting::Newest);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn thumb_failed_placeholder_retries_and_preview_shows_error_placeholder(
+    cx: &mut TestAppContext,
+) {
+    let (root, paths) = make_temp_paths("thumb_fail");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let monitors = vec![MonitorInfo {
+        id: "mon-1".into(),
+        index: 1,
+        width: 1920,
+        height: 1080,
+        left: 0,
+        top: 0,
+        is_primary: true,
+    }];
+    let broken_item = sample_item("bing", "f1", "Broken Image", 3840, 2160);
+    let backend = Arc::new(FakeBackend::new(monitors, vec![broken_item.clone()], dummy));
+    backend.set_bing_raw_items(vec![broken_item.clone()], false);
+    let backend_retry = backend.clone();
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("thumb-failed-bing:f1").is_some()
+    })
+    .await;
+
+    // Opening preview with no thumb and failing original load must show error placeholder.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("card-bing:f1", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window
+            .try_find("preview-image-surface")
+            .is_some_and(|el| el.label() == Some("图片加载失败"))
+    })
+    .await;
+
+    // Closing preview, restoring a valid image path, and refreshing clears thumb_failed.
+    backend_retry.set_bing_raw_items(vec![broken_item], true);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.click("toolbar-refresh", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:f1").is_some()
+            && window.try_find("thumb-failed-bing:f1").is_none()
+    })
+    .await;
+    // Previewing after refresh must now load the valid local image rather than showing the error placeholder.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("card-bing:f1", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("preview-image-surface")
+                .is_none_or(|el| el.label() != Some("图片加载失败"))
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn read_only_degraded_warns_on_startup_and_save_failure_preserves_state(
+    cx: &mut TestAppContext,
+) {
+    let (root, paths) = make_temp_paths("degraded");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let monitors = vec![MonitorInfo {
+        id: "mon-1".into(),
+        index: 1,
+        width: 1920,
+        height: 1080,
+        left: 0,
+        top: 0,
+        is_primary: true,
+    }];
+    let backend = Arc::new(FakeBackend::new(monitors, Vec::new(), dummy));
+    let net = NetRuntime::spawn(&ProxyConfig::default()).unwrap();
+    let disk_cache = DiskCache::new(paths.thumbs_dir.clone(), paths.wallpapers_dir.clone());
+    let service = Arc::new(
+        ApplicationService::new_with_feed_gateway(
+            paths.clone(),
+            Arc::new(DegradedConfigRepo),
+            Arc::new(FileStateRepository::new(paths.state_file)),
+            backend.clone(),
+            Arc::new(FakeSystemActions),
+            backend,
+            net,
+            disk_cache,
+        )
+        .unwrap(),
+    );
+    let service_check = service.clone();
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            window
+                .find("status-banner")
+                .label()
+                .is_some_and(|s| s.contains("只读保护模式")),
+            "expected degraded startup banner"
+        );
+
+        window.click("tab-settings", cx);
+        window.render_frame(cx);
+        window.click("theme-mode-Dark", cx);
+        assert_eq!(
+            service_check.snapshot().config.theme_mode,
+            ThemeMode::System
+        );
+        assert!(
+            window
+                .find("status-banner")
+                .label()
+                .is_some_and(|s| s.contains("read-only protection")),
+            "expected save error banner after theme change"
+        );
+
+        window.click("settings-nav-system", cx);
+        window.render_frame(cx);
+        window.click("switch-autostart", cx);
+        assert!(!service_check.snapshot().config.autostart);
+        assert!(
+            window.find("status-banner").label().is_some_and(
+                |s| !s.contains("已开启开机自启") && s.contains("read-only protection")
+            ),
+            "expected save error banner after autostart toggle"
+        );
+    })
+    .unwrap();
 
     let _ = std::fs::remove_dir_all(&root);
 }

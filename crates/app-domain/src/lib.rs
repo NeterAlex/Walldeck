@@ -796,4 +796,20 @@ mod tests {
         assert!(state.can_step_prev());
         assert!(state.step_prev().is_some());
     }
+
+    #[test]
+    fn year_month_from_epoch_secs_handles_epoch_and_leap_years() {
+        assert_eq!(year_month_from_epoch_secs(0), (1970, 1));
+        // 2000-02-29 23:59:59 UTC (divisible by 400 -> leap year)
+        assert_eq!(year_month_from_epoch_secs(951_868_799), (2000, 2));
+        // 2000-03-01 00:00:00 UTC
+        assert_eq!(year_month_from_epoch_secs(951_868_800), (2000, 3));
+        // 2024-02-29 12:00:00 UTC -> leap year
+        assert_eq!(year_month_from_epoch_secs(1_709_208_000), (2024, 2));
+        // 2026-12-31 00:00:00 UTC
+        assert_eq!(year_month_from_epoch_secs(1_798_675_200), (2026, 12));
+        // 2100-02-28 23:59:59 UTC and +1s -> 2100-03-01 (not a leap year)
+        assert_eq!(year_month_from_epoch_secs(4_107_542_399), (2100, 2));
+        assert_eq!(year_month_from_epoch_secs(4_107_542_400), (2100, 3));
+    }
 }

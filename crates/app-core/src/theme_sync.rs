@@ -124,4 +124,62 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn pick_candidate_for_tone_caps_probes_and_skips_excluded() {
+        let items: Vec<WallpaperItem> = (0..30)
+            .map(|i| WallpaperItem {
+                key: format!("bing:{i}"),
+                provider_id: "bing".into(),
+                id: i.to_string(),
+                title: format!("Item {i}"),
+                width: 1920,
+                height: 1080,
+                thumb_url: String::new(),
+                full_url: String::new(),
+                fallback_full_url: None,
+                page_url: String::new(),
+                local_path: None,
+                category: None,
+                file_ext: "jpg".into(),
+                author_name: None,
+                author_url: None,
+                download_location: None,
+            })
+            .collect();
+
+        // None match Light -> must stop probing at MAX_TONE_PROBES and fall back to pool[start].
+        let mut probes = 0usize;
+        let picked =
+            pick_candidate_for_tone(&items, &HashSet::new(), None, ThemeTone::Light, 3, |_| {
+                probes += 1;
+                Some(0.1)
+            })
+            .unwrap();
+        assert_eq!(probes, MAX_TONE_PROBES);
+        assert_eq!(picked.key, "bing:3");
+
+        // Blacklist & current skipped; matches first bright item within rotation order.
+        let mut blacklist = HashSet::new();
+        blacklist.insert("bing:0".to_string());
+        let picked_match = pick_candidate_for_tone(
+            &items[..4],
+            &blacklist,
+            Some("bing:1"),
+            ThemeTone::Light,
+            0,
+            |item| if item.id == "3" { Some(0.9) } else { Some(0.1) },
+        )
+        .unwrap();
+        assert_eq!(picked_match.key, "bing:3");
+
+        // All blacklisted -> returns None.
+        let all_black: HashSet<String> = items[..2].iter().map(|i| i.key.clone()).collect();
+        assert!(
+            pick_candidate_for_tone(&items[..2], &all_black, None, ThemeTone::Dark, 0, |_| Some(
+                0.1
+            ))
+            .is_none()
+        );
+    }
 }

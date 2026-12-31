@@ -70,6 +70,9 @@ pub(super) fn render_card(
             )
     } else if thumb_failed {
         div()
+            .id(SharedString::from(format!("thumb-failed-{id_key}")))
+            .test_support()
+            .aria_label("缩略图加载失败")
             .relative()
             .w_full()
             .h(px(img_h))

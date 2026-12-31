@@ -165,3 +165,30 @@ impl ImageCache for L1ImageCache {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn l1_cache_enforces_floor_and_handles_empty_invalidation(cx: &mut TestAppContext) {
+        let cache = cx.update(|cx| L1ImageCache::with_limits(128, 0, cx));
+        cx.update(|cx| {
+            let state = cache.read(cx);
+            assert_eq!(state.max_bytes(), 1024 * 1024);
+            assert_eq!(state.entry_count(), 0);
+            assert_eq!(state.total_bytes(), 0);
+            assert_eq!(state.max_entries, 1);
+        });
+
+        let missing = Resource::from(std::path::PathBuf::from("nonexistent.png"));
+        let removed =
+            cx.update(|cx| cache.update(cx, |state, cx| state.invalidate(&missing, None, cx)));
+        assert!(!removed);
+
+        let (dropped, freed) =
+            cx.update(|cx| cache.update(cx, |state, cx| state.clear_all(None, cx)));
+        assert_eq!((dropped, freed), (0, 0));
+    }
+}
