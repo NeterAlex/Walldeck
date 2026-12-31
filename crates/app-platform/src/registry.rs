@@ -1,18 +1,19 @@
+use std::ffi::c_void;
 use std::path::Path;
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE, WAIT_OBJECT_0, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_QUERY_VALUE, KEY_SET_VALUE,
-    REG_DWORD, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
-    RegDeleteValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    REG_DWORD, REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_DWORD,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegGetValueW,
+    RegNotifyChangeKeyValue, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::core::PCWSTR;
 
 use crate::PlatformError;
-use crate::lock_screen::strip_extended_prefix;
-use crate::util::{HandleGuard, to_wide};
+use crate::util::{HandleGuard, strip_extended_prefix, to_wide, win32_err};
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "Walldeck";
@@ -25,6 +26,13 @@ const LOCK_SCREEN_POLICY_IMAGE_VALUE: &str = "LockScreenImage";
 const CONTENT_DELIVERY_KEY_PATH: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager";
 const ROTATING_LOCK_SCREEN_VALUE: &str = "RotatingLockScreenEnabled";
+
+fn reg_err(context: &'static str, status: WIN32_ERROR) -> PlatformError {
+    PlatformError::Win32 {
+        context,
+        message: status.to_hresult().message(),
+    }
+}
 
 /// Formats the quoted executable command line stored in HKCU Run.
 pub fn format_autostart_command(exe_path: &Path) -> String {
@@ -57,10 +65,34 @@ struct HkeyGuard(HKEY);
 
 impl Drop for HkeyGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned registry key handle opened by `RegOpenKeyExW`.
         unsafe {
             let _ = RegCloseKey(self.0);
         }
     }
+}
+
+fn open_reg_key_for_write(
+    root: HKEY,
+    subkey: &str,
+    context: &'static str,
+) -> Result<HkeyGuard, PlatformError> {
+    let subkey_w = to_wide(subkey);
+    let mut hkey = HKEY::default();
+    // SAFETY: `subkey_w` is NUL-terminated and `&mut hkey` is valid for the output handle.
+    let status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if status.is_err() {
+        return Err(reg_err(context, status));
+    }
+    Ok(HkeyGuard(hkey))
 }
 
 pub fn is_autostart_enabled() -> bool {
@@ -74,136 +106,103 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
         None
     };
 
-    let subkey = to_wide(RUN_KEY_PATH);
+    let guard = open_reg_key_for_write(HKEY_CURRENT_USER, RUN_KEY_PATH, "RegOpenKeyExW(HKCU Run)")?;
     let value_name = to_wide(RUN_VALUE_NAME);
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            Some(0),
-            KEY_SET_VALUE,
-            &mut hkey,
-        )
-    };
-    if status.is_err() {
-        return Err(PlatformError::Win32 {
-            context: "RegOpenKeyExW(HKCU Run)",
-            message: format!("Win32 error code {}", status.0),
-        });
-    }
-    let _guard = HkeyGuard(hkey);
 
     if let Some(cmd) = cmd {
         let cmd_w = to_wide(&cmd);
-        let bytes: Vec<u8> = cmd_w.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        let byte_len = std::mem::size_of_val(cmd_w.as_slice());
+        // SAFETY: `cmd_w` is a contiguous initialized slice of `u16` with no padding; reading as `&[u8]` is sound.
+        let bytes = unsafe { std::slice::from_raw_parts(cmd_w.as_ptr().cast::<u8>(), byte_len) };
+        // SAFETY: `guard.0` is open with `KEY_SET_VALUE`, `value_name` is NUL-terminated, and `bytes` is NUL-terminated UTF-16LE.
         let status = unsafe {
             RegSetValueExW(
-                hkey,
+                guard.0,
                 PCWSTR(value_name.as_ptr()),
                 Some(0),
                 REG_SZ,
-                Some(&bytes),
+                Some(bytes),
             )
         };
         if status.is_err() {
-            return Err(PlatformError::Win32 {
-                context: "RegSetValueExW(Walldeck)",
-                message: format!("Win32 error code {}", status.0),
-            });
+            return Err(reg_err("RegSetValueExW(Walldeck)", status));
         }
     } else {
-        let status = unsafe { RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr())) };
+        // SAFETY: `guard.0` is open with `KEY_SET_VALUE` and `value_name` is NUL-terminated.
+        let status = unsafe { RegDeleteValueW(guard.0, PCWSTR(value_name.as_ptr())) };
         if status.is_err() && status != ERROR_FILE_NOT_FOUND {
-            return Err(PlatformError::Win32 {
-                context: "RegDeleteValueW(Walldeck)",
-                message: format!("Win32 error code {}", status.0),
-            });
+            return Err(reg_err("RegDeleteValueW(Walldeck)", status));
         }
     }
     Ok(())
 }
 
-fn read_reg_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
-    let subkey_w = to_wide(subkey);
+fn read_reg_dword_from_key(root: HKEY, subkey: Option<&str>, value_name: &str) -> Option<u32> {
+    let subkey_w = subkey.map(to_wide);
+    let subkey_ptr = subkey_w
+        .as_deref()
+        .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
     let value_w = to_wide(value_name);
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegOpenKeyExW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            Some(0),
-            KEY_QUERY_VALUE,
-            &mut hkey,
-        )
-    };
-    if status.is_err() {
-        return None;
-    }
-    let _guard = HkeyGuard(hkey);
     let mut data: u32 = 0;
     let mut size: u32 = size_of::<u32>() as u32;
     let mut kind = REG_VALUE_TYPE::default();
+    // SAFETY: Wide pointers are NUL-terminated or null, and `data` matches `size` bytes.
     let status = unsafe {
-        RegQueryValueExW(
-            hkey,
+        RegGetValueW(
+            root,
+            subkey_ptr,
             PCWSTR(value_w.as_ptr()),
-            None,
+            RRF_RT_REG_DWORD,
             Some(&mut kind),
-            Some((&mut data as *mut u32).cast::<u8>()),
+            Some((&mut data as *mut u32).cast::<c_void>()),
             Some(&mut size),
         )
     };
     (status.is_ok() && kind == REG_DWORD && size == size_of::<u32>() as u32).then_some(data)
 }
 
+fn read_reg_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
+    read_reg_dword_from_key(root, Some(subkey), value_name)
+}
+
 fn read_reg_non_empty_sz(root: HKEY, subkey: &str, value_name: &str) -> bool {
     let subkey_w = to_wide(subkey);
     let value_w = to_wide(value_name);
-    let mut hkey = HKEY::default();
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let mut byte_len = 0u32;
+    // SAFETY: Probes required buffer size with null output pointer; wide strings are NUL-terminated.
     let status = unsafe {
-        RegOpenKeyExW(
+        RegGetValueW(
             root,
             PCWSTR(subkey_w.as_ptr()),
-            Some(0),
-            KEY_QUERY_VALUE,
-            &mut hkey,
+            PCWSTR(value_w.as_ptr()),
+            flags,
+            None,
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if status.is_err() || byte_len == 0 {
+        return false;
+    }
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(size_of::<u16>())];
+    let mut capacity = (buf.len() * size_of::<u16>()) as u32;
+    // SAFETY: `buf` provides at least `capacity` writable bytes for `RegGetValueW`.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            PCWSTR(value_w.as_ptr()),
+            flags,
+            None,
+            Some(buf.as_mut_ptr().cast::<c_void>()),
+            Some(&mut capacity),
         )
     };
     if status.is_err() {
         return false;
     }
-    let _guard = HkeyGuard(hkey);
-    let mut kind = REG_VALUE_TYPE::default();
-    let mut byte_len = 0u32;
-    let status = unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(value_w.as_ptr()),
-            None,
-            Some(&mut kind),
-            None,
-            Some(&mut byte_len),
-        )
-    };
-    if status.is_err() || (kind != REG_SZ && kind != REG_EXPAND_SZ) || byte_len == 0 {
-        return false;
-    }
-    let mut buf = vec![0u16; (byte_len as usize).div_ceil(size_of::<u16>())];
-    let status = unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(value_w.as_ptr()),
-            None,
-            Some(&mut kind),
-            Some(buf.as_mut_ptr().cast::<u8>()),
-            Some(&mut byte_len),
-        )
-    };
-    if status.is_err() || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
-        return false;
-    }
-    let len_u16 = (byte_len as usize / size_of::<u16>()).min(buf.len());
+    let len_u16 = (capacity as usize / size_of::<u16>()).min(buf.len());
     let end = buf[..len_u16]
         .iter()
         .position(|&c| c == 0)
@@ -211,18 +210,15 @@ fn read_reg_non_empty_sz(root: HKEY, subkey: &str, value_name: &str) -> bool {
     !String::from_utf16_lossy(&buf[..end]).trim().is_empty()
 }
 
-/// Returns `true` when enterprise Group Policy or MDM locks the lock screen image.
+/// Returns `true` when enterprise Group Policy or MDM locks the lock screen image
+/// under either `HKLM` or `HKCU`.
 pub fn is_lock_screen_policy_blocked() -> bool {
-    read_reg_dword(
-        HKEY_LOCAL_MACHINE,
-        LOCK_POLICY_KEY_PATH,
-        NO_CHANGING_LOCK_SCREEN_VALUE,
-    ) == Some(1)
-        || read_reg_non_empty_sz(
-            HKEY_LOCAL_MACHINE,
-            LOCK_POLICY_KEY_PATH,
-            LOCK_SCREEN_POLICY_IMAGE_VALUE,
-        )
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
+        .any(|hive| {
+            read_reg_dword(hive, LOCK_POLICY_KEY_PATH, NO_CHANGING_LOCK_SCREEN_VALUE) == Some(1)
+                || read_reg_non_empty_sz(hive, LOCK_POLICY_KEY_PATH, LOCK_SCREEN_POLICY_IMAGE_VALUE)
+        })
 }
 
 /// Returns `true` when Windows Spotlight rotation is enabled for the lock screen.
@@ -236,29 +232,17 @@ pub fn is_lock_screen_spotlight_enabled() -> bool {
 
 /// Enables or disables Windows Spotlight lock screen rotation.
 pub fn set_lock_screen_spotlight(enabled: bool) -> Result<(), PlatformError> {
-    let subkey = to_wide(CONTENT_DELIVERY_KEY_PATH);
+    let guard = open_reg_key_for_write(
+        HKEY_CURRENT_USER,
+        CONTENT_DELIVERY_KEY_PATH,
+        "RegOpenKeyExW(ContentDeliveryManager)",
+    )?;
     let value_name = to_wide(ROTATING_LOCK_SCREEN_VALUE);
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            Some(0),
-            KEY_SET_VALUE,
-            &mut hkey,
-        )
-    };
-    if status.is_err() {
-        return Err(PlatformError::Win32 {
-            context: "RegOpenKeyExW(ContentDeliveryManager)",
-            message: format!("Win32 error code {}", status.0),
-        });
-    }
-    let _guard = HkeyGuard(hkey);
     let value: u32 = u32::from(enabled);
+    // SAFETY: `guard.0` is open with `KEY_SET_VALUE`, `value_name` is NUL-terminated, and `value` is 4 bytes.
     let status = unsafe {
         RegSetValueExW(
-            hkey,
+            guard.0,
             PCWSTR(value_name.as_ptr()),
             Some(0),
             REG_DWORD,
@@ -266,12 +250,15 @@ pub fn set_lock_screen_spotlight(enabled: bool) -> Result<(), PlatformError> {
         )
     };
     if status.is_err() {
-        return Err(PlatformError::Win32 {
-            context: "RegSetValueExW(RotatingLockScreenEnabled)",
-            message: format!("Win32 error code {}", status.0),
-        });
+        return Err(reg_err("RegSetValueExW(RotatingLockScreenEnabled)", status));
     }
     Ok(())
+}
+
+fn read_apps_use_light_theme_from_key(hkey: HKEY) -> bool {
+    read_reg_dword_from_key(hkey, None, APPS_USE_LIGHT_THEME_VALUE)
+        .map(|v| v != 0)
+        .unwrap_or(true)
 }
 
 /// Reads Windows `AppsUseLightTheme` (`true` = light mode, `false` = dark mode).
@@ -294,6 +281,7 @@ pub struct ThemeWatcherGuard {
 
 impl Drop for ThemeWatcherGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.stop_event.0` remains valid until after `handle.join()` completes.
         unsafe {
             let _ = SetEvent(self.stop_event.0);
         }
@@ -307,12 +295,11 @@ impl Drop for ThemeWatcherGuard {
 pub fn spawn_theme_watcher(
     on_change: impl Fn(bool) + Send + 'static,
 ) -> Result<ThemeWatcherGuard, PlatformError> {
-    let stop_guard = HandleGuard(unsafe { CreateEventW(None, true, false, None) }.map_err(
-        |e| PlatformError::Win32 {
-            context: "CreateEventW(theme stop)",
-            message: e.to_string(),
-        },
-    )?);
+    // SAFETY: Creates an unnamed manual-reset Win32 event owned by `HandleGuard`.
+    let stop_guard = HandleGuard(
+        unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|err| win32_err("CreateEventW(theme stop)", err))?,
+    );
     let stop_raw = stop_guard.0.0 as isize;
 
     let thread = thread::Builder::new()
@@ -320,6 +307,7 @@ pub fn spawn_theme_watcher(
         .spawn(move || {
             // Create `reg_event` BEFORE `_key_guard` so `_key_guard` closes HKEY
             // strictly before `reg_event` is closed on drop.
+            // SAFETY: Creates an unnamed auto-reset Win32 event owned by `HandleGuard`.
             let reg_event = match unsafe { CreateEventW(None, false, false, None) } {
                 Ok(h) => HandleGuard(h),
                 Err(err) => {
@@ -330,6 +318,7 @@ pub fn spawn_theme_watcher(
 
             let subkey = to_wide(PERSONALIZE_KEY_PATH);
             let mut hkey = HKEY::default();
+            // SAFETY: `subkey` is NUL-terminated and `&mut hkey` receives the opened key handle.
             let open_status = unsafe {
                 RegOpenKeyExW(
                     HKEY_CURRENT_USER,
@@ -341,7 +330,7 @@ pub fn spawn_theme_watcher(
             };
             if open_status.is_err() {
                 tracing::warn!(
-                    code = open_status.0,
+                    error = %open_status.to_hresult().message(),
                     "failed to open Personalize key for theme watching"
                 );
                 return;
@@ -351,6 +340,7 @@ pub fn spawn_theme_watcher(
             let mut last: Option<bool> = None;
 
             loop {
+                // SAFETY: `hkey` and `reg_event.0` remain valid for the duration of the wait below.
                 let reg_status = unsafe {
                     RegNotifyChangeKeyValue(
                         hkey,
@@ -362,14 +352,14 @@ pub fn spawn_theme_watcher(
                 };
                 if reg_status.is_err() {
                     tracing::warn!(
-                        code = reg_status.0,
+                        error = %reg_status.to_hresult().message(),
                         "RegNotifyChangeKeyValue failed; stopping theme watcher"
                     );
                     break;
                 }
 
                 // Read initial state strictly after registering notification so no change is missed.
-                let now = read_apps_use_light_theme();
+                let now = read_apps_use_light_theme_from_key(hkey);
                 match last {
                     None => last = Some(now),
                     Some(prev) if now != prev => {
@@ -380,11 +370,12 @@ pub fn spawn_theme_watcher(
                 }
 
                 let handles = [stop_h, reg_event.0];
+                // SAFETY: Both handles remain live while this thread runs (`stop_event` drops after join).
                 let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                 if wait == WAIT_OBJECT_0 {
                     break;
                 } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
-                    let updated = read_apps_use_light_theme();
+                    let updated = read_apps_use_light_theme_from_key(hkey);
                     if last != Some(updated) {
                         last = Some(updated);
                         on_change(updated);

@@ -11,7 +11,7 @@ pub use app_domain::{
 };
 pub use app_domain::{AppState, HistoryRecord, MAX_HISTORY_LEN, WallpaperEntry};
 pub use config::{ConfigFileExt, FileConfigRepository};
-pub use logging::{DEFAULT_MAX_LOG_BYTES, DEFAULT_MAX_LOG_FILES, init_logging, open_logs_dir};
+pub use logging::{DEFAULT_MAX_LOG_BYTES, DEFAULT_MAX_LOG_FILES, init_logging};
 pub use paths::AppPaths;
 pub use state::{FileStateRepository, StateFileExt};
 

@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
+use windows::Win32::Foundation::{
+    LPARAM, RECT, RPC_E_DISCONNECTED, RPC_S_SERVER_UNAVAILABLE, TRUE,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
@@ -23,12 +25,9 @@ pub use app_domain::{MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTar
 use crate::PlatformError;
 use crate::util::{ComApartmentGuard, PwstrGuard, path_to_wide, to_wide, win32_err};
 
-const HRESULT_RPC_E_DISCONNECTED: i32 = 0x8001_0108u32 as i32;
-const HRESULT_RPC_S_SERVER_UNAVAILABLE: i32 = 0x8007_06BAu32 as i32;
-
 fn is_disconnected_err(err: &windows::core::Error) -> bool {
     let code = err.code().0;
-    code == HRESULT_RPC_E_DISCONNECTED || code == HRESULT_RPC_S_SERVER_UNAVAILABLE
+    code == RPC_E_DISCONNECTED.0 || code == RPC_S_SERVER_UNAVAILABLE.to_hresult().0
 }
 
 fn wallpaper_fit_to_win32(fit: WallpaperFit) -> DESKTOP_WALLPAPER_POSITION {
@@ -54,9 +53,6 @@ enum StaRequest {
         monitor_id: Option<String>,
         reply: SyncSender<Result<Option<PathBuf>, PlatformError>>,
     },
-    IsUserBusyFullscreen {
-        reply: SyncSender<Result<bool, PlatformError>>,
-    },
     Shutdown,
 }
 
@@ -72,16 +68,21 @@ pub struct DesktopWallpaperHost {
     thread: Option<JoinHandle<()>>,
 }
 
+fn spawn_sta_worker() -> Result<(DesktopWallpaperClient, JoinHandle<()>), PlatformError> {
+    let (tx, rx) = mpsc::channel();
+    let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), PlatformError>>(1);
+    let thread = thread::Builder::new()
+        .name("walldeck-com-sta".to_string())
+        .spawn(move || sta_thread_main(rx, init_tx))?;
+    init_rx.recv().map_err(|_| PlatformError::WorkerStopped)??;
+    Ok((DesktopWallpaperClient { tx }, thread))
+}
+
 impl DesktopWallpaperHost {
     pub fn spawn() -> Result<Self, PlatformError> {
-        let (tx, rx) = mpsc::channel();
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), PlatformError>>(1);
-        let thread = thread::Builder::new()
-            .name("walldeck-com-sta".to_string())
-            .spawn(move || sta_thread_main(rx, init_tx))?;
-        init_rx.recv().map_err(|_| PlatformError::WorkerStopped)??;
+        let (client, thread) = spawn_sta_worker()?;
         Ok(Self {
-            client: DesktopWallpaperClient { tx },
+            client,
             thread: Some(thread),
         })
     }
@@ -103,21 +104,23 @@ impl Drop for DesktopWallpaperHost {
 impl DesktopWallpaperClient {
     /// Spawns a standalone STA worker thread and returns a cloneable client.
     pub fn spawn() -> Result<Self, PlatformError> {
-        let (tx, rx) = mpsc::channel();
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), PlatformError>>(1);
-        thread::Builder::new()
-            .name("walldeck-com-sta".to_string())
-            .spawn(move || sta_thread_main(rx, init_tx))?;
-        init_rx.recv().map_err(|_| PlatformError::WorkerStopped)??;
-        Ok(Self { tx })
+        let (client, _thread) = spawn_sta_worker()?;
+        Ok(client)
+    }
+
+    fn rpc<R>(
+        &self,
+        make_request: impl FnOnce(SyncSender<Result<R, PlatformError>>) -> StaRequest,
+    ) -> Result<R, PlatformError> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(make_request(reply))
+            .map_err(|_| PlatformError::WorkerStopped)?;
+        rx.recv().map_err(|_| PlatformError::WorkerStopped)?
     }
 
     pub fn probe_monitors(&self) -> Result<MonitorProbeReport, PlatformError> {
-        let (reply, rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(StaRequest::ProbeMonitors { reply })
-            .map_err(|_| PlatformError::WorkerStopped)?;
-        rx.recv().map_err(|_| PlatformError::WorkerStopped)?
+        self.rpc(|reply| StaRequest::ProbeMonitors { reply })
     }
 
     pub fn list_active_monitors(&self) -> Result<Vec<MonitorInfo>, PlatformError> {
@@ -134,38 +137,33 @@ impl DesktopWallpaperClient {
             return Err(PlatformError::FileNotFound(path.display().to_string()));
         }
         let abs = std::path::absolute(path)?;
-        let (reply, rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(StaRequest::SetWallpaper {
-                target,
-                path: abs,
-                fit,
-                reply,
-            })
-            .map_err(|_| PlatformError::WorkerStopped)?;
-        rx.recv().map_err(|_| PlatformError::WorkerStopped)?
+        self.rpc(|reply| StaRequest::SetWallpaper {
+            target,
+            path: abs,
+            fit,
+            reply,
+        })
     }
 
     pub fn get_wallpaper(
         &self,
         monitor_id: Option<&str>,
     ) -> Result<Option<PathBuf>, PlatformError> {
-        let (reply, rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(StaRequest::GetWallpaper {
-                monitor_id: monitor_id.map(str::to_string),
-                reply,
-            })
-            .map_err(|_| PlatformError::WorkerStopped)?;
-        rx.recv().map_err(|_| PlatformError::WorkerStopped)?
+        let monitor_id = monitor_id.map(str::to_string);
+        self.rpc(|reply| StaRequest::GetWallpaper { monitor_id, reply })
     }
 
+    /// Queries Windows fullscreen/presentation state directly on the calling thread so
+    /// slow `IDesktopWallpaper` calls on the STA thread do not block auto-rotation checks.
     pub fn is_user_busy_fullscreen(&self) -> Result<bool, PlatformError> {
-        let (reply, rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(StaRequest::IsUserBusyFullscreen { reply })
-            .map_err(|_| PlatformError::WorkerStopped)?;
-        rx.recv().map_err(|_| PlatformError::WorkerStopped)?
+        // SAFETY: `SHQueryUserNotificationState` is thread-safe and does not require `IDesktopWallpaper`.
+        unsafe { SHQueryUserNotificationState() }
+            .map(|state| {
+                state == QUNS_RUNNING_D3D_FULL_SCREEN
+                    || state == QUNS_BUSY
+                    || state == QUNS_PRESENTATION_MODE
+            })
+            .map_err(|e| win32_err("SHQueryUserNotificationState", e))
     }
 }
 
@@ -183,12 +181,16 @@ unsafe extern "system" fn enum_monitor_cb(
     _lprc: *mut RECT,
     lparam: LPARAM,
 ) -> BOOL {
+    // Note: Release builds use `panic = "abort"`, so `catch_unwind` only guards debug/test builds;
+    // in release mode `install_panic_hook()` logs the panic before aborting.
     let ok = catch_unwind(AssertUnwindSafe(|| {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
+        // SAFETY: `info` has initialized `cbSize` and `hmonitor` is provided by `EnumDisplayMonitors`.
         if unsafe { GetMonitorInfoW(hmonitor, &mut info).as_bool() } {
+            // SAFETY: `collect_enum_monitors` passes a valid `&mut Vec<EnumRect>` for the synchronous callback.
             let list = unsafe { &mut *(lparam.0 as *mut Vec<EnumRect>) };
             list.push(EnumRect {
                 left: info.rcMonitor.left,
@@ -206,6 +208,7 @@ unsafe extern "system" fn enum_monitor_cb(
 fn collect_enum_monitors() -> Vec<EnumRect> {
     let mut list: Vec<EnumRect> = Vec::new();
     let ptr = &mut list as *mut Vec<EnumRect>;
+    // SAFETY: `EnumDisplayMonitors` invokes `enum_monitor_cb` synchronously before returning, while `list` is live.
     let ok =
         unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(ptr as isize)) };
     if !ok.as_bool() {
@@ -214,9 +217,12 @@ fn collect_enum_monitors() -> Vec<EnumRect> {
     list
 }
 
-fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, PlatformError> {
+fn probe_monitors_sta(
+    dw: &IDesktopWallpaper,
+) -> Result<MonitorProbeReport, (&'static str, windows::core::Error)> {
+    // SAFETY: `dw` is a valid STA-bound `IDesktopWallpaper` instance on its owning thread.
     let raw_count = unsafe { dw.GetMonitorDevicePathCount() }
-        .map_err(|e| win32_err("IDesktopWallpaper::GetMonitorDevicePathCount", e))?;
+        .map_err(|err| ("IDesktopWallpaper::GetMonitorDevicePathCount", err))?;
     let enum_rects = collect_enum_monitors();
 
     let mut active_monitors = Vec::new();
@@ -224,6 +230,7 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
     let mut primary_assigned = false;
 
     for i in 0..raw_count {
+        // SAFETY: `dw` is valid on this STA thread and `i < raw_count`.
         let id_pwstr = match unsafe { dw.GetMonitorDevicePathAt(i) } {
             Ok(p) => PwstrGuard(p),
             Err(err) => {
@@ -238,6 +245,7 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
             continue;
         }
         let id_w = to_wide(&id);
+        // SAFETY: `id_w` is NUL-terminated and valid for the duration of the call.
         let rect = match unsafe { dw.GetMonitorRECT(PCWSTR(id_w.as_ptr())) } {
             Ok(r) => r,
             Err(err) => {
@@ -299,6 +307,7 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
 }
 
 fn create_desktop_wallpaper() -> windows::core::Result<IDesktopWallpaper> {
+    // SAFETY: STA COM is initialized on the worker thread and `ComApartmentGuard` drops after `dw`.
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
 }
 
@@ -311,10 +320,12 @@ fn set_wallpaper_once(
     let path_w = path_to_wide(path);
     match target {
         WallpaperTarget::All | WallpaperTarget::Span => {
+            // SAFETY: `dw` is STA-bound and `path_w` is NUL-terminated.
             unsafe { dw.SetWallpaper(PCWSTR::null(), PCWSTR(path_w.as_ptr())) }?;
         }
         WallpaperTarget::Monitor(id) => {
             let id_w = to_wide(id);
+            // SAFETY: `dw` is STA-bound and both `id_w` and `path_w` are NUL-terminated.
             unsafe { dw.SetWallpaper(PCWSTR(id_w.as_ptr()), PCWSTR(path_w.as_ptr())) }?;
         }
     }
@@ -322,10 +333,12 @@ fn set_wallpaper_once(
         WallpaperTarget::Span => DWPOS_SPAN,
         _ => wallpaper_fit_to_win32(fit),
     };
+    // SAFETY: `dw` is a valid STA-bound `IDesktopWallpaper` instance.
     unsafe { dw.SetPosition(pos) }
 }
 
 fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), PlatformError>>) {
+    // SAFETY: Initializes STA COM on this dedicated worker thread.
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if hr.is_err() {
         let _ = init_tx.send(Err(PlatformError::Win32 {
@@ -357,10 +370,15 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
     while let Ok(req) = rx.recv() {
         match req {
             StaRequest::ProbeMonitors { reply } => {
-                let mut res = probe_monitors_sta(&dw);
-                if res.is_err() && reconnect(&mut dw).is_ok() {
-                    res = probe_monitors_sta(&dw);
-                }
+                let res = match probe_monitors_sta(&dw) {
+                    Ok(report) => Ok(report),
+                    Err((_, err)) if is_disconnected_err(&err) => {
+                        reconnect(&mut dw).and_then(|()| {
+                            probe_monitors_sta(&dw).map_err(|(ctx, e)| win32_err(ctx, e))
+                        })
+                    }
+                    Err((ctx, err)) => Err(win32_err(ctx, err)),
+                };
                 let _ = reply.send(res);
             }
             StaRequest::SetWallpaper {
@@ -385,6 +403,7 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
                     let id_ptr = id_w
                         .as_deref()
                         .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
+                    // SAFETY: `dw` is STA-bound and `id_ptr` is either null or NUL-terminated.
                     let path_pwstr = unsafe { dw.GetWallpaper(id_ptr) }?;
                     let guard = PwstrGuard(path_pwstr);
                     let s = guard.to_string_lossy();
@@ -398,16 +417,6 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
                     }),
                     Err(err) => Err(win32_err("IDesktopWallpaper::GetWallpaper", err)),
                 };
-                let _ = reply.send(res);
-            }
-            StaRequest::IsUserBusyFullscreen { reply } => {
-                let res = unsafe { SHQueryUserNotificationState() }
-                    .map(|state| {
-                        state == QUNS_RUNNING_D3D_FULL_SCREEN
-                            || state == QUNS_BUSY
-                            || state == QUNS_PRESENTATION_MODE
-                    })
-                    .map_err(|e| win32_err("SHQueryUserNotificationState", e));
                 let _ = reply.send(res);
             }
             StaRequest::Shutdown => break,

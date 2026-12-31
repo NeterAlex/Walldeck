@@ -180,22 +180,6 @@ pub fn init_logging(logs_dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Opens the log directory in Windows File Explorer.
-pub fn open_logs_dir(logs_dir: &Path) -> Result<(), StoreError> {
-    fs::create_dir_all(logs_dir).map_err(|source| StoreError::Io {
-        path: logs_dir.display().to_string(),
-        source,
-    })?;
-    std::process::Command::new("explorer.exe")
-        .arg(logs_dir)
-        .spawn()
-        .map_err(|source| StoreError::Io {
-            path: logs_dir.display().to_string(),
-            source,
-        })?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
