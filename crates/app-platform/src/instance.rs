@@ -68,9 +68,8 @@ pub fn notify_existing_instance() {
         match unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), None) } {
             Ok(hwnd) if !hwnd.is_invalid() => {
                 // SAFETY: Posting a registered message to a discovered HWND is thread-safe.
-                if let Err(err) =
-                    unsafe { PostMessageW(Some(hwnd), wake_msg, WPARAM(0), LPARAM(0)) }
-                {
+                let post_res = unsafe { PostMessageW(Some(hwnd), wake_msg, WPARAM(0), LPARAM(0)) };
+                if let Err(err) = post_res {
                     tracing::warn!(error = %err, "failed to post wake-up message to existing instance");
                 }
                 return;
