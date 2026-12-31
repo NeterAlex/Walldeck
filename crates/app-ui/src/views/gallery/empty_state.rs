@@ -110,7 +110,7 @@ pub(super) fn render_empty_state(
         .aria_label(title)
         .child(
             div()
-                .size(px(40.0))
+                .size(crate::views::primitives::rem_px(40.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
                 .flex()
@@ -130,12 +130,12 @@ pub(super) fn render_empty_state(
             d.child(
                 BaseButton::new("empty-action-btn")
                     .accessibility_label(label)
-                    .h(px(32.0))
+                    .h(crate::views::primitives::rem_px(32.0))
                     .px_4()
                     .rounded(px(999.0))
                     .bg(tokens.primary_bg)
                     .hover(|style| style.opacity(0.9))
-                    .text_size(px(12.5))
+                    .text_size(crate::views::primitives::rem_px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.primary_fg)
                     .on_click(cx.listener(move |this, _, window, cx| {

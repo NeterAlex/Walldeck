@@ -2,14 +2,24 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, Div, ElementId, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    IntoElement as _, MouseButton, ParentElement as _, Rems, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
 
-/// Fixed width of the expanded main navigation sidebar in logical pixels.
+/// Fixed width of the expanded main navigation sidebar in logical pixels at 16px root rem.
 pub(crate) const SIDEBAR_WIDTH_PX: f32 = 184.0;
+
+/// Converts a design pixel value (authored against a 16px root rem) into relative `Rems`.
+pub(crate) const fn rem_px(px_val: f32) -> Rems {
+    rems(px_val / 16.0)
+}
+
+/// Returns the current `window.rem_size()` scale factor relative to the 16px baseline.
+pub(crate) fn rem_scale(window: &Window) -> f32 {
+    (f32::from(window.rem_size()) / 16.0).max(0.5)
+}
 
 /// Maps a provider identifier to its human-readable display label.
 pub(crate) fn provider_label(provider_id: &str) -> &str {
@@ -32,7 +42,7 @@ pub(crate) fn provider_label_or<'a>(provider_id: &'a str, fallback: &'a str) -> 
 /// Shared floating card shell for popovers (filter panel, search suggestions, archive picker).
 pub(crate) fn popover_card(tokens: FluentTokens) -> Div {
     div()
-        .rounded(px(12.0))
+        .rounded(rem_px(12.0))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border)
@@ -62,11 +72,16 @@ pub(crate) fn overlay_icon_button(
     } else {
         overlay.action_hover
     };
+    let radius: gpui_kit::AbsoluteLength = if props.radius_px >= 999.0 {
+        px(props.radius_px).into()
+    } else {
+        rem_px(props.radius_px).into()
+    };
     BaseButton::new(props.id)
         .accessibility_label(props.aria_label)
         .disabled(props.disabled)
-        .size(px(props.size_px))
-        .rounded(px(props.radius_px))
+        .size(rem_px(props.size_px))
+        .rounded(radius)
         .bg(overlay.action_bg)
         .when(!props.disabled, |b| b.hover(move |s| s.bg(hover_bg)))
         .when(props.disabled, |b| b.opacity(0.55))
@@ -108,16 +123,16 @@ pub(crate) fn overlay_pill_button(
     BaseButton::new(id)
         .accessibility_label(aria_label)
         .disabled(disabled)
-        .h(px(30.0))
+        .h(rem_px(30.0))
         .px_3()
-        .rounded(px(6.0))
+        .rounded(rem_px(6.0))
         .bg(bg)
-        .text_size(px(12.0))
+        .text_size(rem_px(12.0))
         .text_color(fg)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(rem_px(6.0))
         .when(!disabled, |b| b.hover(move |s| s.bg(hover_bg)))
         .when(disabled, |b| b.opacity(0.55))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

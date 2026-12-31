@@ -234,12 +234,12 @@ pub(crate) fn render_active_filter_chips(
         .w_full()
         .px_4()
         .pt_1()
-        .pb(px(2.0))
+        .pb(crate::views::primitives::rem_px(2.0))
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0));
+        .gap(crate::views::primitives::rem_px(6.0));
 
     for (kind, label, dot_rgba) in chips {
         let mut chip = div()
@@ -247,8 +247,8 @@ pub(crate) fn render_active_filter_chips(
             .role(Role::Button)
             .test_support()
             .aria_label(format!("移除筛选 {label}"))
-            .h(px(24.0))
-            .px(px(9.0))
+            .h(crate::views::primitives::rem_px(24.0))
+            .px(crate::views::primitives::rem_px(9.0))
             .rounded(px(999.0))
             .bg(tokens.segment_track)
             .border_1()
@@ -257,8 +257,8 @@ pub(crate) fn render_active_filter_chips(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
-            .text_size(px(11.0))
+            .gap(crate::views::primitives::rem_px(5.0))
+            .text_size(crate::views::primitives::rem_px(11.0))
             .text_color(tokens.text)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.remove_filter_chip(tab, kind, cx);
@@ -266,7 +266,7 @@ pub(crate) fn render_active_filter_chips(
         if let Some(hex) = dot_rgba {
             chip = chip.child(
                 div()
-                    .size(px(10.0))
+                    .size(crate::views::primitives::rem_px(10.0))
                     .rounded(px(999.0))
                     .bg(rgba(hex))
                     .border_1()
@@ -285,14 +285,14 @@ pub(crate) fn render_active_filter_chips(
             .role(Role::Button)
             .test_support()
             .aria_label("重置筛选")
-            .h(px(24.0))
-            .px(px(8.0))
+            .h(crate::views::primitives::rem_px(24.0))
+            .px(crate::views::primitives::rem_px(8.0))
             .rounded(px(999.0))
             .hover(|style| style.bg(tokens.hover))
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.0))
+            .text_size(crate::views::primitives::rem_px(11.0))
             .text_color(tokens.muted)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.reset_tab_filters(tab, cx);

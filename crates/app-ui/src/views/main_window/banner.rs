@@ -13,7 +13,6 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::div;
-use gpui_kit::px;
 
 use crate::views::settings::SettingsCategory;
 
@@ -99,7 +98,7 @@ impl MainWindow {
             .mb_3()
             .px_3()
             .py_2()
-            .rounded(px(8.0))
+            .rounded(crate::views::primitives::rem_px(8.0))
             .bg(bg)
             .border_1()
             .border_color(border)

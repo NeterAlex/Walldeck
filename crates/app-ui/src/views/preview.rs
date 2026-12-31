@@ -1,5 +1,5 @@
 use app_domain::aspect_label_for;
-use gpui_kit::base::Button as BaseButton;
+use gpui_kit::base::{Button as BaseButton, FocusTrapElement as _};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -60,7 +60,7 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-title")
                 .test_support()
                 .aria_label(item.title.clone())
-                .text_size(px(14.0))
+                .text_size(crate::views::primitives::rem_px(14.0))
                 .text_color(overlay.text_bright)
                 .truncate()
                 .child(item.title.clone()),
@@ -68,13 +68,13 @@ pub(crate) fn render_preview_overlay(
     if is_current {
         title_row = title_row.child(
             div()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(crate::views::primitives::rem_px(6.0))
+                .py(crate::views::primitives::rem_px(2.0))
+                .rounded(crate::views::primitives::rem_px(4.0))
                 .bg(overlay.current_bg)
                 .border_1()
                 .border_color(overlay.current_border)
-                .text_size(px(11.0))
+                .text_size(crate::views::primitives::rem_px(11.0))
                 .text_color(overlay.current_fg)
                 .child("当前壁纸"),
         );
@@ -85,13 +85,13 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-lockscreen-badge")
                 .test_support()
                 .aria_label("当前锁屏")
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(crate::views::primitives::rem_px(6.0))
+                .py(crate::views::primitives::rem_px(2.0))
+                .rounded(crate::views::primitives::rem_px(4.0))
                 .bg(overlay.lock_bg)
                 .border_1()
                 .border_color(overlay.lock_border)
-                .text_size(px(11.0))
+                .text_size(crate::views::primitives::rem_px(11.0))
                 .text_color(overlay.lock_fg)
                 .child("当前锁屏"),
         );
@@ -102,17 +102,17 @@ pub(crate) fn render_preview_overlay(
         status_group = status_group.child(
             div()
                 .id("preview-loading-badge")
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
+                .px(crate::views::primitives::rem_px(8.0))
+                .py(crate::views::primitives::rem_px(3.0))
+                .rounded(crate::views::primitives::rem_px(6.0))
                 .bg(overlay.loading_bg)
                 .border_1()
                 .border_color(overlay.border_faint)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.0))
+                .gap(crate::views::primitives::rem_px(5.0))
+                .text_size(crate::views::primitives::rem_px(11.0))
                 .text_color(overlay.text_soft)
                 .child(Icon::default().path("icons/loader.svg").xsmall())
                 .child("正在加载原图…"),
@@ -123,13 +123,13 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-error-badge")
                 .test_support()
                 .aria_label(err.clone())
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
+                .px(crate::views::primitives::rem_px(8.0))
+                .py(crate::views::primitives::rem_px(3.0))
+                .rounded(crate::views::primitives::rem_px(6.0))
                 .bg(overlay.error_bg)
                 .border_1()
                 .border_color(overlay.error_border)
-                .text_size(px(11.0))
+                .text_size(crate::views::primitives::rem_px(11.0))
                 .text_color(overlay.error_fg)
                 .child(err.clone()),
         );
@@ -140,7 +140,7 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-counter")
                 .test_support()
                 .aria_label(format!("{} / {}", index + 1, total))
-                .text_size(px(12.0))
+                .text_size(crate::views::primitives::rem_px(12.0))
                 .text_color(overlay.text_muted)
                 .child(format!("{} / {}", index + 1, total)),
         );
@@ -173,7 +173,7 @@ pub(crate) fn render_preview_overlay(
         .w_full()
         .px_4()
         .py_3()
-        .rounded(px(10.0))
+        .rounded(crate::views::primitives::rem_px(10.0))
         .bg(overlay.surface)
         .border_1()
         .border_color(overlay.border_subtle)
@@ -188,13 +188,13 @@ pub(crate) fn render_preview_overlay(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(crate::views::primitives::rem_px(2.0))
                 .flex_1()
                 .min_w_0()
                 .child(title_row)
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(crate::views::primitives::rem_px(11.0))
                         .text_color(overlay.text_muted_dim)
                         .truncate()
                         .child(meta),
@@ -213,8 +213,8 @@ pub(crate) fn render_preview_overlay(
     let prev_btn = BaseButton::new("preview-prev-btn")
         .accessibility_label("上一张")
         .disabled(!can_prev)
-        .size(px(36.0))
-        .rounded(px(18.0))
+        .size(crate::views::primitives::rem_px(36.0))
+        .rounded(crate::views::primitives::rem_px(18.0))
         .bg(overlay.stage_panel)
         .border_1()
         .border_color(overlay.border)
@@ -237,8 +237,8 @@ pub(crate) fn render_preview_overlay(
     let next_btn = BaseButton::new("preview-next-btn")
         .accessibility_label("下一张")
         .disabled(!can_next)
-        .size(px(36.0))
-        .rounded(px(18.0))
+        .size(crate::views::primitives::rem_px(36.0))
+        .rounded(crate::views::primitives::rem_px(18.0))
         .bg(overlay.stage_panel)
         .border_1()
         .border_color(overlay.border)
@@ -274,7 +274,7 @@ pub(crate) fn render_preview_overlay(
                     .image_cache(&view.preview_cache)
                     .max_w_full()
                     .max_h_full()
-                    .rounded(px(8.0))
+                    .rounded(crate::views::primitives::rem_px(8.0))
                     .object_fit(ObjectFit::Contain),
             )
             .into_any_element()
@@ -283,14 +283,14 @@ pub(crate) fn render_preview_overlay(
             .id("preview-image-surface")
             .test_support()
             .aria_label("图片加载失败")
-            .size(px(240.0))
-            .rounded(px(8.0))
+            .size(crate::views::primitives::rem_px(240.0))
+            .rounded(crate::views::primitives::rem_px(8.0))
             .bg(overlay.stage_panel)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.0))
+            .gap(crate::views::primitives::rem_px(8.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
@@ -300,7 +300,7 @@ pub(crate) fn render_preview_overlay(
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(crate::views::primitives::rem_px(12.0))
                     .text_color(overlay.text_soft)
                     .child("图片加载失败"),
             )
@@ -308,8 +308,8 @@ pub(crate) fn render_preview_overlay(
     } else {
         div()
             .id("preview-image-surface")
-            .size(px(240.0))
-            .rounded(px(8.0))
+            .size(crate::views::primitives::rem_px(240.0))
+            .rounded(crate::views::primitives::rem_px(8.0))
             .bg(overlay.stage_panel)
             .flex()
             .items_center()
@@ -360,7 +360,7 @@ pub(crate) fn render_preview_overlay(
         .id("preview-action-bar")
         .px_3()
         .py_2()
-        .rounded(px(10.0))
+        .rounded(crate::views::primitives::rem_px(10.0))
         .bg(overlay.surface_strong)
         .border_1()
         .border_color(overlay.border)
@@ -537,7 +537,7 @@ pub(crate) fn render_preview_overlay(
     }
 
     div()
-        .id("preview-overlay")
+        .id("preview-overlay-host")
         .role(Role::Dialog)
         .test_support()
         .aria_label("壁纸预览")
@@ -557,5 +557,6 @@ pub(crate) fn render_preview_overlay(
         .child(header)
         .child(stage)
         .child(action_bar)
+        .focus_trap("preview-overlay", &view.preview_focus)
         .into_any_element()
 }

@@ -35,8 +35,10 @@ use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::Entity;
 use gpui_kit::FocusHandle;
+use gpui_kit::Global;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
+use gpui_kit::KeyBinding;
 use gpui_kit::ParentElement as _;
 use gpui_kit::Pixels;
 use gpui_kit::Render;
@@ -73,6 +75,38 @@ use crate::views::monitor_picker::render_monitor_picker;
 use crate::views::preview::render_preview_overlay;
 use crate::views::settings::SettingsCategory;
 use crate::views::settings::render_settings;
+
+pub(crate) const MAIN_WINDOW_CONTEXT: &str = "MainWindow";
+
+gpui_kit::actions!(
+    walldeck,
+    [
+        DismissOverlay,
+        PrevPreview,
+        NextPreview,
+        FocusSearch,
+        FocusSettingsSearch
+    ]
+);
+
+struct KeybindingsInitialized;
+
+impl Global for KeybindingsInitialized {}
+
+/// Registers `MainWindow` keybindings once per GPUI `App` instance.
+pub fn ensure_keybindings(cx: &mut App) {
+    if cx.has_global::<KeybindingsInitialized>() {
+        return;
+    }
+    cx.set_global(KeybindingsInitialized);
+    cx.bind_keys([
+        KeyBinding::new("escape", DismissOverlay, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("left", PrevPreview, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("right", NextPreview, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-k", FocusSearch, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-f", FocusSettingsSearch, Some(MAIN_WINDOW_CONTEXT)),
+    ]);
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreviewState {
@@ -274,7 +308,7 @@ impl Render for TooltipLabel {
         div()
             .px_2()
             .py_1()
-            .rounded(px(5.0))
+            .rounded(crate::views::primitives::rem_px(5.0))
             .bg(cx.theme().popover)
             .border_1()
             .border_color(cx.theme().border)
@@ -302,8 +336,15 @@ pub struct MainWindow {
     pub(crate) command_tx: Option<WakeSender<AppCommand>>,
     pub(crate) l1_cache: Entity<L1ImageCache>,
     pub(crate) preview_cache: Entity<L1ImageCache>,
+    pub(crate) main_focus: FocusHandle,
     pub(crate) preview_focus: FocusHandle,
+    pub(crate) monitor_picker_focus: FocusHandle,
     pub(crate) filter_focus: FocusHandle,
+    preview_previous_focus: Option<FocusHandle>,
+    picker_previous_focus: Option<FocusHandle>,
+    pub(super) pending_picker_focus: bool,
+    pub(super) pending_restore_picker_focus: bool,
+    pub(super) pending_restore_preview_focus: bool,
     scroll_handles: HashMap<NavTab, VirtualListScrollHandle>,
 
     pub(crate) active_tab: NavTab,
@@ -524,8 +565,12 @@ impl MainWindow {
             },
         ));
 
+        ensure_keybindings(cx);
         let preview_cache = L1ImageCache::with_limits(DEFAULT_L1_LIMIT_BYTES, 1, cx);
-        let preview_focus = cx.focus_handle();
+        let main_focus = cx.focus_handle();
+        main_focus.focus(window, cx);
+        let preview_focus = cx.focus_handle().tab_stop(true);
+        let monitor_picker_focus = cx.focus_handle().tab_stop(true);
         let filter_focus = cx.focus_handle();
 
         let cached_flags = service
@@ -537,8 +582,15 @@ impl MainWindow {
             command_tx,
             l1_cache,
             preview_cache,
+            main_focus,
             preview_focus,
+            monitor_picker_focus,
             filter_focus,
+            preview_previous_focus: None,
+            picker_previous_focus: None,
+            pending_picker_focus: false,
+            pending_restore_picker_focus: false,
+            pending_restore_preview_focus: false,
             scroll_handles: HashMap::new(),
             active_tab: NavTab::Bing,
             settings_category: SettingsCategory::Appearance,
@@ -649,6 +701,25 @@ impl Render for MainWindow {
                 });
             });
         }
+        if self.pending_picker_focus && self.monitor_picker_item.is_some() {
+            self.pending_picker_focus = false;
+            if self.picker_previous_focus.is_none() {
+                self.picker_previous_focus = window.focused(cx);
+            }
+            self.monitor_picker_focus.focus(window, cx);
+        }
+        if self.pending_restore_picker_focus {
+            self.pending_restore_picker_focus = false;
+            if let Some(prev) = self.picker_previous_focus.take() {
+                prev.focus(window, cx);
+            }
+        }
+        if self.pending_restore_preview_focus {
+            self.pending_restore_preview_focus = false;
+            if let Some(prev) = self.preview_previous_focus.take() {
+                prev.focus(window, cx);
+            }
+        }
         self.refresh_gallery_flags();
         let config = self.config_snapshot();
         let backdrop = config.backdrop_mode;
@@ -678,7 +749,9 @@ impl Render for MainWindow {
             .flex_col()
             .overflow_hidden()
             .when(!is_maximized, |d| {
-                d.rounded(px(14.0)).border_1().border_color(tokens.border)
+                d.rounded(crate::views::primitives::rem_px(14.0))
+                    .border_1()
+                    .border_color(tokens.border)
             })
             .child(self.render_topbar(is_dark, is_maximized, window, tokens, cx));
 
@@ -725,11 +798,13 @@ impl Render for MainWindow {
             .h_full()
             .min_w_0()
             .when(!is_maximized, |d| {
-                d.py(px(8.0)).pr(px(8.0)).pl(if self.sidebar_collapsed {
-                    px(8.0)
-                } else {
-                    px(0.0)
-                })
+                d.py(crate::views::primitives::rem_px(8.0))
+                    .pr(crate::views::primitives::rem_px(8.0))
+                    .pl(if self.sidebar_collapsed {
+                        crate::views::primitives::rem_px(8.0)
+                    } else {
+                        px(0.0)
+                    })
             })
             .child(panel);
 
@@ -740,7 +815,13 @@ impl Render for MainWindow {
             .text_color(fg)
             .flex()
             .flex_row()
-            .on_key_down(cx.listener(Self::handle_key_down));
+            .track_focus(&self.main_focus)
+            .key_context(MAIN_WINDOW_CONTEXT)
+            .on_action(cx.listener(Self::on_action_dismiss_overlay))
+            .on_action(cx.listener(Self::on_action_prev_preview))
+            .on_action(cx.listener(Self::on_action_next_preview))
+            .on_action(cx.listener(Self::on_action_focus_search))
+            .on_action(cx.listener(Self::on_action_focus_settings_search));
 
         if !self.sidebar_collapsed {
             root = root.child(self.render_sidebar(backdrop, tokens, cx));
@@ -758,7 +839,12 @@ impl Render for MainWindow {
         }
 
         if let Some(item) = picker_item {
-            root = root.child(render_monitor_picker(&item, &monitors, cx));
+            root = root.child(render_monitor_picker(
+                &item,
+                &monitors,
+                &self.monitor_picker_focus,
+                cx,
+            ));
         }
 
         root

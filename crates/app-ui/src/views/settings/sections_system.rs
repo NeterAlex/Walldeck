@@ -74,7 +74,7 @@ pub(super) fn append_storage(
             "超出上限时自动清理最早的缩略图",
             Some(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(crate::views::primitives::rem_px(12.0))
                     .text_color(tokens.muted)
                     .child(format!("{thumb_limit_mb} MB"))
                     .into_any_element(),
@@ -96,7 +96,7 @@ pub(super) fn append_storage(
             "自动保留当前壁纸与收藏图片",
             Some(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(crate::views::primitives::rem_px(12.0))
                     .text_color(tokens.muted)
                     .child(format!("{original_limit_mb} MB"))
                     .into_any_element(),
@@ -191,11 +191,11 @@ pub(super) fn append_about(
             "Walldeck",
             "Windows 11 原生静态壁纸工具 · MIT 许可证",
             div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
+                .px(crate::views::primitives::rem_px(8.0))
+                .py(crate::views::primitives::rem_px(3.0))
+                .rounded(crate::views::primitives::rem_px(6.0))
                 .bg(tokens.segment_track)
-                .text_size(px(12.0))
+                .text_size(crate::views::primitives::rem_px(12.0))
                 .text_color(tokens.text)
                 .child(format!("v{}", env!("CARGO_PKG_VERSION")))
                 .into_any_element(),

@@ -3,7 +3,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
@@ -144,7 +144,7 @@ pub(super) fn append(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(crate::views::primitives::rem_px(11.0))
                                 .text_color(tokens.muted)
                                 .child("浅色"),
                         )
@@ -162,7 +162,7 @@ pub(super) fn append(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(crate::views::primitives::rem_px(11.0))
                                 .text_color(tokens.muted)
                                 .child("深色"),
                         )

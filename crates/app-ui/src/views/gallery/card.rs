@@ -95,7 +95,7 @@ pub(super) fn render_card(
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(4.0))
+            .gap(crate::views::primitives::rem_px(4.0))
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .small()
@@ -103,7 +103,7 @@ pub(super) fn render_card(
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(crate::views::primitives::rem_px(11.0))
                     .text_color(tokens.muted)
                     .child("缩略图加载失败"),
             )
@@ -144,7 +144,7 @@ pub(super) fn render_card(
         .h(px(img_h))
         .flex_1()
         .min_w_0()
-        .rounded(px(12.0))
+        .rounded(crate::views::primitives::rem_px(12.0))
         .border_1()
         .border_color(border_color)
         .bg(tokens.surface)
@@ -162,11 +162,11 @@ pub(super) fn render_card(
                 .absolute()
                 .top_2()
                 .left_2()
-                .px(px(6.0))
-                .py(px(2.0))
+                .px(crate::views::primitives::rem_px(6.0))
+                .py(crate::views::primitives::rem_px(2.0))
                 .rounded(px(999.0))
                 .bg(overlay.pill_dark)
-                .text_size(px(10.0))
+                .text_size(crate::views::primitives::rem_px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(overlay.text_bright)
                 .opacity(0.0)
@@ -183,15 +183,15 @@ pub(super) fn render_card(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0));
+            .gap(crate::views::primitives::rem_px(4.0));
         if is_current {
             status_pills = status_pills.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .px(crate::views::primitives::rem_px(6.0))
+                    .py(crate::views::primitives::rem_px(2.0))
                     .rounded(px(999.0))
                     .bg(overlay.pill_current)
-                    .text_size(px(10.0))
+                    .text_size(crate::views::primitives::rem_px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(overlay.text_bright)
                     .child("当前"),
@@ -200,11 +200,11 @@ pub(super) fn render_card(
         if is_lock_screen {
             status_pills = status_pills.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .px(crate::views::primitives::rem_px(6.0))
+                    .py(crate::views::primitives::rem_px(2.0))
                     .rounded(px(999.0))
                     .bg(overlay.pill_lock)
-                    .text_size(px(10.0))
+                    .text_size(crate::views::primitives::rem_px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(overlay.lock_fg)
                     .child("锁屏"),
@@ -213,7 +213,7 @@ pub(super) fn render_card(
         if is_fav {
             status_pills = status_pills.child(
                 div()
-                    .size(px(20.0))
+                    .size(crate::views::primitives::rem_px(20.0))
                     .rounded(px(999.0))
                     .bg(overlay.pill_dark)
                     .flex()
@@ -234,8 +234,8 @@ pub(super) fn render_card(
         .left_0()
         .right_0()
         .bottom_0()
-        .h(px(48.0))
-        .px(px(8.0))
+        .h(crate::views::primitives::rem_px(48.0))
+        .px(crate::views::primitives::rem_px(8.0))
         .bg(gpui_kit::linear_gradient(
             180.0,
             gpui_kit::linear_color_stop(overlay.scrim_top, 0.0),
@@ -245,13 +245,13 @@ pub(super) fn render_card(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(4.0))
+        .gap(crate::views::primitives::rem_px(4.0))
         .opacity(0.0)
         .group_hover("wallpaper-card", |style| style.opacity(1.0));
 
     let mut metadata = div().flex().flex_col().min_w_0().gap(px(1.0)).child(
         div()
-            .text_size(px(11.0))
+            .text_size(crate::views::primitives::rem_px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(overlay.text_dim)
             .truncate()
@@ -261,7 +261,7 @@ pub(super) fn render_card(
         metadata = metadata.child(
             div()
                 .id(SharedString::from(format!("attr-{id_key}")))
-                .text_size(px(10.0))
+                .text_size(crate::views::primitives::rem_px(10.0))
                 .text_color(overlay.text_meta)
                 .truncate()
                 .test_support()
@@ -272,16 +272,16 @@ pub(super) fn render_card(
 
     let apply = BaseButton::new(apply_id)
         .accessibility_label("设为壁纸")
-        .h(px(24.0))
-        .px(px(9.0))
+        .h(crate::views::primitives::rem_px(24.0))
+        .px(crate::views::primitives::rem_px(9.0))
         .rounded(px(999.0))
         .bg(overlay.primary_bg)
         .hover(move |style| style.bg(overlay.primary_hover))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
-        .text_size(px(11.0))
+        .gap(crate::views::primitives::rem_px(4.0))
+        .text_size(crate::views::primitives::rem_px(11.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(overlay.primary_fg)
         .tooltip(ui_tooltip("设为壁纸"))
@@ -422,7 +422,7 @@ pub(super) fn render_card(
         .flex_none()
         .flex_row()
         .items_center()
-        .gap(px(3.0))
+        .gap(crate::views::primitives::rem_px(3.0))
         .child(apply)
         .child(lock_action)
         .child(download_action)
@@ -441,7 +441,7 @@ pub(super) fn render_card(
                 stop_mouse_down: true,
             },
             div()
-                .text_size(px(12.0))
+                .text_size(crate::views::primitives::rem_px(12.0))
                 .text_color(overlay.text)
                 .child("↗")
                 .into_any_element(),

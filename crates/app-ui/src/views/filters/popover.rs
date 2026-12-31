@@ -40,9 +40,9 @@ fn filter_pill_with_tooltip(
     BaseButton::new(id.into())
         .accessibility_label(label.clone())
         .selected(active)
-        .h(px(26.0))
-        .px(px(10.0))
-        .rounded(px(7.0))
+        .h(crate::views::primitives::rem_px(26.0))
+        .px(crate::views::primitives::rem_px(10.0))
+        .rounded(crate::views::primitives::rem_px(7.0))
         .bg(if active {
             tokens.primary_bg
         } else {
@@ -55,7 +55,7 @@ fn filter_pill_with_tooltip(
             tokens.border
         })
         .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-        .text_size(px(11.5))
+        .text_size(crate::views::primitives::rem_px(11.5))
         .font_weight(if active {
             FontWeight::MEDIUM
         } else {
@@ -77,7 +77,11 @@ fn render_pill_group(
     pills: Vec<AnyElement>,
     tokens: FluentTokens,
 ) -> AnyElement {
-    let mut row = div().flex().flex_row().flex_wrap().gap(px(5.0));
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(crate::views::primitives::rem_px(5.0));
     for p in pills {
         row = row.child(p);
     }
@@ -85,7 +89,7 @@ fn render_pill_group(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(crate::views::primitives::rem_px(6.0))
         .child(section_label(title, tokens))
         .child(row)
         .into_any_element()
@@ -97,7 +101,11 @@ fn render_color_palette(
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
-    let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(crate::views::primitives::rem_px(6.0));
     for swatch in ColorSwatch::ALL {
         let s = *swatch;
         let active = selected == Some(s);
@@ -106,7 +114,7 @@ fn render_color_palette(
             BaseButton::new(SharedString::from(format!("filter-color-{s:?}")))
                 .accessibility_label(s.label())
                 .selected(active)
-                .size(px(24.0))
+                .size(crate::views::primitives::rem_px(24.0))
                 .rounded(px(999.0))
                 .border_2()
                 .border_color(if active {
@@ -120,7 +128,7 @@ fn render_color_palette(
                 }))
                 .child(
                     div()
-                        .size(px(17.0))
+                        .size(crate::views::primitives::rem_px(17.0))
                         .rounded(px(999.0))
                         .bg(fill)
                         .border_1()
@@ -132,7 +140,7 @@ fn render_color_palette(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(crate::views::primitives::rem_px(6.0))
         .child(section_label("主色调", tokens))
         .child(row)
         .into_any_element()
@@ -149,14 +157,19 @@ pub(crate) fn render_filter_popover(
     let f = &view.tab_filters;
     let wh_is_toplist = view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist;
     let active_count = f.active_count(tab, wh_is_toplist);
-    let max_body_h = (f32::from(window.viewport_size().height) - 128.0).max(160.0);
+    let scale = crate::views::primitives::rem_scale(window);
+    let max_body_h = (f32::from(window.viewport_size().height) - 128.0 * scale).max(160.0 * scale);
 
-    let mut body = div().w_full().flex().flex_col().gap(px(12.0));
+    let mut body = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(crate::views::primitives::rem_px(12.0));
     match tab {
         NavTab::Bing => {
             body = body.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(crate::views::primitives::rem_px(12.0))
                     .text_color(tokens.muted)
                     .child("Bing 搜索仅匹配当前所选年月（支持空格多词组合）。如需浏览更多壁纸，请点击左上角年份/月份切换。"),
             );
@@ -336,7 +349,7 @@ pub(crate) fn render_filter_popover(
                 })
                 .collect();
             body = body.child(render_pill_group("方向", ori_pills, tokens));
-            body = body.child(div().text_size(px(11.0)).text_color(tokens.muted).child(
+            body = body.child(div().text_size(crate::views::primitives::rem_px(11.0)).text_color(tokens.muted).child(
                 "来源：konachan.net（已严格锁定全年龄 rating:safe，搜索支持最多 2 个英文标签）",
             ));
         }
@@ -485,7 +498,7 @@ pub(crate) fn render_filter_popover(
         .justify_between()
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(crate::views::primitives::rem_px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tokens.text)
                 .child("筛选"),
@@ -494,11 +507,11 @@ pub(crate) fn render_filter_popover(
         header = header.child(
             BaseButton::new("filter-popover-reset-btn")
                 .accessibility_label("重置筛选")
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
+                .px(crate::views::primitives::rem_px(8.0))
+                .py(crate::views::primitives::rem_px(3.0))
+                .rounded(crate::views::primitives::rem_px(6.0))
                 .hover(|style| style.bg(tokens.hover))
-                .text_size(px(11.5))
+                .text_size(crate::views::primitives::rem_px(11.5))
                 .text_color(tokens.muted)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.reset_tab_filters(tab, cx);
@@ -510,7 +523,7 @@ pub(crate) fn render_filter_popover(
     div()
         .id("filter-popover-layer")
         .absolute()
-        .top(px(46.0))
+        .top(crate::views::primitives::rem_px(46.0))
         .left_0()
         .right_0()
         .bottom_0()
@@ -527,12 +540,12 @@ pub(crate) fn render_filter_popover(
                 .track_focus(&view.filter_focus)
                 .absolute()
                 .top(px(0.0))
-                .right(px(14.0))
-                .w(px(320.0))
-                .p(px(14.0))
+                .right(crate::views::primitives::rem_px(14.0))
+                .w(crate::views::primitives::rem_px(320.0))
+                .p(crate::views::primitives::rem_px(14.0))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(crate::views::primitives::rem_px(12.0))
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.stop_propagation();
                 }))
@@ -543,7 +556,7 @@ pub(crate) fn render_filter_popover(
                         .w_full()
                         .max_h(px(max_body_h))
                         .overflow_y_scrollbar()
-                        .pr(px(2.0))
+                        .pr(crate::views::primitives::rem_px(2.0))
                         .child(body),
                 ),
         )

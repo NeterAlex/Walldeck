@@ -46,7 +46,7 @@ impl MainWindow {
 
         let brand_header = div()
             .w_full()
-            .h(px(48.0))
+            .h(crate::views::primitives::rem_px(48.0))
             .px_3()
             .flex()
             .flex_row()
@@ -64,13 +64,13 @@ impl MainWindow {
                     .window_control_area(WindowControlArea::Drag)
                     .child(
                         img("brand/walldeck-32.png")
-                            .size(px(22.0))
-                            .rounded(px(6.0))
+                            .size(crate::views::primitives::rem_px(22.0))
+                            .rounded(crate::views::primitives::rem_px(6.0))
                             .object_fit(ObjectFit::Cover),
                     )
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(crate::views::primitives::rem_px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.text)
                             .child("Walldeck"),
@@ -82,8 +82,8 @@ impl MainWindow {
                     .role(Role::Button)
                     .test_support()
                     .aria_label("收起侧栏")
-                    .size(px(26.0))
-                    .rounded(px(7.0))
+                    .size(crate::views::primitives::rem_px(26.0))
+                    .rounded(crate::views::primitives::rem_px(7.0))
                     .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .flex_none()
@@ -101,15 +101,19 @@ impl MainWindow {
                     ),
             );
 
-        let mut online = div().flex().flex_col().gap(px(2.0)).child(
-            div()
-                .px(px(10.0))
-                .pb(px(3.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.muted)
-                .child("在线图源"),
-        );
+        let mut online = div()
+            .flex()
+            .flex_col()
+            .gap(crate::views::primitives::rem_px(2.0))
+            .child(
+                div()
+                    .px(crate::views::primitives::rem_px(10.0))
+                    .pb(crate::views::primitives::rem_px(3.0))
+                    .text_size(crate::views::primitives::rem_px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.muted)
+                    .child("在线图源"),
+            );
         for tab in [
             NavTab::Bing,
             NavTab::Wallhaven,
@@ -120,15 +124,19 @@ impl MainWindow {
             online = online.child(self.render_nav_item(tab, None, tokens, cx));
         }
 
-        let mut personal = div().flex().flex_col().gap(px(2.0)).child(
-            div()
-                .px(px(10.0))
-                .pb(px(3.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.muted)
-                .child("个人"),
-        );
+        let mut personal = div()
+            .flex()
+            .flex_col()
+            .gap(crate::views::primitives::rem_px(2.0))
+            .child(
+                div()
+                    .px(crate::views::primitives::rem_px(10.0))
+                    .pb(crate::views::primitives::rem_px(3.0))
+                    .text_size(crate::views::primitives::rem_px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.muted)
+                    .child("个人"),
+            );
         personal = personal
             .child(self.render_nav_item(NavTab::Local, None, tokens, cx))
             .child(self.render_nav_item(
@@ -146,7 +154,7 @@ impl MainWindow {
 
         div()
             .id("app-sidebar")
-            .w(px(SIDEBAR_WIDTH_PX))
+            .w(crate::views::primitives::rem_px(SIDEBAR_WIDTH_PX))
             .h_full()
             .flex_none()
             .bg(sidebar_bg)
@@ -156,12 +164,12 @@ impl MainWindow {
             .child(
                 div()
                     .flex_1()
-                    .px(px(10.0))
+                    .px(crate::views::primitives::rem_px(10.0))
                     .pt_1()
                     .pb_2()
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
+                    .gap(crate::views::primitives::rem_px(14.0))
                     .child(online)
                     .child(personal)
                     .child(div().flex_1())
@@ -186,9 +194,9 @@ impl MainWindow {
             .accessibility_label(tab.label())
             .selected(active)
             .w_full()
-            .h(px(34.0))
-            .px(px(10.0))
-            .rounded(px(9.0))
+            .h(crate::views::primitives::rem_px(34.0))
+            .px(crate::views::primitives::rem_px(10.0))
+            .rounded(crate::views::primitives::rem_px(9.0))
             .bg(if active {
                 tokens.segment_active
             } else {
@@ -211,13 +219,13 @@ impl MainWindow {
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(crate::views::primitives::rem_px(8.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(9.0))
+                    .gap(crate::views::primitives::rem_px(9.0))
                     .min_w_0()
                     .child(
                         Icon::default()
@@ -227,7 +235,7 @@ impl MainWindow {
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(crate::views::primitives::rem_px(13.0))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
@@ -245,7 +253,7 @@ impl MainWindow {
         if let Some(count) = badge_count {
             row = row.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(crate::views::primitives::rem_px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.muted)
                     .child(count.to_string()),
@@ -294,8 +302,8 @@ impl MainWindow {
 
         let thumb_el = if let Some(path) = thumb_path {
             div()
-                .size(px(26.0))
-                .rounded(px(6.0))
+                .size(crate::views::primitives::rem_px(26.0))
+                .rounded(crate::views::primitives::rem_px(6.0))
                 .overflow_hidden()
                 .flex_none()
                 .child(
@@ -306,8 +314,8 @@ impl MainWindow {
                 )
         } else {
             div()
-                .size(px(26.0))
-                .rounded(px(6.0))
+                .size(crate::views::primitives::rem_px(26.0))
+                .rounded(crate::views::primitives::rem_px(6.0))
                 .bg(tokens.segment_track)
                 .flex_none()
                 .flex()
@@ -327,13 +335,13 @@ impl MainWindow {
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
+            .gap(crate::views::primitives::rem_px(6.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(crate::views::primitives::rem_px(7.0))
                     .flex_1()
                     .min_w_0()
                     .child(thumb_el)
@@ -343,10 +351,14 @@ impl MainWindow {
                             .flex_col()
                             .min_w_0()
                             .child({
-                                let mut row =
-                                    div().flex().flex_row().items_center().gap(px(4.0)).child(
+                                let mut row = div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(crate::views::primitives::rem_px(4.0))
+                                    .child(
                                         div()
-                                            .text_size(px(10.0))
+                                            .text_size(crate::views::primitives::rem_px(10.0))
                                             .text_color(tokens.muted)
                                             .child("当前壁纸"),
                                     );
@@ -371,7 +383,7 @@ impl MainWindow {
                             })
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(crate::views::primitives::rem_px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(tokens.text)
                                     .truncate()
@@ -386,8 +398,8 @@ impl MainWindow {
                     .role(Role::Button)
                     .test_support()
                     .aria_label("查看出处")
-                    .size(px(22.0))
-                    .rounded(px(6.0))
+                    .size(crate::views::primitives::rem_px(22.0))
+                    .rounded(crate::views::primitives::rem_px(6.0))
                     .hover(|style| style.bg(tokens.hover))
                     .flex_none()
                     .flex()
@@ -399,7 +411,7 @@ impl MainWindow {
                     }))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(crate::views::primitives::rem_px(12.0))
                             .text_color(tokens.muted)
                             .child("↗"),
                     ),
@@ -412,7 +424,7 @@ impl MainWindow {
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(4.0))
+            .gap(crate::views::primitives::rem_px(4.0))
             .child(
                 div()
                     .id("status-rotation-toggle")
@@ -425,16 +437,16 @@ impl MainWindow {
                     } else {
                         "开启自动轮换"
                     })
-                    .h(px(24.0))
-                    .px(px(7.0))
+                    .h(crate::views::primitives::rem_px(24.0))
+                    .px(crate::views::primitives::rem_px(7.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
                     .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
-                    .text_size(px(11.0))
+                    .gap(crate::views::primitives::rem_px(4.0))
+                    .text_size(crate::views::primitives::rem_px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text)
                     .tooltip(ui_tooltip("切换自动轮换"))
@@ -463,14 +475,14 @@ impl MainWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(crate::views::primitives::rem_px(2.0))
                     .child(
                         div()
                             .id("toolbar-prev")
                             .role(Role::Button)
                             .test_support()
                             .aria_label("上一张壁纸")
-                            .size(px(24.0))
+                            .size(crate::views::primitives::rem_px(24.0))
                             .rounded(px(999.0))
                             .hover(|style| style.bg(tokens.hover))
                             .flex()
@@ -493,7 +505,7 @@ impl MainWindow {
                             .role(Role::Button)
                             .test_support()
                             .aria_label("下一张壁纸")
-                            .size(px(24.0))
+                            .size(crate::views::primitives::rem_px(24.0))
                             .rounded(px(999.0))
                             .hover(|style| style.bg(tokens.hover))
                             .flex()
@@ -515,14 +527,14 @@ impl MainWindow {
         div()
             .id("sidebar-current-card")
             .w_full()
-            .p(px(8.0))
-            .rounded(px(10.0))
+            .p(crate::views::primitives::rem_px(8.0))
+            .rounded(crate::views::primitives::rem_px(10.0))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(crate::views::primitives::rem_px(6.0))
             .child(header)
             .child(controls)
     }

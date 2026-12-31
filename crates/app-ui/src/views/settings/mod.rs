@@ -123,17 +123,17 @@ pub(crate) fn render_settings(
 
     // --- Build left settings rail ---
     let mut search_bar = div()
-        .h(px(32.0))
+        .h(crate::views::primitives::rem_px(32.0))
         .w_full()
-        .px(px(8.0))
-        .rounded(px(8.0))
+        .px(crate::views::primitives::rem_px(8.0))
+        .rounded(crate::views::primitives::rem_px(8.0))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(crate::views::primitives::rem_px(6.0))
         .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
         .child(
             div().flex_1().min_w_0().child(
@@ -147,8 +147,8 @@ pub(crate) fn render_settings(
         search_bar = search_bar.child(
             gpui_kit::base::Button::new("settings-search-clear")
                 .accessibility_label("清空搜索")
-                .size(px(20.0))
-                .rounded(px(4.0))
+                .size(crate::views::primitives::rem_px(20.0))
+                .rounded(crate::views::primitives::rem_px(4.0))
                 .hover(|style| style.bg(tokens.hover))
                 .tooltip(ui_tooltip("清空搜索"))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -162,17 +162,20 @@ pub(crate) fn render_settings(
     } else {
         search_bar = search_bar.child(
             div()
-                .px(px(5.0))
+                .px(crate::views::primitives::rem_px(5.0))
                 .py(px(1.0))
-                .rounded(px(4.0))
+                .rounded(crate::views::primitives::rem_px(4.0))
                 .bg(tokens.segment_track)
-                .text_size(px(10.0))
+                .text_size(crate::views::primitives::rem_px(10.0))
                 .text_color(tokens.muted)
                 .child("Ctrl F"),
         );
     }
 
-    let mut nav_items = div().flex().flex_col().gap(px(2.0));
+    let mut nav_items = div()
+        .flex()
+        .flex_col()
+        .gap(crate::views::primitives::rem_px(2.0));
     for category in SettingsCategory::ALL {
         let cat = *category;
         let active = !is_searching && active_category == cat;
@@ -182,9 +185,9 @@ pub(crate) fn render_settings(
                 .accessibility_label(cat.label())
                 .selected(active)
                 .w_full()
-                .h(px(34.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
+                .h(crate::views::primitives::rem_px(34.0))
+                .px(crate::views::primitives::rem_px(10.0))
+                .rounded(crate::views::primitives::rem_px(8.0))
                 .bg(if active {
                     tokens.segment_active
                 } else {
@@ -200,8 +203,8 @@ pub(crate) fn render_settings(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(9.0))
-                .text_size(px(13.0))
+                .gap(crate::views::primitives::rem_px(9.0))
+                .text_size(crate::views::primitives::rem_px(13.0))
                 .text_color(if active { tokens.text } else { tokens.muted })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_settings_category(cat, window, cx);
@@ -218,7 +221,7 @@ pub(crate) fn render_settings(
 
     let rail = div()
         .id("settings-nav-rail")
-        .w(px(220.0))
+        .w(crate::views::primitives::rem_px(220.0))
         .h_full()
         .flex_none()
         .border_r_1()
@@ -232,7 +235,7 @@ pub(crate) fn render_settings(
         .child(
             div()
                 .px_1()
-                .text_size(px(18.0))
+                .text_size(crate::views::primitives::rem_px(18.0))
                 .text_color(tokens.text)
                 .child("设置"),
         )
@@ -242,7 +245,7 @@ pub(crate) fn render_settings(
     // --- Build right content pane ---
     let mut content = div()
         .w_full()
-        .max_w(px(780.0))
+        .max_w(crate::views::primitives::rem_px(780.0))
         .pt_2()
         .pb_8()
         .pr_6()
@@ -274,7 +277,7 @@ pub(crate) fn render_settings(
                 .aria_label("未找到匹配的设置")
                 .w_full()
                 .py_12()
-                .rounded(px(12.0))
+                .rounded(crate::views::primitives::rem_px(12.0))
                 .bg(tokens.surface)
                 .border_1()
                 .border_color(tokens.border)
@@ -286,7 +289,7 @@ pub(crate) fn render_settings(
                 .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(crate::views::primitives::rem_px(13.0))
                         .text_color(tokens.muted)
                         .child("未找到匹配的设置"),
                 ),

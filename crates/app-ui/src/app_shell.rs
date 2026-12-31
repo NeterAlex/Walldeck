@@ -173,6 +173,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
         .with_assets(WalldeckAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            crate::views::main_window::ensure_keybindings(cx);
             apply_theme(service_for_app.config().theme_mode, cx);
 
             let slot: Arc<Mutex<Option<WindowSlot>>> = Arc::new(Mutex::new(None));

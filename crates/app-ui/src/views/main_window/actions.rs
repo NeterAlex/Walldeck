@@ -6,14 +6,18 @@ use app_domain::WallpaperTarget;
 use app_domain::now_epoch_secs;
 use gpui_kit::Context;
 use gpui_kit::Focusable as _;
-use gpui_kit::KeyDownEvent;
 use gpui_kit::Window;
 
 use crate::app_shell::AppCommand;
 
 use super::BannerKind;
+use super::DismissOverlay;
+use super::FocusSearch;
+use super::FocusSettingsSearch;
 use super::MainWindow;
 use super::NavTab;
+use super::NextPreview;
+use super::PrevPreview;
 use super::PreviewState;
 
 const PREVIEW_FETCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -23,6 +27,8 @@ impl MainWindow {
         let monitors = self.monitors_snapshot();
         if monitors.len() > 1 {
             self.monitor_picker_item = Some(item);
+            self.pending_picker_focus = true;
+            self.pending_restore_picker_focus = false;
             cx.notify();
         } else {
             self.apply_item_to_target(item, WallpaperTarget::All, cx);
@@ -36,11 +42,15 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.monitor_picker_item = None;
+        self.pending_picker_focus = false;
+        self.pending_restore_picker_focus = true;
         self.apply_item_to_target(item, target, cx);
     }
 
     pub fn cancel_monitor_picker(&mut self, cx: &mut Context<Self>) {
         self.monitor_picker_item = None;
+        self.pending_picker_focus = false;
+        self.pending_restore_picker_focus = true;
         cx.notify();
     }
 
@@ -152,6 +162,10 @@ impl MainWindow {
 
         let existing = self.service.existing_original_path(&item);
         let loading_original = existing.is_none();
+        if self.preview.is_none() {
+            self.preview_previous_focus = window.focused(cx);
+            self.pending_restore_preview_focus = false;
+        }
         self.preview = Some(PreviewState {
             item: item.clone(),
             row_index,
@@ -222,9 +236,21 @@ impl MainWindow {
         self.preview_task = None;
         let had_preview = self.preview.take().is_some();
         if had_preview {
-            self.preview_cache.update(cx, |cache, cx| {
-                let _ = cache.clear_all(window, cx);
-            });
+            let restore = self.preview_previous_focus.take();
+            if let Some(window) = window {
+                self.preview_cache.update(cx, |cache, cx| {
+                    let _ = cache.clear_all(Some(window), cx);
+                });
+                if let Some(prev) = restore {
+                    prev.focus(window, cx);
+                }
+            } else {
+                self.preview_cache.update(cx, |cache, cx| {
+                    let _ = cache.clear_all(None, cx);
+                });
+                self.preview_previous_focus = restore;
+                self.pending_restore_preview_focus = true;
+            }
             cx.notify();
         }
     }
@@ -303,74 +329,101 @@ impl MainWindow {
         }
     }
 
-    pub(super) fn handle_key_down(
+    pub(super) fn on_action_dismiss_overlay(
         &mut self,
-        event: &KeyDownEvent,
+        _: &DismissOverlay,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event.keystroke.key.as_str() {
-            "escape" if self.monitor_picker_item.is_some() => {
-                self.cancel_monitor_picker(cx);
-                cx.stop_propagation();
-            }
-            "escape" if self.preview.is_some() => {
-                self.close_preview(Some(window), cx);
-                cx.stop_propagation();
-            }
-            "escape" if self.filter_popover_open => {
-                self.filter_popover_open = false;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "escape" if self.search_suggest_open => {
-                self.search_suggest_open = false;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "escape" if self.archive_picker.is_some() => {
-                self.archive_picker = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "left" if self.preview.is_some() && self.monitor_picker_item.is_none() => {
-                self.step_preview(-1, window, cx);
-                cx.stop_propagation();
-            }
-            "right" if self.preview.is_some() && self.monitor_picker_item.is_none() => {
-                self.step_preview(1, window, cx);
-                cx.stop_propagation();
-            }
-            key if key.eq_ignore_ascii_case("k")
-                && event.keystroke.modifiers.control
-                && !event.keystroke.modifiers.alt
-                && !event.keystroke.modifiers.platform
-                && self.active_tab.supports_search()
-                && self.preview.is_none()
-                && self.monitor_picker_item.is_none() =>
-            {
-                self.archive_picker = None;
-                self.filter_popover_open = false;
-                self.search_suggest_open =
-                    self.active_tab.is_online_tag_feed() || self.service.has_recent_searches();
-                let focus = self.search_input.read(cx).focus_handle(cx);
-                focus.focus(window, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-            key if key.eq_ignore_ascii_case("f")
-                && event.keystroke.modifiers.control
-                && !event.keystroke.modifiers.alt
-                && !event.keystroke.modifiers.platform
-                && self.active_tab == NavTab::Settings
-                && self.preview.is_none()
-                && self.monitor_picker_item.is_none() =>
-            {
-                let focus = self.settings_search_input.read(cx).focus_handle(cx);
-                focus.focus(window, cx);
-                cx.stop_propagation();
-            }
-            _ => {}
+        if self.monitor_picker_item.is_some() {
+            self.cancel_monitor_picker(cx);
+            cx.stop_propagation();
+        } else if self.preview.is_some() {
+            self.close_preview(Some(window), cx);
+            cx.stop_propagation();
+        } else if self.filter_popover_open {
+            self.filter_popover_open = false;
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.search_suggest_open {
+            self.search_suggest_open = false;
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.archive_picker.is_some() {
+            self.archive_picker = None;
+            cx.stop_propagation();
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_prev_preview(
+        &mut self,
+        _: &PrevPreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview.is_some() && self.monitor_picker_item.is_none() {
+            self.step_preview(-1, window, cx);
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_next_preview(
+        &mut self,
+        _: &NextPreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview.is_some() && self.monitor_picker_item.is_none() {
+            self.step_preview(1, window, cx);
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_focus_search(
+        &mut self,
+        _: &FocusSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab.supports_search()
+            && self.preview.is_none()
+            && self.monitor_picker_item.is_none()
+        {
+            self.archive_picker = None;
+            self.filter_popover_open = false;
+            self.search_suggest_open =
+                self.active_tab.is_online_tag_feed() || self.service.has_recent_searches();
+            let focus = self.search_input.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_focus_settings_search(
+        &mut self,
+        _: &FocusSettingsSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab == NavTab::Settings
+            && self.preview.is_none()
+            && self.monitor_picker_item.is_none()
+        {
+            let focus = self.settings_search_input.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
         }
     }
 
