@@ -24,9 +24,10 @@ pub use pexels::PexelsProvider;
 pub use unsplash::UnsplashProvider;
 pub use wallhaven::WallhavenProvider;
 
-use crate::http::NetRuntime;
+use crate::http::{NetRuntime, body_preview};
 use crate::rate_limit::{RetryPolicy, TokenBucket, parse_retry_after_secs};
-use crate::{CoreError, DownloadSource, FeedPage, FeedQuery, WallpaperItem};
+use crate::{CoreError, DownloadSource, FeedPage, FeedQuery, WallpaperItem, lock_unpoisoned};
+use serde::de::DeserializeOwned;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -43,6 +44,14 @@ pub trait WallpaperProvider: Send + Sync {
     ) -> BoxFuture<'_, Result<DownloadSource, CoreError>>;
 
     fn on_applied(&self, _item: &WallpaperItem) {}
+}
+
+/// Checks both orientation and minimum-dimension constraints against `query`.
+pub(crate) fn matches_query_dims(query: &FeedQuery, width: u32, height: u32) -> bool {
+    query.orientation.matches_dims(width, height)
+        && query
+            .orientation
+            .matches_min_dims(width, height, query.min_width, query.min_height)
 }
 
 /// Percent-encoder for query parameter values (form-style `+` for spaces).
@@ -100,10 +109,7 @@ pub(crate) fn join_origin_relative(origin: &str, relative: &str) -> Option<Strin
 
 /// Atomically reserves a slot in `bucket` and waits until the slot becomes ready.
 pub(crate) async fn acquire_bucket_token(bucket: &Mutex<TokenBucket>) {
-    let wait = bucket
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .reserve(Instant::now());
+    let wait = lock_unpoisoned(bucket).reserve(Instant::now());
     if !wait.is_zero() {
         tokio::time::sleep(wait).await;
     }
@@ -134,11 +140,9 @@ pub(crate) async fn fetch_bytes_with_backoff(
             continue;
         }
         if !raw.status.is_success() {
-            let preview =
-                String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
             return Err(CoreError::HttpStatus {
                 status: raw.status.as_u16(),
-                message: preview,
+                message: body_preview(&raw.body),
             });
         }
         return Ok(raw.body);
@@ -146,4 +150,16 @@ pub(crate) async fn fetch_bytes_with_backoff(
     Err(CoreError::RateLimited {
         retry_after_secs: retry_policy.base_delay_secs,
     })
+}
+
+/// Fetches a URL with optional pacing/backoff and deserializes its JSON body.
+pub(crate) async fn fetch_json_with_backoff<T: DeserializeOwned>(
+    net: &NetRuntime,
+    url: &str,
+    headers: Option<HeaderMap>,
+    bucket: Option<&Mutex<TokenBucket>>,
+    retry_policy: RetryPolicy,
+) -> Result<T, CoreError> {
+    let body = fetch_bytes_with_backoff(net, url, headers, bucket, retry_policy).await?;
+    serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
 }

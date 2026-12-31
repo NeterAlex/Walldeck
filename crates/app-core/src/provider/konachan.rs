@@ -124,7 +124,7 @@ impl KonachanProvider {
     }
 
     pub fn clear_cache(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::lock_unpoisoned(&self.cache).clear();
     }
 
     pub fn build_posts_url(&self, query: &FeedQuery) -> String {
@@ -160,26 +160,22 @@ impl KonachanProvider {
     }
 
     async fn get_posts_with_backoff(&self, url: &str) -> Result<Vec<KonachanPost>, CoreError> {
-        let body = crate::provider::fetch_bytes_with_backoff(
+        crate::provider::fetch_json_with_backoff(
             &self.net,
             url,
             None,
             Some(&self.bucket),
             self.retry_policy,
         )
-        .await?;
-        serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
+        .await
     }
 
     async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
         let use_cache = query.konachan_sorting != KonachanSorting::Random;
         let cache_key = query.cache_key("konachan");
         if use_cache
-            && let Some(mut cached) = self
-                .cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&cache_key, Instant::now())
+            && let Some(mut cached) =
+                crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now())
         {
             cached.from_cache = true;
             return Ok(cached);
@@ -200,15 +196,7 @@ impl KonachanProvider {
                     && p.width > 0
                     && p.height > 0
             })
-            .filter(|p| query.orientation.matches_dims(p.width, p.height))
-            .filter(|p| {
-                query.orientation.matches_min_dims(
-                    p.width,
-                    p.height,
-                    query.min_width,
-                    query.min_height,
-                )
-            })
+            .filter(|p| crate::provider::matches_query_dims(query, p.width, p.height))
             .filter_map(|p| {
                 let full_url = normalize_url(p.file_url.as_deref().unwrap_or(""));
                 if full_url.is_empty() {

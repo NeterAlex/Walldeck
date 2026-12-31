@@ -21,8 +21,23 @@ use crate::provider::{
     UnsplashProvider, WallhavenProvider, WallpaperProvider,
 };
 use crate::{
-    RotationScheduler, mean_luminance_from_file, pick_candidate_for_tone, pick_next_candidate,
+    RotationScheduler, lock_unpoisoned, mean_luminance_from_file, pick_candidate_for_tone,
+    pick_next_candidate,
 };
+
+fn merge_unique_items(
+    iter: impl IntoIterator<Item = CoreWallpaperItem>,
+    mut key_fn: impl FnMut(&CoreWallpaperItem) -> String,
+) -> Vec<CoreWallpaperItem> {
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    for item in iter {
+        if seen.insert(key_fn(&item)) {
+            merged.push(item);
+        }
+    }
+    merged
+}
 
 #[derive(Debug, Clone)]
 pub struct ServiceSnapshot {
@@ -122,16 +137,14 @@ impl FeedGateway for ProviderGateway {
                 })?;
                 match (official_res, archive_res) {
                     (Ok(off_page), Ok(arch_page)) => {
-                        let mut seen_ids = HashSet::new();
-                        let mut merged = Vec::new();
-                        for item in off_page.items.into_iter().chain(arch_page.items) {
-                            let dedup_id = extract_ohr_id(&item.full_url)
-                                .unwrap_or(&item.key)
-                                .to_string();
-                            if seen_ids.insert(dedup_id) {
-                                merged.push(item);
-                            }
-                        }
+                        let merged = merge_unique_items(
+                            off_page.items.into_iter().chain(arch_page.items),
+                            |item| {
+                                extract_ohr_id(&item.full_url)
+                                    .unwrap_or(&item.key)
+                                    .to_string()
+                            },
+                        );
                         Ok(FeedPage {
                             items: merged,
                             page: 1,
@@ -144,26 +157,23 @@ impl FeedGateway for ProviderGateway {
                             error = %arch_err,
                             "Bing archive unavailable for current month; falling back to official feed"
                         );
-                        let mut items = off_page.items;
                         let mut p2_q = query.clone();
                         p2_q.page = 2;
                         p2_q.archive_year = None;
                         p2_q.archive_month = None;
                         let official_p2 = official.clone();
-                        let mut p2_from_cache = false;
-                        if let Ok(Ok(p2)) = self
+                        let (items, p2_from_cache) = if let Ok(Ok(p2)) = self
                             .net
                             .block_on(async move { official_p2.fetch_featured(&p2_q).await })
                         {
-                            p2_from_cache = p2.from_cache;
-                            let mut seen: HashSet<String> =
-                                items.iter().map(|i| i.key.clone()).collect();
-                            for item in p2.items {
-                                if seen.insert(item.key.clone()) {
-                                    items.push(item);
-                                }
-                            }
-                        }
+                            let merged = merge_unique_items(
+                                off_page.items.into_iter().chain(p2.items),
+                                |item| item.key.clone(),
+                            );
+                            (merged, p2.from_cache)
+                        } else {
+                            (off_page.items, false)
+                        };
                         Ok(FeedPage {
                             items,
                             page: 1,
@@ -286,15 +296,11 @@ impl Drop for ApplicationService {
 }
 
 impl ApplicationService {
-    pub fn new(
-        paths: AppPaths,
-        config_repository: Arc<dyn ConfigRepository>,
-        state_repository: Arc<dyn StateRepository>,
-        platform: Arc<dyn WallpaperPlatform>,
-        system_actions: Arc<dyn SystemActions>,
-        net: NetRuntime,
-        disk_cache: DiskCache,
-    ) -> Result<Self, AppError> {
+    fn load_runtime_parts(
+        config_repository: &Arc<dyn ConfigRepository>,
+        state_repository: &Arc<dyn StateRepository>,
+        platform: &Arc<dyn WallpaperPlatform>,
+    ) -> Result<(AppConfig, AppState, Vec<MonitorInfo>, RotationScheduler), AppError> {
         let mut config = config_repository.load();
         config.sanitize();
         let state = state_repository.load();
@@ -304,8 +310,21 @@ impl ApplicationService {
             config.rotation_interval.as_duration(),
             Instant::now(),
         );
-        let feeds = Arc::new(ProviderGateway::new(net.clone(), &config));
+        Ok((config, state, monitors, scheduler))
+    }
 
+    pub fn new(
+        paths: AppPaths,
+        config_repository: Arc<dyn ConfigRepository>,
+        state_repository: Arc<dyn StateRepository>,
+        platform: Arc<dyn WallpaperPlatform>,
+        system_actions: Arc<dyn SystemActions>,
+        net: NetRuntime,
+        disk_cache: DiskCache,
+    ) -> Result<Self, AppError> {
+        let (config, state, monitors, scheduler) =
+            Self::load_runtime_parts(&config_repository, &state_repository, &platform)?;
+        let feeds = Arc::new(ProviderGateway::new(net.clone(), &config));
         Ok(Self::from_parts(
             paths,
             config_repository,
@@ -333,15 +352,8 @@ impl ApplicationService {
         net: NetRuntime,
         disk_cache: DiskCache,
     ) -> Result<Self, AppError> {
-        let mut config = config_repository.load();
-        config.sanitize();
-        let state = state_repository.load();
-        let monitors = platform.list_monitors()?;
-        let scheduler = RotationScheduler::new(
-            config.rotation_enabled,
-            config.rotation_interval.as_duration(),
-            Instant::now(),
-        );
+        let (config, state, monitors, scheduler) =
+            Self::load_runtime_parts(&config_repository, &state_repository, &platform)?;
         Ok(Self::from_parts(
             paths,
             config_repository,
@@ -399,15 +411,28 @@ impl ApplicationService {
     }
 
     pub fn snapshot(&self) -> ServiceSnapshot {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        lock_unpoisoned(&self.state).snapshot.clone()
+    }
+
+    /// Fine-grained config clone avoiding cloning full history/favorites/blacklist.
+    pub fn config(&self) -> AppConfig {
+        lock_unpoisoned(&self.state).snapshot.config.clone()
+    }
+
+    /// Fine-grained paths clone avoiding cloning config/state collections.
+    pub fn paths(&self) -> AppPaths {
+        lock_unpoisoned(&self.state).snapshot.paths.clone()
+    }
+
+    fn protected_paths(&self) -> HashSet<PathBuf> {
+        lock_unpoisoned(&self.state)
             .snapshot
-            .clone()
+            .state
+            .protected_paths()
     }
 
     pub fn gallery_state_flags_if_changed(&self, known_rev: u64) -> Option<GalleryStateFlags> {
-        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = lock_unpoisoned(&self.state);
         if guard.state_rev == known_rev {
             return None;
         }
@@ -445,12 +470,9 @@ impl ApplicationService {
         update: impl FnOnce(&mut AppConfig),
         reschedule: bool,
     ) -> Result<AppConfig, AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _persistence = lock_unpoisoned(&self.persistence);
         let (prev_keys, prev_folders, mut candidate) = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let guard = lock_unpoisoned(&self.state);
             let cfg = guard.snapshot.config.clone();
             let keys = (
                 cfg.wallhaven_api_key.clone(),
@@ -468,7 +490,7 @@ impl ApplicationService {
             || prev_keys.2 != candidate.unsplash_access_key;
         let folders_changed = prev_folders != candidate.local_folder_paths;
         {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut guard = lock_unpoisoned(&self.state);
             let enabled = candidate.rotation_enabled;
             let interval = candidate.rotation_interval.as_duration();
             guard.snapshot.config = candidate.clone();
@@ -489,159 +511,91 @@ impl ApplicationService {
         Ok(candidate)
     }
 
+    fn mutate_state<R>(
+        &self,
+        bump_rev: bool,
+        update: impl FnOnce(&mut AppState) -> R,
+    ) -> Result<R, AppError> {
+        self.mutate_state_with(bump_rev, |_| true, update, |_| {})
+    }
+
+    fn mutate_state_with<R>(
+        &self,
+        bump_rev: bool,
+        should_persist: impl FnOnce(&R) -> bool,
+        update: impl FnOnce(&mut AppState) -> R,
+        after_commit: impl FnOnce(&mut ServiceState),
+    ) -> Result<R, AppError> {
+        let _persistence = lock_unpoisoned(&self.persistence);
+        let mut candidate = lock_unpoisoned(&self.state).snapshot.state.clone();
+        let result = update(&mut candidate);
+        if should_persist(&result) {
+            self.state_repository.save(&candidate)?;
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.snapshot.state = candidate;
+            if bump_rev {
+                guard.state_rev = guard.state_rev.wrapping_add(1);
+            }
+            after_commit(&mut guard);
+        }
+        Ok(result)
+    }
+
     pub fn toggle_pause(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        lock_unpoisoned(&self.state)
             .snapshot
             .scheduler
             .toggle_pause()
     }
 
     pub fn rotation_is_due(&self, now: Instant) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .snapshot
-            .scheduler
-            .is_due(now)
+        lock_unpoisoned(&self.state).snapshot.scheduler.is_due(now)
     }
 
     pub fn defer_rotation_for_fullscreen(&self, now: Instant) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        lock_unpoisoned(&self.state)
             .snapshot
             .scheduler
             .defer_for_fullscreen(now);
     }
 
     pub fn mark_rotation_failed(&self, now: Instant) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        lock_unpoisoned(&self.state)
             .snapshot
             .scheduler
             .mark_no_candidate(now);
     }
 
     pub fn toggle_favorite(&self, entry: WallpaperEntry) -> Result<bool, AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        let favorite = candidate.toggle_favorite(entry);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        Ok(favorite)
+        self.mutate_state(true, |state| state.toggle_favorite(entry))
     }
 
     pub fn blacklist_key(&self, key: impl Into<String>) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.blacklist_key(key);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        Ok(())
+        let key = key.into();
+        self.mutate_state(true, |state| state.blacklist_key(key))
     }
 
     pub fn remove_blacklist(&self, key: &str) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.remove_blacklist(key);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        Ok(())
+        self.mutate_state(true, |state| state.remove_blacklist(key))
     }
 
     pub fn clear_blacklist(&self) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.clear_blacklist();
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        Ok(())
+        self.mutate_state(true, |state| state.clear_blacklist())
     }
 
     pub fn push_recent_search(&self, query: &str) -> Result<(), AppError> {
         if query.trim().is_empty() {
             return Ok(());
         }
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.push_recent_search(query);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        Ok(())
+        self.mutate_state(false, |state| state.push_recent_search(query))
     }
 
     pub fn remove_recent_search(&self, query: &str) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.remove_recent_search(query);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        Ok(())
+        self.mutate_state(false, |state| state.remove_recent_search(query))
     }
 
     pub fn clear_recent_searches(&self) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.clear_recent_searches();
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        Ok(())
+        self.mutate_state(false, |state| state.clear_recent_searches())
     }
 
     pub fn record_applied(
@@ -652,24 +606,18 @@ impl ApplicationService {
         now: u64,
         scheduled: bool,
     ) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.record_applied(entry, path, target, now);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        if scheduled {
-            guard.snapshot.rotation_cursor = guard.snapshot.rotation_cursor.wrapping_add(1);
-            guard.snapshot.scheduler.mark_applied(Instant::now());
-        }
-        Ok(())
+        let target = target.into();
+        self.mutate_state_with(
+            true,
+            |_| true,
+            |state| state.record_applied(entry, path, target, now),
+            |guard| {
+                if scheduled {
+                    guard.snapshot.rotation_cursor = guard.snapshot.rotation_cursor.wrapping_add(1);
+                    guard.snapshot.scheduler.mark_applied(Instant::now());
+                }
+            },
+        )
     }
 
     pub fn record_lock_screen_applied(
@@ -678,57 +626,31 @@ impl ApplicationService {
         path: PathBuf,
         now: u64,
     ) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        candidate.record_lock_screen(entry, path, now);
-        self.state_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.state = candidate;
-        guard.state_rev = guard.state_rev.wrapping_add(1);
-        Ok(())
+        self.mutate_state(true, |state| state.record_lock_screen(entry, path, now))
     }
 
     pub fn step_history(&self, next: bool) -> Result<Option<HistoryRecord>, AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        let record = if next {
-            candidate.step_next()
-        } else {
-            candidate.step_prev()
-        };
-        if record.is_some() {
-            self.state_repository.save(&candidate)?;
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state = candidate;
-            guard.state_rev = guard.state_rev.wrapping_add(1);
-        }
-        Ok(record)
+        self.mutate_state_with(
+            true,
+            Option::is_some,
+            |state| {
+                if next {
+                    state.step_next()
+                } else {
+                    state.step_prev()
+                }
+            },
+            |_| {},
+        )
     }
 
     pub fn apply_prev_history(&self) -> Result<Option<HistoryRecord>, AppError> {
-        let _rot_guard = self
-            .rotation_mu
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _rot_guard = lock_unpoisoned(&self.rotation_mu);
         let (target_index, record, fit) = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let guard = lock_unpoisoned(&self.state);
             let state = &guard.snapshot.state;
-            let next_index = match state.history_cursor {
-                Some(index) if index + 1 < state.history.len() => index + 1,
-                None if !state.history.is_empty() => 0,
-                _ => return Ok(None),
+            let Some(next_index) = state.prev_history_index() else {
+                return Ok(None);
             };
             let Some(record) = state.history.get(next_index).cloned() else {
                 return Ok(None);
@@ -742,27 +664,30 @@ impl ApplicationService {
             )));
         }
         self.apply_wallpaper(WallpaperTarget::All, &record.local_path, fit)?;
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state.clone()
-        };
-        let actual_index = if candidate.history.get(target_index) == Some(&record) {
-            Some(target_index)
-        } else {
-            candidate.history.iter().position(|entry| entry == &record)
-        };
-        if let Some(index) = actual_index {
-            candidate.history_cursor = Some(index);
-            candidate.current = Some(record.clone());
-            self.state_repository.save(&candidate)?;
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.state = candidate;
-            guard.state_rev = guard.state_rev.wrapping_add(1);
-        }
+        let record_for_update = record.clone();
+        self.mutate_state_with(
+            true,
+            |updated| *updated,
+            |candidate| {
+                let actual_index =
+                    if candidate.history.get(target_index) == Some(&record_for_update) {
+                        Some(target_index)
+                    } else {
+                        candidate
+                            .history
+                            .iter()
+                            .position(|entry| entry == &record_for_update)
+                    };
+                if let Some(index) = actual_index {
+                    candidate.history_cursor = Some(index);
+                    candidate.current = Some(record_for_update);
+                    true
+                } else {
+                    false
+                }
+            },
+            |_| {},
+        )?;
         Ok(Some(record))
     }
 
@@ -816,11 +741,8 @@ impl ApplicationService {
     }
 
     pub fn apply_lock_screen(&self, src: &Path) -> Result<LockScreenOutcome, AppError> {
-        let _guard = self
-            .lock_screen_mu
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let staging_dir = self.snapshot().paths.lockscreen_dir;
+        let _guard = lock_unpoisoned(&self.lock_screen_mu);
+        let staging_dir = self.paths().lockscreen_dir;
         let staged = stage_lock_screen_image(src, &staging_dir)?;
         match self.platform.apply_lock_screen(&staged) {
             Ok(outcome) => {
@@ -839,8 +761,7 @@ impl ApplicationService {
     }
 
     pub fn on_wallpaper_applied(&self, item: &CoreWallpaperItem) {
-        self.feeds
-            .on_wallpaper_applied(item, &self.snapshot().config);
+        self.feeds.on_wallpaper_applied(item, &self.config());
     }
 
     pub fn probe_luminance(&self, item: &CoreWallpaperItem, limit_bytes: u64) -> Option<f32> {
@@ -849,16 +770,15 @@ impl ApplicationService {
     }
 
     pub fn cache_stats(&self) -> CacheStats {
-        let snapshot = self.snapshot();
-        self.disk_cache.stats(&snapshot.state.protected_paths())
+        let protected = self.protected_paths();
+        self.disk_cache.stats(&protected)
     }
 
     pub fn clear_cache(&self) -> (EvictionReport, EvictionReport) {
-        let snapshot = self.snapshot();
+        let protected = self.protected_paths();
         (
             self.disk_cache.clear_thumbs(),
-            self.disk_cache
-                .clear_unprotected_originals(&snapshot.state.protected_paths()),
+            self.disk_cache.clear_unprotected_originals(&protected),
         )
     }
 
@@ -867,14 +787,8 @@ impl ApplicationService {
         mode: app_domain::ProxyMode,
         custom_url: Option<String>,
     ) -> Result<AppConfig, AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.config.clone()
-        };
+        let _persistence = lock_unpoisoned(&self.persistence);
+        let mut candidate = lock_unpoisoned(&self.state).snapshot.config.clone();
         candidate.proxy_mode = mode;
         if let Some(url) = custom_url {
             candidate.custom_proxy_url = url;
@@ -884,16 +798,13 @@ impl ApplicationService {
         let prepared = NetRuntime::prepare_proxy(&proxy)?;
         self.config_repository.save(&candidate)?;
         self.net.install_prepared_proxy(prepared, proxy.mode);
-        {
-            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.config = candidate.clone();
-        }
+        lock_unpoisoned(&self.state).snapshot.config = candidate.clone();
         self.clear_feed_caches();
         Ok(candidate)
     }
 
     pub fn reload_proxy(&self) -> Result<(), AppError> {
-        let config = self.snapshot().config;
+        let config = self.config();
         let proxy = ProxyConfig::from_store(config.proxy_mode, &config.custom_proxy_url);
         self.feeds.reload_proxy(&proxy)?;
         self.clear_feed_caches();
@@ -909,8 +820,7 @@ impl ApplicationService {
     }
 
     pub fn open_logs_dir(&self) -> Result<(), AppError> {
-        self.system_actions
-            .open_logs_dir(&self.snapshot().paths.logs_dir)
+        self.system_actions.open_logs_dir(&self.paths().logs_dir)
     }
 
     pub fn open_dir(&self, dir: &Path) -> Result<(), AppError> {
@@ -930,36 +840,30 @@ impl ApplicationService {
     }
 
     pub fn save_all(&self) -> Result<(), AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let snapshot = self.snapshot();
-        self.config_repository.save(&snapshot.config)?;
-        self.state_repository.save(&snapshot.state)?;
+        let _persistence = lock_unpoisoned(&self.persistence);
+        let (config, state) = {
+            let guard = lock_unpoisoned(&self.state);
+            (guard.snapshot.config.clone(), guard.snapshot.state.clone())
+        };
+        self.config_repository.save(&config)?;
+        self.state_repository.save(&state)?;
         Ok(())
     }
 
     pub fn reload_monitors(&self) -> Result<Vec<MonitorInfo>, AppError> {
         let monitors = self.platform.list_monitors()?;
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .snapshot
-            .monitors = monitors.clone();
+        lock_unpoisoned(&self.state).snapshot.monitors = monitors.clone();
         Ok(monitors)
     }
 
+    /// Convenience alias for [`Self::toggle_pause`].
     pub fn pause_rotation(&self) -> bool {
         self.toggle_pause()
     }
 
+    /// Convenience alias for recording a skipped auto-rotation attempt right now.
     pub fn record_skipped_rotation(&self) {
         self.mark_rotation_failed(Instant::now());
-    }
-
-    pub fn reload_network(&self) -> Result<(), AppError> {
-        self.reload_proxy()
     }
 
     pub fn rotation_query(&self, tone: Option<ThemeTone>) -> RotationRequest {
@@ -1032,10 +936,7 @@ impl ApplicationService {
         tone: Option<ThemeTone>,
         scheduled: bool,
     ) -> Result<WallpaperEntry, AppError> {
-        let _rot_guard = self
-            .rotation_mu
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _rot_guard = lock_unpoisoned(&self.rotation_mu);
         let request = self.rotation_query(tone);
         if scheduled && request.skip_fullscreen && self.platform.is_user_busy_fullscreen()? {
             self.defer_rotation_for_fullscreen(Instant::now());
@@ -1076,13 +977,7 @@ impl ApplicationService {
         .cloned()
         .ok_or(AppError::EmptyFeed)?;
 
-        let protected = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .snapshot
-            .state
-            .protected_paths();
+        let protected = self.protected_paths();
         let path = self.ensure_original(&picked, request.original_limit, &protected)?;
         self.apply_wallpaper(WallpaperTarget::All, &path, request.fit)?;
         self.on_wallpaper_applied(&picked);
@@ -1095,10 +990,7 @@ impl ApplicationService {
             now_epoch_secs(),
             scheduled,
         )?;
-        let sync_lock = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        let sync_lock = lock_unpoisoned(&self.state)
             .snapshot
             .config
             .sync_lock_screen_with_rotation;

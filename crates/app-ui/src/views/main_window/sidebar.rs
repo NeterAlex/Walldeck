@@ -23,6 +23,8 @@ use gpui_kit::rgba;
 use crate::app_shell::AppCommand;
 use crate::theme::FluentTokens;
 use crate::theme::sidebar_bg_with_backdrop;
+use crate::views::primitives::SIDEBAR_WIDTH_PX;
+use crate::views::primitives::provider_label_or;
 
 use super::MainWindow;
 use super::NavTab;
@@ -143,7 +145,7 @@ impl MainWindow {
 
         div()
             .id("app-sidebar")
-            .w(px(184.0))
+            .w(px(SIDEBAR_WIDTH_PX))
             .h_full()
             .flex_none()
             .bg(sidebar_bg)
@@ -261,15 +263,7 @@ impl MainWindow {
         let cfg = self.config_snapshot();
         let snapshot = self.service.snapshot();
         let (source_label, source_link, thumb_path) = if let Some(curr) = &snapshot.state.current {
-            let label = match curr.entry.provider_id.as_str() {
-                "bing" | "bing-archive" => "Bing",
-                "wallhaven" => "Wallhaven",
-                "pexels" => "Pexels",
-                "unsplash" => "Unsplash",
-                "konachan" => "Konachan",
-                "local" => "本地图库",
-                _ => "当前壁纸",
-            };
+            let label = provider_label_or(&curr.entry.provider_id, "当前壁纸");
             let link = (!curr.entry.page_url.is_empty())
                 .then(|| curr.entry.page_url.clone())
                 .or_else(|| curr.entry.author_url.clone());
@@ -352,13 +346,14 @@ impl MainWindow {
                                             .child("当前壁纸"),
                                     );
                                 if let Some(lock) = snapshot.state.lock_screen.as_ref() {
+                                    let lock_tip = format!("当前锁屏：{}", lock.entry.title);
                                     row = row.child(
                                         div()
                                             .id("sidebar-lockscreen-indicator")
-                                            .tooltip(ui_tooltip_text(format!(
-                                                "当前锁屏：{}",
-                                                lock.entry.title
-                                            )))
+                                            .role(Role::Image)
+                                            .test_support()
+                                            .aria_label(lock_tip.clone())
+                                            .tooltip(ui_tooltip_text(lock_tip))
                                             .child(
                                                 Icon::default()
                                                     .path("icons/lock.svg")

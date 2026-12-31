@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use app_domain::{ThemeMode, WindowBackdropMode};
 use app_platform::{
     BackdropKind, apply_system_backdrop, read_apps_use_light_theme, set_immersive_dark_mode,
@@ -6,10 +9,22 @@ use gpui_kit::component::theme::{Theme, ThemeMode as ComponentThemeMode};
 use gpui_kit::{App, Hsla, Styled as _, Window, WindowBackgroundAppearance, transparent_black};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
+static SYSTEM_IS_LIGHT: OnceLock<AtomicBool> = OnceLock::new();
+
+fn system_is_light_cell() -> &'static AtomicBool {
+    SYSTEM_IS_LIGHT.get_or_init(|| AtomicBool::new(read_apps_use_light_theme()))
+}
+
+/// Updates the cached system light/dark preference when the OS theme watcher fires.
+pub fn set_cached_system_is_light(is_light: bool) {
+    let cell = SYSTEM_IS_LIGHT.get_or_init(|| AtomicBool::new(is_light));
+    cell.store(is_light, Ordering::Release);
+}
+
 /// Resolves whether the UI should render in dark mode.
 pub fn resolve_is_dark(mode: ThemeMode) -> bool {
     match mode {
-        ThemeMode::System => !read_apps_use_light_theme(),
+        ThemeMode::System => !system_is_light_cell().load(Ordering::Acquire),
         ThemeMode::Light => false,
         ThemeMode::Dark => true,
     }

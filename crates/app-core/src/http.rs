@@ -48,6 +48,10 @@ fn validate_proxy_url(raw: &str) -> Result<&str, CoreError> {
     }
 }
 
+pub(crate) fn body_preview(body: &[u8]) -> String {
+    String::from_utf8_lossy(&body[..body.len().min(200)]).into_owned()
+}
+
 fn origin_tuple(url: &Url) -> Option<(&str, &str, Option<u16>)> {
     Some((url.scheme(), url.host_str()?, url.port_or_known_default()))
 }
@@ -310,11 +314,9 @@ impl NetRuntime {
     ) -> Result<T, CoreError> {
         let raw = self.get_raw(url, extra_headers).await?;
         if !raw.status.is_success() {
-            let preview =
-                String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
             return Err(CoreError::HttpStatus {
                 status: raw.status.as_u16(),
-                message: preview,
+                message: body_preview(&raw.body),
             });
         }
         serde_json::from_slice(&raw.body).map_err(|e| CoreError::Decode(e.to_string()))

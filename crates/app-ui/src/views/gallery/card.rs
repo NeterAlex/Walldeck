@@ -1,0 +1,461 @@
+use std::rc::Rc;
+
+use app_core::WallpaperItem;
+use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton, ObjectFit,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, TestSupportExt as _, div, img, px, rgba,
+};
+
+use crate::theme::FluentTokens;
+use crate::views::main_window::{MainWindow, ui_tooltip};
+use crate::views::primitives::provider_label;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_card(
+    view: &MainWindow,
+    item: &WallpaperItem,
+    history_idx: Option<usize>,
+    card_w: f32,
+    img_h: f32,
+    is_fav: bool,
+    is_current: bool,
+    is_lock_screen: bool,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    let is_lock_applying = view.lock_screen_applying;
+    let is_downloading = view.is_downloading(&item.key);
+    let thumb_path = view.thumb_path(&item.key).cloned();
+    let thumb_failed = view.thumb_failed.contains(&item.key);
+    let badge = match item.resolution_badge() {
+        "UWQHD" => "超宽",
+        "HD" => "",
+        resolution => resolution,
+    };
+    let dims = item.dimensions_label();
+    let id_key = match history_idx {
+        Some(idx) => format!("hist-{idx}-{}", item.key),
+        None => item.key.clone(),
+    };
+    // Share a single clone across card action closures instead of cloning 5x per frame.
+    let item_rc = Rc::new(item.clone());
+    let item_for_preview = item_rc.clone();
+    let item_for_apply = item_rc.clone();
+    let item_for_lock = item_rc.clone();
+    let item_for_download = item_rc.clone();
+    let item_for_fav = item_rc.clone();
+    let item_for_ban = item_rc;
+    let border_color = if is_current {
+        tokens.primary_bg
+    } else {
+        tokens.border
+    };
+
+    let preview = if let Some(path) = thumb_path {
+        div()
+            .relative()
+            .w_full()
+            .h(px(img_h))
+            .bg(tokens.segment_track)
+            .overflow_hidden()
+            .child(
+                img(path)
+                    .image_cache(&view.l1_cache)
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+    } else if thumb_failed {
+        div()
+            .relative()
+            .w_full()
+            .h(px(img_h))
+            .bg(tokens.segment_track)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(tokens.muted),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(tokens.muted)
+                    .child("缩略图加载失败"),
+            )
+    } else {
+        div()
+            .relative()
+            .w_full()
+            .h(px(img_h))
+            .bg(tokens.segment_track)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(IconName::Loader).small().text_color(tokens.muted))
+    };
+
+    let apply_id = SharedString::from(format!("apply-{id_key}"));
+    let fav_id = SharedString::from(format!("fav-{id_key}"));
+    let ban_id = SharedString::from(format!("ban-{id_key}"));
+    let card_id = SharedString::from(format!("card-{id_key}"));
+    let mut card = div()
+        .relative()
+        .group("wallpaper-card")
+        .id(card_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label(item.title.clone())
+        .tab_index(0)
+        .w(px(card_w))
+        .h(px(img_h))
+        .flex_1()
+        .min_w_0()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(border_color)
+        .bg(tokens.surface)
+        .overflow_hidden()
+        .hover(|style| style.border_color(tokens.muted))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_preview_at((*item_for_preview).clone(), history_idx, window, cx);
+        }))
+        .child(preview);
+
+    // Keep wallpaper surfaces pure by default; show resolution pill softly on hover.
+    if !badge.is_empty() {
+        card = card.child(
+            div()
+                .absolute()
+                .top_2()
+                .left_2()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(rgba(0x10121699))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(0xf8fafcff))
+                .opacity(0.0)
+                .group_hover("wallpaper-card", |style| style.opacity(1.0))
+                .child(badge),
+        );
+    }
+
+    if is_fav || is_current || is_lock_screen {
+        let mut status_pills = div()
+            .absolute()
+            .top_2()
+            .right_2()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0));
+        if is_current {
+            status_pills = status_pills.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x18181bcc))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xf8fafcff))
+                    .child("当前"),
+            );
+        }
+        if is_lock_screen {
+            status_pills = status_pills.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x065f46cc))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xd1fae5ff))
+                    .child("锁屏"),
+            );
+        }
+        if is_fav {
+            status_pills = status_pills.child(
+                div()
+                    .size(px(20.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x10121699))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::StarFill)
+                            .xsmall()
+                            .text_color(rgba(0xf59e0bff)),
+                    ),
+            );
+        }
+        card = card.child(status_pills);
+    }
+
+    let mut details = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(48.0))
+        .px(px(8.0))
+        .bg(gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(rgba(0x090b1000), 0.0),
+            gpui_kit::linear_color_stop(rgba(0x090b10e6), 1.0),
+        ))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .opacity(0.0)
+        .group_hover("wallpaper-card", |style| style.opacity(1.0));
+
+    let mut metadata = div().flex().flex_col().min_w_0().gap(px(1.0)).child(
+        div()
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgba(0xf8fafae8))
+            .truncate()
+            .child(dims),
+    );
+    if let Some(author) = item.author_name.as_deref() {
+        let provider = provider_label(&item.provider_id);
+        let attribution = format!("Photo by {author} · {provider}");
+        metadata = metadata.child(
+            div()
+                .id(SharedString::from(format!("attr-{id_key}")))
+                .text_size(px(10.0))
+                .text_color(rgba(0xf8fafab8))
+                .truncate()
+                .test_support()
+                .aria_label(attribution.clone())
+                .child(attribution),
+        );
+    }
+
+    let apply = div()
+        .id(apply_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label("设为壁纸")
+        .h(px(24.0))
+        .px(px(9.0))
+        .rounded(px(999.0))
+        .bg(rgba(0xffffffff))
+        .hover(|style| style.bg(rgba(0xe5e7ebff)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgba(0x18181bff))
+        .tooltip(ui_tooltip("设为壁纸"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.on_click_apply_item((*item_for_apply).clone(), cx);
+        }))
+        .child(Icon::default().path("icons/monitor.svg").xsmall())
+        .child("应用");
+
+    let download_action = div()
+        .id(SharedString::from(format!("download-{id_key}")))
+        .role(Role::Button)
+        .test_support()
+        .aria_label(if is_downloading {
+            "正在下载图片"
+        } else {
+            "下载原图"
+        })
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .hover(|style| style.bg(rgba(0x3f4c5cf2)))
+        .opacity(if is_downloading { 0.55 } else { 1.0 })
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip(if is_downloading {
+            "正在下载"
+        } else {
+            "下载原图"
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if !is_downloading {
+                this.download_wallpaper((*item_for_download).clone(), cx);
+            }
+        }))
+        .child(
+            Icon::default()
+                .path(if is_downloading {
+                    "icons/loader.svg"
+                } else {
+                    "icons/download.svg"
+                })
+                .xsmall()
+                .text_color(rgba(0xf8fafaff)),
+        );
+
+    let fav_action = div()
+        .id(fav_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label(if is_fav { "取消收藏" } else { "收藏" })
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .hover(|style| style.bg(rgba(0x3f4c5cf2)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip(if is_fav { "取消收藏" } else { "收藏" }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_favorite_item((*item_for_fav).clone(), cx);
+        }))
+        .child(
+            Icon::new(if is_fav {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            })
+            .xsmall()
+            .text_color(if is_fav {
+                rgba(0xf59e0bff)
+            } else {
+                rgba(0xf8fafaff)
+            }),
+        );
+
+    let ban_action = div()
+        .id(ban_id)
+        .role(Role::Button)
+        .test_support()
+        .aria_label("拉黑壁纸")
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .hover(|style| style.bg(rgba(0x7f1d1de6)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip("拉黑"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.blacklist_item(&item_for_ban.key, cx);
+        }))
+        .child(
+            Icon::new(IconName::Ban)
+                .xsmall()
+                .text_color(rgba(0xf8fafaff)),
+        );
+
+    let lock_action = div()
+        .id(SharedString::from(format!("lockscreen-{id_key}")))
+        .role(Role::Button)
+        .test_support()
+        .aria_label(if is_lock_applying {
+            "正在设置锁屏"
+        } else {
+            "设为锁屏"
+        })
+        .size(px(24.0))
+        .rounded(px(999.0))
+        .bg(rgba(0x26303bcc))
+        .when(!is_lock_applying, |d| {
+            d.hover(|style| style.bg(rgba(0x3f4c5cf2)))
+        })
+        .opacity(if is_lock_applying { 0.55 } else { 1.0 })
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(ui_tooltip(if is_lock_applying {
+            "正在设置锁屏"
+        } else {
+            "设为锁屏"
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if !is_lock_applying {
+                this.apply_lock_screen_item((*item_for_lock).clone(), cx);
+            }
+        }))
+        .child(
+            Icon::default()
+                .path(if is_lock_applying {
+                    "icons/loader.svg"
+                } else {
+                    "icons/lock.svg"
+                })
+                .xsmall()
+                .text_color(rgba(0xf8fafaff)),
+        );
+
+    let mut actions = div()
+        .flex()
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(px(3.0))
+        .child(apply)
+        .child(lock_action)
+        .child(download_action)
+        .child(fav_action)
+        .child(ban_action);
+    let source_url = (!item.page_url.is_empty())
+        .then(|| item.page_url.clone())
+        .or_else(|| item.author_url.clone());
+    if let Some(url) = source_url {
+        actions = actions.child(
+            div()
+                .id(SharedString::from(format!("source-{id_key}")))
+                .role(Role::Button)
+                .test_support()
+                .aria_label("查看出处")
+                .size(px(24.0))
+                .rounded(px(999.0))
+                .bg(rgba(0x26303bcc))
+                .hover(|style| style.bg(rgba(0x3f4c5cf2)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(ui_tooltip("查看出处"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_attribution_url(&url, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgba(0xf8fafaff))
+                        .child("↗"),
+                ),
+        );
+    }
+
+    details = details.child(metadata).child(actions);
+    card = card.child(details);
+    card.into_any_element()
+}

@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub use app_domain::ThemeTone;
-use image::ImageReader;
 use image::imageops::FilterType;
 
+use crate::cache::decode_image_with_limits;
 use crate::model::WallpaperItem;
 
 const MAX_TONE_PROBES: usize = 24;
@@ -29,13 +29,7 @@ pub fn effective_theme_keyword<'a>(
 /// Computes normalized Rec. 709 mean luminance in `0.0..=1.0` using magic-byte
 /// format sniffing and explicit decode limits, downscaling to `32x32` first.
 pub fn mean_luminance_from_file(path: &Path) -> Option<f32> {
-    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
+    let img = decode_image_with_limits(path).ok()?;
     let small = img.resize_exact(32, 32, FilterType::Nearest).to_rgb8();
     let pixels = small.pixels();
     let mut sum = 0.0f64;

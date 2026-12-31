@@ -1,5 +1,6 @@
 use app_domain::aspect_label_for;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, div, img,
@@ -7,6 +8,7 @@ use gpui_kit::{
 };
 
 use crate::views::main_window::{MainWindow, PreviewState, ui_tooltip};
+use crate::views::primitives::provider_label;
 
 pub(crate) fn render_preview_overlay(
     view: &MainWindow,
@@ -31,15 +33,7 @@ pub(crate) fn render_preview_overlay(
     let can_prev = total > 1 && index > 0;
     let can_next = total > 1 && index + 1 < total;
 
-    let provider_label = match item.provider_id.as_str() {
-        "bing" | "bing-archive" => "Bing",
-        "wallhaven" => "Wallhaven",
-        "pexels" => "Pexels",
-        "unsplash" => "Unsplash",
-        "konachan" => "Konachan",
-        "local" => "本地图库",
-        other => other,
-    };
+    let provider_label = provider_label(&item.provider_id);
     let aspect = aspect_label_for(item.width, item.height);
     let badge = item.resolution_badge();
     let mut meta = format!(
@@ -649,11 +643,3 @@ pub(crate) fn render_preview_overlay(
         .child(action_bar)
         .into_any_element()
 }
-
-trait PreviewWhenExt: Sized {
-    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if cond { f(self) } else { self }
-    }
-}
-
-impl<T> PreviewWhenExt for T {}
