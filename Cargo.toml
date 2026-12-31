@@ -21,7 +21,7 @@ app-domain = { path = "crates/app-domain" }
 
 gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-pre", "component"] }
 windows = { version = "0.101", default-features = false }
-reqwest = { version = "0.13.6", default-features = false, features = ["native-tls", "json", "stream", "system-proxy"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["native-tls", "json", "stream", "system-proxy", "socks"] }
 tokio = { version = "1.55.1", default-features = false, features = ["rt", "net", "time", "macros", "sync"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 serde = { version = "1.0.230", features = ["derive"] }

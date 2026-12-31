@@ -551,4 +551,64 @@ mod tests {
         assert!(check_redirect_hop(&https_a, &https_a_next, MAX_REDIRECTS, false).is_err());
         assert!(check_redirect_hop(&https_a, &https_a_next, MAX_REDIRECTS - 1, false).is_ok());
     }
+
+    #[test]
+    fn socks5_proxies_send_socks5_greeting_instead_of_http_connect() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        for (scheme, target_url) in [
+            ("socks5", "http://127.0.0.1:9/"),
+            ("socks5h", "http://example.invalid/"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let server = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "timed out waiting for proxy connection"
+                            );
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(err) => panic!("accept failed: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n >= 2, "expected SOCKS5 greeting bytes, got {n}");
+                // Reply with SOCKS5 no-acceptable-methods so the client fails fast.
+                let _ = stream.write_all(&[0x05, 0xFF]);
+                buf[0]
+            });
+
+            let net = NetRuntime::spawn(&ProxyConfig {
+                mode: ProxyMode::Custom,
+                custom_url: format!("{scheme}://{addr}"),
+            })
+            .unwrap();
+            let net_req = net.clone();
+            let result = net
+                .block_on(async move { net_req.get_raw_limited(target_url, None, 1024).await })
+                .unwrap();
+            net.shutdown();
+
+            assert!(result.is_err());
+            let first_byte = server.join().unwrap();
+            assert_eq!(
+                first_byte, 0x05,
+                "{scheme} proxy must send SOCKS5 greeting byte 0x05, not HTTP CONNECT"
+            );
+        }
+    }
 }

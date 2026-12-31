@@ -35,7 +35,10 @@ pub(crate) fn win32_err(context: &'static str, err: windows::core::Error) -> Pla
 /// leaving device/volume paths untouched.
 pub fn strip_extended_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    if raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
         return format!(r"\\{}", &raw[8..]);
     }
     if let Some(rest) = raw.strip_prefix(r"\\?\") {
@@ -145,6 +148,20 @@ mod tests {
         assert_eq!(
             strip_extended_prefix(Path::new(r"C:\Users\demo\lock.jpg")),
             r"C:\Users\demo\lock.jpg"
+        );
+        assert_eq!(strip_extended_prefix(Path::new(r"C:\壁纸")), r"C:\壁纸");
+        assert_eq!(strip_extended_prefix(Path::new(r"D:\图片")), r"D:\图片");
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"C:\下载\walldeck.exe")),
+            r"C:\下载\walldeck.exe"
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\UNC\server\share\壁纸.jpg")),
+            r"\\server\share\壁纸.jpg"
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\C:\壁纸\a.jpg")),
+            r"C:\壁纸\a.jpg"
         );
     }
 }
