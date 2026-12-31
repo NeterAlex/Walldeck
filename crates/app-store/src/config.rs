@@ -187,6 +187,19 @@ wallhaven_sorting = "hot"
         assert!(repo.is_read_only_degraded());
         assert!(matches!(repo.save(&loaded), Err(AppError::Store(_))));
 
+        // Replacing the unreadable directory with a valid file clears degraded mode on reload.
+        fs::remove_dir_all(&dir_as_file).unwrap();
+        let valid = AppConfig {
+            rotation_interval: RotationInterval::Min15,
+            ..AppConfig::default()
+        };
+        let toml_text = toml::to_string_pretty(&valid).unwrap();
+        fs::write(&dir_as_file, toml_text).unwrap();
+        let recovered = repo.load();
+        assert!(!repo.is_read_only_degraded());
+        assert_eq!(recovered.rotation_interval, RotationInterval::Min15);
+        assert!(repo.save(&recovered).is_ok());
+
         let _ = fs::remove_dir_all(dir_as_file.parent().unwrap());
     }
 }

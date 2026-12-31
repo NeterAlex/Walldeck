@@ -249,5 +249,9 @@ mod tests {
         assert!(validate_external_url("https://example.com/a b").is_err());
         assert!(validate_external_url("https://example.com/\"evil\"").is_err());
         assert!(validate_external_url("https://example.com/\nfoo").is_err());
+        assert!(validate_external_url("https://example.com/<tag>").is_err());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("http://a").is_err());
+        assert_eq!(validate_external_url("http://ab").unwrap(), "http://ab");
     }
 }

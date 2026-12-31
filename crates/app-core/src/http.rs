@@ -56,25 +56,41 @@ fn origin_tuple(url: &Url) -> Option<(&str, &str, Option<u16>)> {
     Some((url.scheme(), url.host_str()?, url.port_or_known_default()))
 }
 
+fn check_redirect_hop(
+    prev: &Url,
+    next: &Url,
+    previous_len: usize,
+    block_cross_origin: bool,
+) -> Result<(), &'static str> {
+    if previous_len >= MAX_REDIRECTS {
+        return Err("too many redirects");
+    }
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err("redirect to unsupported URL scheme blocked");
+    }
+    if prev.scheme() == "https" && next.scheme() == "http" {
+        return Err("HTTPS-to-HTTP redirect downgrade blocked");
+    }
+    if block_cross_origin && origin_tuple(prev) != origin_tuple(next) {
+        return Err("cross-origin redirect blocked for authenticated request");
+    }
+    Ok(())
+}
+
 fn safe_redirect_policy(block_cross_origin: bool) -> Policy {
     Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            return attempt.error("too many redirects");
-        }
         let Some(prev) = attempt.previous().last() else {
             return attempt.follow();
         };
-        let next = attempt.url();
-        if !matches!(next.scheme(), "http" | "https") {
-            return attempt.error("redirect to unsupported URL scheme blocked");
+        match check_redirect_hop(
+            prev,
+            attempt.url(),
+            attempt.previous().len(),
+            block_cross_origin,
+        ) {
+            Ok(()) => attempt.follow(),
+            Err(reason) => attempt.error(reason),
         }
-        if prev.scheme() == "https" && next.scheme() == "http" {
-            return attempt.error("HTTPS-to-HTTP redirect downgrade blocked");
-        }
-        if block_cross_origin && origin_tuple(prev) != origin_tuple(next) {
-            return attempt.error("cross-origin redirect blocked for authenticated request");
-        }
-        attempt.follow()
     })
 }
 
@@ -517,5 +533,22 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(Result::ok).collect();
         assert!(leftovers.is_empty(), "temp file must be cleaned up");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_redirect_hop_enforces_scheme_downgrade_origin_and_hop_limit() {
+        let https_a = Url::parse("https://api.example.com/start").unwrap();
+        let https_a_next = Url::parse("https://api.example.com/next").unwrap();
+        let http_a = Url::parse("http://api.example.com/downgrade").unwrap();
+        let https_b = Url::parse("https://evil.example.org/steal").unwrap();
+        let file_url = Url::parse("file:///etc/passwd").unwrap();
+
+        assert!(check_redirect_hop(&https_a, &https_a_next, 1, true).is_ok());
+        assert!(check_redirect_hop(&https_a, &https_b, 1, false).is_ok());
+        assert!(check_redirect_hop(&https_a, &https_b, 1, true).is_err());
+        assert!(check_redirect_hop(&https_a, &http_a, 1, false).is_err());
+        assert!(check_redirect_hop(&https_a, &file_url, 1, false).is_err());
+        assert!(check_redirect_hop(&https_a, &https_a_next, MAX_REDIRECTS, false).is_err());
+        assert!(check_redirect_hop(&https_a, &https_a_next, MAX_REDIRECTS - 1, false).is_ok());
     }
 }

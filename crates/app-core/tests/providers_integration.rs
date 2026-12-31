@@ -7,9 +7,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app_core::{
-    BingProvider, CoreError, DiskCache, FeedQuery, KonachanProvider, LocalFolderProvider,
-    NetRuntime, PexelsProvider, ProxyConfig, RetryPolicy, UnsplashProvider, WallhavenProvider,
-    WallpaperProvider,
+    BING_ARCHIVE_MIN_YM, BingArchiveProvider, BingProvider, CoreError, DiskCache, FeedQuery,
+    KonachanProvider, LocalFolderProvider, NetRuntime, PexelsProvider, ProxyConfig, RetryPolicy,
+    UnsplashProvider, WallhavenProvider, WallpaperProvider,
 };
 use app_domain::{ProxyMode, WallhavenSorting};
 use image::{Rgb, RgbImage};
@@ -732,6 +732,103 @@ fn wallhaven_sanitizes_invalid_purity_and_rejects_crlf_api_key() {
         .unwrap();
     assert!(page.items.is_empty());
     assert_eq!(server.hit_count.load(Ordering::SeqCst), 1);
+
+    net.shutdown();
+}
+
+#[test]
+fn bing_archive_falls_back_to_mirror_caches_and_filters_keywords() {
+    let primary = spawn_mock_server(|_path, _raw, _hit| {
+        (
+            "500 Internal Server Error",
+            "text/plain",
+            "",
+            b"boom".to_vec(),
+        )
+    });
+    let mirror = spawn_mock_server(|path, _raw, _hit| {
+        if path == "/2024/06/all.json" || path == "/2016/03/all.json" {
+            let body = r#"{
+                "images": [
+                    {
+                        "enddate": "20240610",
+                        "url": "/th?id=OHR.AlpineDawn_1920x1080.jpg",
+                        "urlbase": "/th?id=OHR.AlpineDawn",
+                        "title": "Alpine Dawn",
+                        "copyright": "Alpine Dawn in Alps (© Bing)",
+                        "copyrightlink": "https://www.bing.com/search?q=alpine"
+                    },
+                    {
+                        "enddate": "20240611",
+                        "url": "/th?id=OHR.DesertDunes_1920x1080.jpg",
+                        "urlbase": "/th?id=OHR.DesertDunes",
+                        "title": "Desert Dunes",
+                        "copyright": "Desert Dunes (© Bing)",
+                        "copyrightlink": "https://www.bing.com/search?q=desert"
+                    }
+                ]
+            }"#;
+            ("200 OK", "application/json", "", body.as_bytes().to_vec())
+        } else {
+            ("404 Not Found", "text/plain", "", b"missing".to_vec())
+        }
+    });
+
+    let net = direct_net();
+    let provider =
+        BingArchiveProvider::with_base_urls(net.clone(), &primary.base_url, Some(&mirror.base_url));
+
+    let q_june = FeedQuery {
+        archive_year: Some(2024),
+        archive_month: Some(6),
+        keyword: "alpine".to_string(),
+        ..FeedQuery::default()
+    };
+    let p1 = net
+        .block_on({
+            let p = provider.clone();
+            let q = q_june.clone();
+            async move { p.fetch_featured(&q).await }
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!p1.from_cache);
+    assert!(p1.has_more);
+    assert_eq!(p1.items.len(), 1);
+    assert_eq!(p1.items[0].title, "Alpine Dawn");
+    assert_eq!(primary.hit_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mirror.hit_count.load(Ordering::SeqCst), 1);
+
+    // Repeating same month hits cache without touching primary or mirror again.
+    let p2 = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&q_june).await }
+        })
+        .unwrap()
+        .unwrap();
+    assert!(p2.from_cache);
+    assert_eq!(p2.items.len(), 1);
+    assert_eq!(primary.hit_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mirror.hit_count.load(Ordering::SeqCst), 1);
+
+    // Earliest month boundary sets has_more = false.
+    let q_min = FeedQuery {
+        archive_year: Some(BING_ARCHIVE_MIN_YM.0 - 1),
+        archive_month: Some(1),
+        ..FeedQuery::default()
+    };
+    let p_min = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&q_min).await }
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!p_min.has_more);
+    assert_eq!(p_min.items.len(), 2);
+    // Newest-first sort inside the month.
+    assert_eq!(p_min.items[0].id, "20240611_DesertDunes");
 
     net.shutdown();
 }

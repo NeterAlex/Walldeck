@@ -424,3 +424,16 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_fit_maps_all_modes_to_win32_positions() {
+        assert_eq!(wallpaper_fit_to_win32(WallpaperFit::Fill), DWPOS_FILL);
+        assert_eq!(wallpaper_fit_to_win32(WallpaperFit::Fit), DWPOS_FIT);
+        assert_eq!(wallpaper_fit_to_win32(WallpaperFit::Center), DWPOS_CENTER);
+        assert_eq!(wallpaper_fit_to_win32(WallpaperFit::Span), DWPOS_SPAN);
+    }
+}

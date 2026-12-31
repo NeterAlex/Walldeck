@@ -1448,4 +1448,61 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn merge_unique_items_dedups_and_preserves_order() {
+        let p = PathBuf::from("x.jpg");
+        let a = sample_item("bing", "a", p.clone());
+        let b = sample_item("bing-archive", "b", p.clone());
+        let a_dup = sample_item("bing-archive", "a", p.clone());
+        let c = sample_item("bing-archive", "c", p);
+
+        let merged = merge_unique_items([a, b, a_dup, c], |item| item.id.clone());
+        let keys: Vec<_> = merged.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, vec!["bing:a", "bing-archive:b", "bing-archive:c"]);
+    }
+
+    #[test]
+    fn apply_lock_screen_cleans_old_and_rolls_back_on_error() {
+        let (root, paths, _img) = temp_fixture("lockscreen_cleanup");
+        let png_path = paths.wallpapers_dir.join("real.png");
+        image::RgbImage::from_pixel(16, 9, image::Rgb([30, 60, 120]))
+            .save(&png_path)
+            .unwrap();
+        let stale = paths.lockscreen_dir.join("lockscreen_old.png");
+        std::fs::write(&stale, b"stale").unwrap();
+
+        let (service, _cfg_repo, _state_repo, platform, _feeds) = build_service(
+            &paths,
+            AppConfig::default(),
+            AppState::default(),
+            Vec::new(),
+        );
+
+        // Failure removes newly staged file and leaves previous files untouched.
+        *platform.fail_apply.lock().unwrap() = true;
+        assert!(matches!(
+            service.apply_lock_screen(&png_path),
+            Err(AppError::Platform(_))
+        ));
+        let entries_after_fail: Vec<_> = std::fs::read_dir(&paths.lockscreen_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries_after_fail, vec!["lockscreen_old.png"]);
+
+        // Success retains only the newly staged file and removes stale copies.
+        *platform.fail_apply.lock().unwrap() = false;
+        service.apply_lock_screen(&png_path).unwrap();
+        let entries_after_ok: Vec<_> = std::fs::read_dir(&paths.lockscreen_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries_after_ok.len(), 1);
+        assert_ne!(entries_after_ok[0], "lockscreen_old.png");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

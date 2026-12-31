@@ -64,10 +64,22 @@ pub struct BingArchiveProvider {
 
 impl BingArchiveProvider {
     pub fn new(net: NetRuntime) -> Self {
+        Self::with_base_urls(
+            net,
+            PRIMARY_ARCHIVE_BASE_URL,
+            Some(FALLBACK_ARCHIVE_BASE_URL),
+        )
+    }
+
+    pub fn with_base_urls(
+        net: NetRuntime,
+        primary_base_url: &str,
+        fallback_base_url: Option<&str>,
+    ) -> Self {
         Self {
             net,
-            primary_base_url: PRIMARY_ARCHIVE_BASE_URL.to_string(),
-            fallback_base_url: Some(FALLBACK_ARCHIVE_BASE_URL.to_string()),
+            primary_base_url: primary_base_url.trim_end_matches('/').to_string(),
+            fallback_base_url: fallback_base_url.map(|u| u.trim_end_matches('/').to_string()),
             cache: Arc::new(Mutex::new(TtlCache::new(CACHE_CAPACITY, CACHE_TTL))),
         }
     }

@@ -755,3 +755,51 @@ fn tray_thread_main(
         drop(Box::from_raw(ctx_ptr));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_conflict_labels_decodes_bitmask_in_order() {
+        assert!(hotkey_conflict_labels(0).is_empty());
+        assert_eq!(hotkey_conflict_labels(0b0001), vec!["Ctrl+Alt+Shift+N"]);
+        assert_eq!(
+            hotkey_conflict_labels(0b1010),
+            vec!["Ctrl+Alt+Shift+P", "Ctrl+Alt+Shift+F"]
+        );
+        assert_eq!(
+            hotkey_conflict_labels(0b1111),
+            vec![
+                "Ctrl+Alt+Shift+N",
+                "Ctrl+Alt+Shift+P",
+                "Ctrl+Alt+Shift+L",
+                "Ctrl+Alt+Shift+F",
+            ]
+        );
+        assert_eq!(hotkey_conflict_labels(0b1111_0000), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn copy_tip_truncates_on_utf16_boundary_and_nul_terminates() {
+        let mut buf = [0u16; 128];
+        // 126 ASCII chars + 1 emoji (2 UTF-16 code units) would exceed 127 units,
+        // so the surrogate pair must be dropped intact rather than splitting it.
+        let mut tip = "a".repeat(126);
+        tip.push('🌄');
+        tip.push('z');
+        copy_tip(&mut buf, &tip);
+        assert_eq!(buf[126], 0);
+        assert_eq!(buf[127], 0);
+        let decoded = String::from_utf16(&buf[..126]).unwrap();
+        assert_eq!(decoded, "a".repeat(126));
+
+        // 125 ASCII chars + 1 emoji (2 UTF-16 code units) = 127 units fits cleanly.
+        let mut exact = "b".repeat(125);
+        exact.push('🌄');
+        copy_tip(&mut buf, &exact);
+        assert_eq!(buf[127], 0);
+        let decoded_exact = String::from_utf16(&buf[..127]).unwrap();
+        assert_eq!(decoded_exact, exact);
+    }
+}

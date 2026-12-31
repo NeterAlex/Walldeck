@@ -236,3 +236,86 @@ impl WallpaperProvider for LocalFolderProvider {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+    use std::time::UNIX_EPOCH;
+
+    fn write_png(path: &Path, width: u32, height: u32) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        RgbImage::from_pixel(width, height, Rgb([40, 90, 140]))
+            .save(path)
+            .unwrap();
+    }
+
+    #[test]
+    fn scan_sorts_filters_by_folder_and_respects_max_depth() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("walldeck_local_test_{nanos}"));
+        let dir_a = root.join("alpha");
+        let dir_b = root.join("beta");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+
+        let small = dir_a.join("a_small.png");
+        let large = dir_a.join("b_large.png");
+        let other = dir_b.join("c_mid.png");
+        write_png(&small, 1920, 1080);
+        write_png(&large, 3840, 2160);
+        write_png(&other, 2560, 1440);
+
+        // Place an image past MAX_SCAN_DEPTH so walk_dir_recursive must skip it.
+        let mut too_deep = dir_a.clone();
+        for lvl in 0..=(MAX_SCAN_DEPTH + 1) {
+            too_deep = too_deep.join(format!("d{lvl}"));
+        }
+        write_png(&too_deep.join("deep.png"), 3840, 2160);
+
+        let by_name = scan_local_folders_with_options(
+            &[dir_a.clone(), dir_b.clone()],
+            1920,
+            1080,
+            OrientationFilter::Landscape,
+            LocalSortMode::Name,
+            "",
+        );
+        let names: Vec<_> = by_name.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(names, vec!["a_small", "b_large", "c_mid"]);
+
+        let by_res = scan_local_folders_with_options(
+            &[dir_a.clone(), dir_b.clone()],
+            1920,
+            1080,
+            OrientationFilter::Landscape,
+            LocalSortMode::Resolution,
+            "",
+        );
+        let res_names: Vec<_> = by_res.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(res_names, vec!["b_large", "c_mid", "a_small"]);
+
+        let provider = LocalFolderProvider::new(vec![dir_a.clone(), dir_b.clone()]);
+        let scoped_query = FeedQuery {
+            local_folder: Some(dir_b.clone()),
+            local_sort: LocalSortMode::Newest,
+            ..FeedQuery::default()
+        };
+        let scoped = provider.scan(&scoped_query);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].title, "c_mid");
+
+        let unknown_query = FeedQuery {
+            local_folder: Some(root.join("unconfigured")),
+            ..FeedQuery::default()
+        };
+        assert!(provider.scan(&unknown_query).is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
