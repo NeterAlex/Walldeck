@@ -1571,7 +1571,7 @@ async fn renders_cleanly_across_multiple_rem_sizes(cx: &mut TestAppContext) {
             window.set_rem_size(px(rem_px));
             window.render_frame(cx);
             assert!(window.try_find("active-tab-title").is_some());
-            assert!(window.try_find("gallery-container").is_some());
+            assert!(window.try_find("card-bing:r1").is_some());
         }
     })
     .unwrap();
