@@ -10,7 +10,6 @@ use app_domain::ThemeMode;
 use app_domain::WallhavenSorting;
 use app_domain::WallpaperFitMode;
 use app_domain::WindowBackdropMode;
-use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::Window;
 use raw_window_handle::HasWindowHandle as _;

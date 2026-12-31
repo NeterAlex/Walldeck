@@ -199,7 +199,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
             let command_tx_loop = command_tx_for_app.clone();
             let net_loop = net_for_quit.clone();
             cx.spawn(async move |cx| {
-                while let Some(command) = cmd_rx.next().await {
+                while let Some(command) = cmd_rx.recv().await {
                     match command {
                         AppCommand::ShowWindow => cx.update(|cx| {
                             open_or_focus_window(&slot_loop, &opening_loop, &service_loop, &command_tx_loop, cx);

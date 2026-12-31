@@ -29,7 +29,6 @@ use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::Entity;
 use gpui_kit::FocusHandle;
-use gpui_kit::Focusable as _;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
 use gpui_kit::ParentElement as _;

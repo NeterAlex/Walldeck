@@ -3,7 +3,6 @@ use std::time::Duration;
 use app_core::WallpaperItem;
 use app_domain::WallpaperTarget;
 use app_domain::now_epoch_secs;
-use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::Focusable as _;
 use gpui_kit::KeyDownEvent;
@@ -111,15 +110,6 @@ impl MainWindow {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn open_preview(
-        &mut self,
-        item: WallpaperItem,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_preview_at(item, None, window, cx);
     }
 
     pub(crate) fn open_preview_at(

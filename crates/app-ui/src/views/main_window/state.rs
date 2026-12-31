@@ -20,7 +20,6 @@ use app_domain::UnsplashOrder;
 use app_domain::WallhavenTopRange;
 use app_domain::current_year_month;
 use gpui_kit::App;
-use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;

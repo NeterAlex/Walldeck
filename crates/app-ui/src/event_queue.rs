@@ -69,8 +69,8 @@ pub struct WakeReceiver<T> {
 }
 
 impl<T> WakeReceiver<T> {
-    pub fn next(&mut self) -> NextFuture<'_, T> {
-        NextFuture { inner: &self.inner }
+    pub fn recv(&mut self) -> RecvFuture<'_, T> {
+        RecvFuture { inner: &self.inner }
     }
 }
 
@@ -83,11 +83,11 @@ impl<T> Drop for WakeReceiver<T> {
     }
 }
 
-pub struct NextFuture<'a, T> {
+pub struct RecvFuture<'a, T> {
     inner: &'a Arc<Mutex<QueueInner<T>>>,
 }
 
-impl<T> Future for NextFuture<'_, T> {
+impl<T> Future for RecvFuture<'_, T> {
     type Output = Option<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

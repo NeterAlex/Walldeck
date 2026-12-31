@@ -5,7 +5,6 @@ use app_core::WallpaperItem;
 use app_core::extract_ohr_id;
 use app_domain::FeedSource;
 use gpui_kit::App;
-use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 
 use crate::download::save_download_copy;
