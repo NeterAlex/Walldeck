@@ -3,6 +3,7 @@ use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
 use gpui_kit::ParentElement as _;
 use gpui_kit::Role;
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::Styled as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;

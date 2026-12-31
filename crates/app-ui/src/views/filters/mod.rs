@@ -3,7 +3,9 @@ mod popover;
 mod state;
 mod suggestions;
 
-use gpui_kit::{AnyElement, FontWeight, IntoElement as _, Styled as _, div, px};
+use gpui_kit::{
+    AnyElement, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div, px,
+};
 
 use crate::theme::FluentTokens;
 
