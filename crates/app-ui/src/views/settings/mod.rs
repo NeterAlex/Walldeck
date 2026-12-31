@@ -6,6 +6,7 @@ mod sections_system;
 
 use app_domain::AppConfig;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -144,18 +145,11 @@ pub(crate) fn render_settings(
         );
     if is_searching {
         search_bar = search_bar.child(
-            div()
-                .id("settings-search-clear")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("清空搜索")
-                .tab_index(0)
+            gpui_kit::base::Button::new("settings-search-clear")
+                .accessibility_label("清空搜索")
                 .size(px(20.0))
                 .rounded(px(4.0))
                 .hover(|style| style.bg(tokens.hover))
-                .flex()
-                .items_center()
-                .justify_center()
                 .tooltip(ui_tooltip("清空搜索"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.settings_search_input.update(cx, |input, cx| {
@@ -183,12 +177,10 @@ pub(crate) fn render_settings(
         let cat = *category;
         let active = !is_searching && active_category == cat;
         nav_items = nav_items.child(
-            div()
-                .id(cat.id_str())
-                .role(Role::Button)
-                .test_support()
-                .aria_label(cat.label())
-                .tab_index(0)
+            gpui_kit::base::Button::new(cat.id_str())
+                .role(Role::Tab)
+                .accessibility_label(cat.label())
+                .selected(active)
                 .w_full()
                 .h(px(34.0))
                 .px(px(10.0))
@@ -196,13 +188,13 @@ pub(crate) fn render_settings(
                 .bg(if active {
                     tokens.segment_active
                 } else {
-                    gpui_kit::rgba(0x00000000).into()
+                    gpui_kit::transparent_black().into()
                 })
                 .border_1()
                 .border_color(if active {
                     tokens.border
                 } else {
-                    gpui_kit::rgba(0x00000000).into()
+                    gpui_kit::transparent_black().into()
                 })
                 .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
                 .flex()
@@ -307,8 +299,8 @@ pub(crate) fn render_settings(
         .h_full()
         .min_w_0()
         .min_h_0()
-        .overflow_y_scroll()
         .test_support()
+        .overflow_y_scrollbar()
         .child(content);
 
     div()

@@ -620,11 +620,10 @@ fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
         let active = active_item == value;
         let label = label_of(value);
         segments = segments.child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-{value:?}")))
-                .role(Role::Button)
-                .test_support()
-                .aria_label(label)
+            gpui_kit::base::Button::new(SharedString::from(format!("{id_prefix}-{value:?}")))
+                .role(Role::Tab)
+                .accessibility_label(label)
+                .selected(active)
                 .h(px(24.0))
                 .px(px(7.0))
                 .rounded(px(999.0))
@@ -646,9 +645,6 @@ fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
                     FontWeight::NORMAL
                 })
                 .text_color(if active { tokens.text } else { tokens.muted })
-                .flex()
-                .items_center()
-                .justify_center()
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     on_select(this, value, cx);

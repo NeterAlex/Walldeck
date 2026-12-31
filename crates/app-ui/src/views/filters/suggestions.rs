@@ -1,3 +1,4 @@
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
@@ -49,11 +50,8 @@ pub(crate) fn render_search_suggestions(
             .justify_between()
             .child(section_label("最近搜索", tokens))
             .child(
-                div()
-                    .id("recent-searches-clear")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("清空最近搜索")
+                BaseButton::new("recent-searches-clear")
+                    .accessibility_label("清空最近搜索")
                     .px(px(6.0))
                     .py(px(2.0))
                     .rounded(px(5.0))
@@ -72,10 +70,6 @@ pub(crate) fn render_search_suggestions(
             let term_remove = term.clone();
             row = row.child(
                 div()
-                    .id(SharedString::from(format!("recent-search-{term_hash}")))
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label(term.clone())
                     .h(px(24.0))
                     .pl(px(9.0))
                     .pr(px(4.0))
@@ -83,34 +77,35 @@ pub(crate) fn render_search_suggestions(
                     .bg(tokens.segment_track)
                     .border_1()
                     .border_color(tokens.border)
-                    .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(3.0))
-                    .text_size(px(11.5))
-                    .text_color(tokens.text)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_search_suggestion(&term_apply, window, cx);
-                    }))
-                    .child(term)
                     .child(
-                        div()
-                            .id(SharedString::from(format!("recent-search-del-{term_hash}")))
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label("删除搜索记录")
-                            .size(px(16.0))
+                        BaseButton::new(SharedString::from(format!("recent-search-{term_hash}")))
+                            .accessibility_label(term.clone())
+                            .h_full()
                             .rounded(px(999.0))
-                            .hover(|style| style.bg(tokens.border))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.remove_recent_search(&term_remove, cx);
+                            .hover(|style| style.bg(tokens.hover))
+                            .text_size(px(11.5))
+                            .text_color(tokens.text)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_search_suggestion(&term_apply, window, cx);
                             }))
-                            .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
+                            .child(term),
+                    )
+                    .child(
+                        BaseButton::new(SharedString::from(format!(
+                            "recent-search-del-{term_hash}"
+                        )))
+                        .accessibility_label("删除搜索记录")
+                        .size(px(16.0))
+                        .rounded(px(999.0))
+                        .hover(|style| style.bg(tokens.border))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_recent_search(&term_remove, cx);
+                        }))
+                        .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
                     ),
             );
         }
@@ -135,11 +130,8 @@ pub(crate) fn render_search_suggestions(
         for tag in tags {
             let tag_str = (*tag).to_string();
             row = row.child(
-                div()
-                    .id(SharedString::from(format!("suggest-tag-{tag}")))
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label(*tag)
+                BaseButton::new(SharedString::from(format!("suggest-tag-{tag}")))
+                    .accessibility_label(*tag)
                     .h(px(24.0))
                     .px(px(9.0))
                     .rounded(px(999.0))
@@ -147,8 +139,6 @@ pub(crate) fn render_search_suggestions(
                     .border_1()
                     .border_color(tokens.border)
                     .hover(|style| style.bg(tokens.hover))
-                    .flex()
-                    .items_center()
                     .text_size(px(11.5))
                     .text_color(tokens.text)
                     .on_click(cx.listener(move |this, _, window, cx| {

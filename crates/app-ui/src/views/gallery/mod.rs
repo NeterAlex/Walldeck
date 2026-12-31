@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use app_domain::{AppConfig, MonitorInfo};
 use gpui_kit::base::v_virtual_list;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window,
     div, px, size,
@@ -233,6 +234,7 @@ pub fn render_gallery(
         .pt_2()
         .pb_3()
         .child(list_el)
+        .vertical_scrollbar(scroll_handle.base_handle())
         .into_any_element()
 }
 

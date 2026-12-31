@@ -60,7 +60,7 @@ use crate::app_shell::AppCommand;
 use crate::event_queue::WakeSender;
 use crate::image_cache::DEFAULT_L1_LIMIT_BYTES;
 use crate::image_cache::L1ImageCache;
-use crate::theme::fluent_tokens;
+use crate::theme::fluent_tokens_from_theme;
 use crate::theme::panel_bg_with_backdrop;
 use crate::theme::resolve_is_dark;
 use crate::theme::root_bg_with_backdrop;
@@ -275,11 +275,11 @@ impl Render for TooltipLabel {
             .px_2()
             .py_1()
             .rounded(px(5.0))
-            .bg(cx.theme().background)
+            .bg(cx.theme().popover)
             .border_1()
             .border_color(cx.theme().border)
             .text_xs()
-            .text_color(cx.theme().foreground)
+            .text_color(cx.theme().popover_foreground)
             .child(self.text.clone())
     }
 }
@@ -654,7 +654,7 @@ impl Render for MainWindow {
         let backdrop = config.backdrop_mode;
         let is_dark = resolve_is_dark(config.theme_mode);
         let is_maximized = window.is_maximized();
-        let tokens = fluent_tokens(config.theme_mode);
+        let tokens = fluent_tokens_from_theme(cx.theme());
         let frame_bg = root_bg_with_backdrop(tokens.sidebar, backdrop);
         let panel_bg = panel_bg_with_backdrop(tokens.canvas, backdrop);
         let fg = tokens.text;

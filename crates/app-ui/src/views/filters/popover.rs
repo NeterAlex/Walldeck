@@ -2,6 +2,8 @@ use app_domain::{
     AppConfig, AspectFilter, CollectionSortMode, ColorSwatch, LocalSortMode, OrientationFilter,
     ResolutionTier, UnsplashOrder, WallhavenTopRange,
 };
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -35,11 +37,9 @@ fn filter_pill_with_tooltip(
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let label = label.into();
-    div()
-        .id(id.into())
-        .role(Role::Button)
-        .test_support()
-        .aria_label(label.clone())
+    BaseButton::new(id.into())
+        .accessibility_label(label.clone())
+        .selected(active)
         .h(px(26.0))
         .px(px(10.0))
         .rounded(px(7.0))
@@ -55,9 +55,6 @@ fn filter_pill_with_tooltip(
             tokens.border
         })
         .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-        .flex()
-        .items_center()
-        .justify_center()
         .text_size(px(11.5))
         .font_weight(if active {
             FontWeight::MEDIUM
@@ -106,22 +103,17 @@ fn render_color_palette(
         let active = selected == Some(s);
         let fill = rgba(s.preview_rgba());
         row = row.child(
-            div()
-                .id(SharedString::from(format!("filter-color-{s:?}")))
-                .role(Role::Button)
-                .test_support()
-                .aria_label(s.label())
+            BaseButton::new(SharedString::from(format!("filter-color-{s:?}")))
+                .accessibility_label(s.label())
+                .selected(active)
                 .size(px(24.0))
                 .rounded(px(999.0))
                 .border_2()
                 .border_color(if active {
                     tokens.primary_bg
                 } else {
-                    rgba(0x00000000).into()
+                    gpui_kit::transparent_black().into()
                 })
-                .flex()
-                .items_center()
-                .justify_center()
                 .tooltip(ui_tooltip(s.label()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_color_filter(tab, s, cx);
@@ -500,11 +492,8 @@ pub(crate) fn render_filter_popover(
         );
     if active_count > 0 {
         header = header.child(
-            div()
-                .id("filter-popover-reset-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("重置筛选")
+            BaseButton::new("filter-popover-reset-btn")
+                .accessibility_label("重置筛选")
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
@@ -553,7 +542,7 @@ pub(crate) fn render_filter_popover(
                         .id("filter-popover-body")
                         .w_full()
                         .max_h(px(max_body_h))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .pr(px(2.0))
                         .child(body),
                 ),

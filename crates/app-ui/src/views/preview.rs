@@ -1,14 +1,18 @@
 use app_domain::aspect_label_for;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, div, img,
-    px, rgba,
+    px,
 };
 
+use crate::theme::overlay_palette;
 use crate::views::main_window::{MainWindow, PreviewState, ui_tooltip};
-use crate::views::primitives::provider_label;
+use crate::views::primitives::{
+    OverlayButtonProps, overlay_icon_button, overlay_pill_button, provider_label,
+};
 
 pub(crate) fn render_preview_overlay(
     view: &MainWindow,
@@ -18,6 +22,7 @@ pub(crate) fn render_preview_overlay(
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
+    let overlay = overlay_palette();
     let item = &preview.item;
     let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
@@ -56,7 +61,7 @@ pub(crate) fn render_preview_overlay(
                 .test_support()
                 .aria_label(item.title.clone())
                 .text_size(px(14.0))
-                .text_color(rgba(0xf8fafcff))
+                .text_color(overlay.text_bright)
                 .truncate()
                 .child(item.title.clone()),
         );
@@ -66,11 +71,11 @@ pub(crate) fn render_preview_overlay(
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .bg(rgba(0x3b82f644))
+                .bg(overlay.current_bg)
                 .border_1()
-                .border_color(rgba(0x60a5fa88))
+                .border_color(overlay.current_border)
                 .text_size(px(11.0))
-                .text_color(rgba(0xeff6ffff))
+                .text_color(overlay.current_fg)
                 .child("当前壁纸"),
         );
     }
@@ -83,11 +88,11 @@ pub(crate) fn render_preview_overlay(
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .bg(rgba(0x10b98133))
+                .bg(overlay.lock_bg)
                 .border_1()
-                .border_color(rgba(0x34d39977))
+                .border_color(overlay.lock_border)
                 .text_size(px(11.0))
-                .text_color(rgba(0xd1fae5ff))
+                .text_color(overlay.lock_fg)
                 .child("当前锁屏"),
         );
     }
@@ -100,15 +105,15 @@ pub(crate) fn render_preview_overlay(
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
-                .bg(rgba(0x1e2430cc))
+                .bg(overlay.loading_bg)
                 .border_1()
-                .border_color(rgba(0xffffff1f))
+                .border_color(overlay.border_faint)
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(5.0))
                 .text_size(px(11.0))
-                .text_color(rgba(0xe2e8f0ff))
+                .text_color(overlay.text_soft)
                 .child(Icon::default().path("icons/loader.svg").xsmall())
                 .child("正在加载原图…"),
         );
@@ -121,11 +126,11 @@ pub(crate) fn render_preview_overlay(
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
-                .bg(rgba(0x7f1d1dcc))
+                .bg(overlay.error_bg)
                 .border_1()
-                .border_color(rgba(0xf8717166))
+                .border_color(overlay.error_border)
                 .text_size(px(11.0))
-                .text_color(rgba(0xfee2e2ff))
+                .text_color(overlay.error_fg)
                 .child(err.clone()),
         );
     }
@@ -136,35 +141,32 @@ pub(crate) fn render_preview_overlay(
                 .test_support()
                 .aria_label(format!("{} / {}", index + 1, total))
                 .text_size(px(12.0))
-                .text_color(rgba(0xcbd5e1ff))
+                .text_color(overlay.text_muted)
                 .child(format!("{} / {}", index + 1, total)),
         );
     }
 
-    let close_btn = div()
-        .id("preview-close-btn")
-        .role(Role::Button)
-        .test_support()
-        .aria_label("关闭预览")
-        .size(px(30.0))
-        .rounded(px(6.0))
-        .bg(rgba(0x26303bcc))
-        .hover(|style| style.bg(rgba(0x394653f2)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .tooltip(ui_tooltip("关闭 (Esc)"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, window, cx| {
+    let close_btn = overlay_icon_button(
+        OverlayButtonProps {
+            id: "preview-close-btn".into(),
+            aria_label: "关闭预览".into(),
+            size_px: 30.0,
+            radius_px: 6.0,
+            disabled: false,
+            danger: false,
+            tooltip: Some(Box::new(ui_tooltip("关闭 (Esc)"))),
+            stop_mouse_down: true,
+        },
+        Icon::default()
+            .path("icons/x.svg")
+            .small()
+            .text_color(overlay.text_bright)
+            .into_any_element(),
+        cx.listener(|this, _, window, cx| {
             cx.stop_propagation();
             this.close_preview(Some(window), cx);
-        }))
-        .child(
-            Icon::default()
-                .path("icons/x.svg")
-                .small()
-                .text_color(rgba(0xf8fafcff)),
-        );
+        }),
+    );
 
     let header = div()
         .id("preview-header")
@@ -172,9 +174,9 @@ pub(crate) fn render_preview_overlay(
         .px_4()
         .py_3()
         .rounded(px(10.0))
-        .bg(rgba(0x141820cc))
+        .bg(overlay.surface)
         .border_1()
-        .border_color(rgba(0xffffff1a))
+        .border_color(overlay.border_subtle)
         .flex()
         .flex_row()
         .items_center()
@@ -193,7 +195,7 @@ pub(crate) fn render_preview_overlay(
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgba(0xcbd5e1cc))
+                        .text_color(overlay.text_muted_dim)
                         .truncate()
                         .child(meta),
                 ),
@@ -208,62 +210,52 @@ pub(crate) fn render_preview_overlay(
                 .child(close_btn),
         );
 
-    let prev_btn = div()
-        .id("preview-prev-btn")
-        .role(Role::Button)
-        .test_support()
-        .aria_label("上一张")
+    let prev_btn = BaseButton::new("preview-prev-btn")
+        .accessibility_label("上一张")
+        .disabled(!can_prev)
         .size(px(36.0))
         .rounded(px(18.0))
-        .bg(rgba(0x181c24cc))
+        .bg(overlay.stage_panel)
         .border_1()
-        .border_color(rgba(0xffffff22))
+        .border_color(overlay.border)
         .opacity(if can_prev { 1.0 } else { 0.3 })
-        .when(can_prev, |d| d.hover(|style| style.bg(rgba(0x334155e6))))
-        .flex()
-        .items_center()
-        .justify_center()
+        .when(can_prev, |d| {
+            d.hover(move |style| style.bg(overlay.nav_hover))
+        })
         .tooltip(ui_tooltip("上一张 (←)"))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            if can_prev {
-                this.step_preview(-1, window, cx);
-            }
+            this.step_preview(-1, window, cx);
         }))
         .child(
             Icon::new(IconName::ChevronLeft)
                 .small()
-                .text_color(rgba(0xf8fafcff)),
+                .text_color(overlay.text_bright),
         );
 
-    let next_btn = div()
-        .id("preview-next-btn")
-        .role(Role::Button)
-        .test_support()
-        .aria_label("下一张")
+    let next_btn = BaseButton::new("preview-next-btn")
+        .accessibility_label("下一张")
+        .disabled(!can_next)
         .size(px(36.0))
         .rounded(px(18.0))
-        .bg(rgba(0x181c24cc))
+        .bg(overlay.stage_panel)
         .border_1()
-        .border_color(rgba(0xffffff22))
+        .border_color(overlay.border)
         .opacity(if can_next { 1.0 } else { 0.3 })
-        .when(can_next, |d| d.hover(|style| style.bg(rgba(0x334155e6))))
-        .flex()
-        .items_center()
-        .justify_center()
+        .when(can_next, |d| {
+            d.hover(move |style| style.bg(overlay.nav_hover))
+        })
         .tooltip(ui_tooltip("下一张 (→)"))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            if can_next {
-                this.step_preview(1, window, cx);
-            }
+            this.step_preview(1, window, cx);
         }))
         .child(
             Icon::new(IconName::ChevronRight)
                 .small()
-                .text_color(rgba(0xf8fafcff)),
+                .text_color(overlay.text_bright),
         );
 
     let image_surface = if let Some(path) = display_path {
@@ -293,7 +285,7 @@ pub(crate) fn render_preview_overlay(
             .aria_label("图片加载失败")
             .size(px(240.0))
             .rounded(px(8.0))
-            .bg(rgba(0x181c24cc))
+            .bg(overlay.stage_panel)
             .flex()
             .flex_col()
             .items_center()
@@ -304,12 +296,12 @@ pub(crate) fn render_preview_overlay(
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .small()
-                    .text_color(rgba(0xfca5a5ff)),
+                    .text_color(overlay.error_icon),
             )
             .child(
                 div()
                     .text_size(px(12.0))
-                    .text_color(rgba(0xe2e8f0ff))
+                    .text_color(overlay.text_soft)
                     .child("图片加载失败"),
             )
             .into_any_element()
@@ -318,7 +310,7 @@ pub(crate) fn render_preview_overlay(
             .id("preview-image-surface")
             .size(px(240.0))
             .rounded(px(8.0))
-            .bg(rgba(0x181c24cc))
+            .bg(overlay.stage_panel)
             .flex()
             .items_center()
             .justify_center()
@@ -327,7 +319,7 @@ pub(crate) fn render_preview_overlay(
             .child(
                 Icon::new(IconName::Loader)
                     .small()
-                    .text_color(rgba(0xcbd5e1ff)),
+                    .text_color(overlay.text_muted),
             )
             .into_any_element()
     };
@@ -369,9 +361,9 @@ pub(crate) fn render_preview_overlay(
         .px_3()
         .py_2()
         .rounded(px(10.0))
-        .bg(rgba(0x141820e6))
+        .bg(overlay.surface_strong)
         .border_1()
-        .border_color(rgba(0xffffff22))
+        .border_color(overlay.border)
         .flex()
         .flex_row()
         .items_center()
@@ -379,248 +371,168 @@ pub(crate) fn render_preview_overlay(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(
-            div()
-                .id("preview-apply-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("设为壁纸")
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0xf8fafcff))
-                .hover(|style| style.bg(rgba(0xe2e8f0ff)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0x0f172aff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
+            overlay_pill_button(
+                "preview-apply-btn",
+                "设为壁纸",
+                false,
+                false,
+                true,
+                cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.on_click_apply_item(item_for_apply.clone(), cx);
-                }))
-                .child(Icon::default().path("icons/monitor.svg").xsmall())
-                .child("设为壁纸"),
+                }),
+            )
+            .child(Icon::default().path("icons/monitor.svg").xsmall())
+            .child("设为壁纸"),
         )
         .child(
-            div()
-                .id("preview-lockscreen-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label(if is_lock_applying {
+            overlay_pill_button(
+                "preview-lockscreen-btn",
+                if is_lock_applying {
                     "正在设置锁屏"
                 } else {
                     "设为锁屏"
-                })
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0x26303bd9))
-                .when(!is_lock_applying, |d| {
-                    d.hover(|style| style.bg(rgba(0x394653f2)))
-                })
-                .opacity(if is_lock_applying { 0.55 } else { 1.0 })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0xf8fafcff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
+                },
+                is_lock_applying,
+                false,
+                false,
+                cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if !is_lock_applying {
-                        this.apply_lock_screen_item(item_for_lock.clone(), cx);
-                    }
-                }))
-                .child(
-                    Icon::default()
-                        .path(if is_lock_applying {
-                            "icons/loader.svg"
-                        } else {
-                            "icons/lock.svg"
-                        })
-                        .xsmall()
-                        .text_color(rgba(0xf8fafcff)),
-                )
-                .child(if is_lock_applying {
-                    "设置中…"
-                } else {
-                    "设为锁屏"
+                    this.apply_lock_screen_item(item_for_lock.clone(), cx);
                 }),
+            )
+            .child(
+                Icon::default()
+                    .path(if is_lock_applying {
+                        "icons/loader.svg"
+                    } else {
+                        "icons/lock.svg"
+                    })
+                    .xsmall()
+                    .text_color(overlay.text_bright),
+            )
+            .child(if is_lock_applying {
+                "设置中…"
+            } else {
+                "设为锁屏"
+            }),
         )
         .child(
-            div()
-                .id("preview-download-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label(if is_downloading {
+            overlay_pill_button(
+                "preview-download-btn",
+                if is_downloading {
                     "正在下载图片"
                 } else {
                     "下载原图"
-                })
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0x26303bd9))
-                .when(!is_downloading, |d| {
-                    d.hover(|style| style.bg(rgba(0x394653f2)))
-                })
-                .opacity(if is_downloading { 0.55 } else { 1.0 })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0xf8fafcff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
+                },
+                is_downloading,
+                false,
+                false,
+                cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if !is_downloading {
-                        this.download_wallpaper(item_for_download.clone(), cx);
-                    }
-                }))
-                .child(
-                    Icon::default()
-                        .path(if is_downloading {
-                            "icons/loader.svg"
-                        } else {
-                            "icons/download.svg"
-                        })
-                        .xsmall()
-                        .text_color(rgba(0xf8fafcff)),
-                )
-                .child(if is_downloading {
-                    "下载中…"
-                } else {
-                    "下载原图"
+                    this.download_wallpaper(item_for_download.clone(), cx);
                 }),
-        )
-        .child(
-            div()
-                .id("preview-fav-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label(if is_fav { "取消收藏" } else { "收藏" })
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0x26303bd9))
-                .hover(|style| style.bg(rgba(0x394653f2)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0xf8fafcff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_favorite_item(item_for_fav.clone(), cx);
-                }))
-                .child(
-                    Icon::new(if is_fav {
-                        IconName::StarFill
+            )
+            .child(
+                Icon::default()
+                    .path(if is_downloading {
+                        "icons/loader.svg"
                     } else {
-                        IconName::Star
+                        "icons/download.svg"
                     })
                     .xsmall()
-                    .text_color(if is_fav {
-                        rgba(0xf59e0bff)
-                    } else {
-                        rgba(0xf8fafcff)
-                    }),
-                )
-                .child(if is_fav { "已收藏" } else { "收藏" }),
+                    .text_color(overlay.text_bright),
+            )
+            .child(if is_downloading {
+                "下载中…"
+            } else {
+                "下载原图"
+            }),
         )
         .child(
-            div()
-                .id("preview-ban-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("拉黑壁纸")
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0x26303bd9))
-                .hover(|style| style.bg(rgba(0x7f1d1de6)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0xf8fafcff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| {
+            overlay_pill_button(
+                "preview-fav-btn",
+                if is_fav { "取消收藏" } else { "收藏" },
+                false,
+                false,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_favorite_item(item_for_fav.clone(), cx);
+                }),
+            )
+            .child(
+                Icon::new(if is_fav {
+                    IconName::StarFill
+                } else {
+                    IconName::Star
+                })
+                .xsmall()
+                .text_color(if is_fav {
+                    overlay.star_active
+                } else {
+                    overlay.text_bright
+                }),
+            )
+            .child(if is_fav { "已收藏" } else { "收藏" }),
+        )
+        .child(
+            overlay_pill_button(
+                "preview-ban-btn",
+                "拉黑壁纸",
+                false,
+                true,
+                false,
+                cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.blacklist_preview_item(window, cx);
-                }))
-                .child(
-                    Icon::new(IconName::Ban)
-                        .xsmall()
-                        .text_color(rgba(0xf8fafcff)),
-                )
-                .child("拉黑"),
+                }),
+            )
+            .child(
+                Icon::new(IconName::Ban)
+                    .xsmall()
+                    .text_color(overlay.text_bright),
+            )
+            .child("拉黑"),
         );
 
     if let Some(path) = reveal_path {
         action_bar = action_bar.child(
-            div()
-                .id("preview-reveal-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("打开位置")
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0x26303bd9))
-                .hover(|style| style.bg(rgba(0x394653f2)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0xf8fafcff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
+            overlay_pill_button(
+                "preview-reveal-btn",
+                "打开位置",
+                false,
+                false,
+                false,
+                cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.reveal_file(&path, cx);
-                }))
-                .child(
-                    Icon::default()
-                        .path("icons/folder-open.svg")
-                        .xsmall()
-                        .text_color(rgba(0xf8fafcff)),
-                )
-                .child("打开位置"),
+                }),
+            )
+            .child(
+                Icon::default()
+                    .path("icons/folder-open.svg")
+                    .xsmall()
+                    .text_color(overlay.text_bright),
+            )
+            .child("打开位置"),
         );
     }
 
     if let Some(url) = source_url {
         action_bar = action_bar.child(
-            div()
-                .id("preview-source-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("查看出处")
-                .h(px(30.0))
-                .px_3()
-                .rounded(px(6.0))
-                .bg(rgba(0x26303bd9))
-                .hover(|style| style.bg(rgba(0x394653f2)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(12.0))
-                .text_color(rgba(0xf8fafcff))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
+            overlay_pill_button(
+                "preview-source-btn",
+                "查看出处",
+                false,
+                false,
+                false,
+                cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.open_attribution_url(&url, cx);
-                }))
-                .child("出处 ↗"),
+                }),
+            )
+            .child("出处 ↗"),
         );
     }
 
@@ -632,7 +544,7 @@ pub(crate) fn render_preview_overlay(
         .absolute()
         .inset_0()
         .p_4()
-        .bg(rgba(0x090b10d9))
+        .bg(overlay.preview_backdrop)
         .occlude()
         .track_focus(&view.preview_focus)
         .flex()

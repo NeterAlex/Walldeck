@@ -78,7 +78,7 @@ pub fn render_monitor_picker(
         .aria_label("选择应用屏幕")
         .absolute()
         .inset_0()
-        .bg(gpui_kit::rgba(0x00000088))
+        .bg(crate::theme::overlay_palette().modal_backdrop)
         .occlude()
         .flex()
         .items_center()

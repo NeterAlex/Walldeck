@@ -1,8 +1,9 @@
 use app_core::BING_ARCHIVE_MIN_YM;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
 use crate::theme::FluentTokens;
@@ -63,6 +64,7 @@ pub(super) fn render_footer_row(
                     .text_color(tokens.muted),
             )
             .child(label)
+            .into_any_element()
     } else if let Some(err) = load_more_error {
         let msg: SharedString = format!("加载失败：{err}").into();
         div()
@@ -82,12 +84,8 @@ pub(super) fn render_footer_row(
                     .child(msg),
             )
             .child(
-                div()
-                    .id("gallery-footer-retry")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("重试")
-                    .tab_index(0)
+                BaseButton::new("gallery-footer-retry")
+                    .accessibility_label("重试")
                     .h(px(28.0))
                     .px_4()
                     .rounded(px(999.0))
@@ -95,9 +93,6 @@ pub(super) fn render_footer_row(
                     .border_1()
                     .border_color(tokens.border)
                     .hover(|style| style.bg(tokens.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text)
@@ -106,18 +101,15 @@ pub(super) fn render_footer_row(
                     }))
                     .child("重试"),
             )
+            .into_any_element()
     } else if has_more {
         let label: SharedString = if let Some((y, m)) = bing_next_ym {
             format!("加载 {y} 年 {m} 月").into()
         } else {
             "继续加载更多".into()
         };
-        div()
-            .id("load-more-btn")
-            .role(Role::Button)
-            .test_support()
-            .aria_label(label.clone())
-            .tab_index(0)
+        BaseButton::new("load-more-btn")
+            .accessibility_label(label.clone())
             .h(px(30.0))
             .px_5()
             .rounded(px(999.0))
@@ -125,9 +117,6 @@ pub(super) fn render_footer_row(
             .border_1()
             .border_color(tokens.border)
             .hover(|style| style.bg(tokens.hover))
-            .flex()
-            .items_center()
-            .justify_center()
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(tokens.text)
@@ -135,6 +124,7 @@ pub(super) fn render_footer_row(
                 this.retry_load_more(tab, cx);
             }))
             .child(label)
+            .into_any_element()
     } else {
         let label: SharedString = if tab == NavTab::Bing {
             if bing_is_searching {
@@ -156,6 +146,7 @@ pub(super) fn render_footer_row(
             .text_size(px(11.5))
             .text_color(tokens.muted)
             .child(label)
+            .into_any_element()
     };
 
     div()

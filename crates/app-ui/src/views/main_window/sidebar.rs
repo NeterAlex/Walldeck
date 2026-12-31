@@ -181,11 +181,10 @@ impl MainWindow {
         let icon_color = if active { tokens.text } else { tokens.muted };
         let tab_for_click = tab;
 
-        let mut row = div()
-            .id(tab.id_str())
-            .role(Role::Button)
-            .test_support()
-            .aria_label(tab.label())
+        let mut row = gpui_kit::base::Button::new(tab.id_str())
+            .role(Role::Tab)
+            .accessibility_label(tab.label())
+            .selected(active)
             .w_full()
             .h(px(34.0))
             .px(px(10.0))
