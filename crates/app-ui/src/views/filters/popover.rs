@@ -1,5 +1,5 @@
 use app_domain::{
-    AspectFilter, CollectionSortMode, ColorSwatch, LocalSortMode, OrientationFilter,
+    AppConfig, AspectFilter, CollectionSortMode, ColorSwatch, LocalSortMode, OrientationFilter,
     ResolutionTier, UnsplashOrder, WallhavenTopRange,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -135,6 +135,7 @@ fn render_color_palette(
 
 pub(crate) fn render_filter_popover(
     view: &MainWindow,
+    cfg: &AppConfig,
     window: &gpui_kit::Window,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
@@ -365,7 +366,7 @@ pub(crate) fn render_filter_popover(
                 .collect();
             body = body.child(render_pill_group("方向", ori_pills, tokens));
 
-            let folders = view.config_snapshot().local_folder_paths;
+            let folders = cfg.local_folder_paths.clone();
             if folders.len() > 1 {
                 let mut folder_pills = vec![filter_pill(
                     "filter-local-dir-all",

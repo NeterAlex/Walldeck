@@ -186,14 +186,7 @@ pub(super) fn append(
         rule_rows,
     );
 
-    let mut blacklisted: Vec<String> = view
-        .service
-        .snapshot()
-        .state
-        .blacklist
-        .into_iter()
-        .collect();
-    blacklisted.sort();
+    let blacklisted = view.service.sorted_blacklist();
     let clear_action = (!blacklisted.is_empty()).then(|| {
         Button::new("clear-blacklist-btn")
             .ghost()

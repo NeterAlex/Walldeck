@@ -18,11 +18,13 @@ use app_core::ApplicationService;
 use app_core::CacheStats;
 use app_core::GalleryStateFlags;
 use app_core::WallpaperItem;
+use app_domain::AppConfig;
 use app_domain::KonachanSorting;
 use app_domain::MAX_ORIGINAL_CACHE_MB;
 use app_domain::MAX_THUMB_CACHE_MB;
 use app_domain::MIN_ORIGINAL_CACHE_MB;
 use app_domain::MIN_THUMB_CACHE_MB;
+use app_domain::MonitorInfo;
 use app_domain::ProxyMode;
 use app_domain::WallhavenSorting;
 use app_domain::current_year_month;
@@ -39,6 +41,7 @@ use gpui_kit::Render;
 use gpui_kit::SharedString;
 use gpui_kit::Styled as _;
 use gpui_kit::Subscription;
+use gpui_kit::Task;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::ActiveTheme as _;
@@ -302,7 +305,13 @@ pub struct MainWindow {
     pub(crate) thumb_in_flight: HashSet<String>,
     pub(crate) thumb_failed: HashSet<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
-    pub(crate) lock_screen_applying: bool,
+    pub(crate) cache_clearing: bool,
+    pub(crate) pending_thumb_limit_mb: Option<u64>,
+    pub(crate) pending_original_limit_mb: Option<u64>,
+    cache_limit_save_task: Option<Task<()>>,
+    local_filter_task: Option<Task<()>>,
+    preview_task: Option<Task<()>>,
+    cache_stats_seq: u64,
     pub(crate) banner: Option<BannerMessage>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
@@ -333,9 +342,8 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let snapshot = service.snapshot();
-        let cfg = snapshot.config;
-        let cache_stats = service.cache_stats();
+        let cfg = service.config();
+        let cache_stats = CacheStats::default();
 
         let search_input = cx.new(|cx| InputState::new(window, cx));
         search_input.update(cx, |state, cx| {
@@ -409,7 +417,7 @@ impl MainWindow {
             |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Focus => {
                     if this.active_tab.supports_search() {
-                        let has_recent = !this.service.snapshot().state.recent_searches.is_empty();
+                        let has_recent = this.service.has_recent_searches();
                         let is_online = this.active_tab.is_online_tag_feed();
                         if has_recent || is_online {
                             this.filter_popover_open = false;
@@ -466,7 +474,9 @@ impl MainWindow {
                 if let SliderEvent::Change(val) = event {
                     let mb =
                         (val.start().round() as u64).clamp(MIN_THUMB_CACHE_MB, MAX_THUMB_CACHE_MB);
-                    this.update_config(|c| c.thumb_cache_limit_mb = mb, cx);
+                    this.pending_thumb_limit_mb = Some(mb);
+                    this.schedule_cache_limit_save(cx);
+                    cx.notify();
                 }
             }),
         );
@@ -476,7 +486,9 @@ impl MainWindow {
                 if let SliderEvent::Change(val) = event {
                     let mb = (val.start().round() as u64)
                         .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
-                    this.update_config(|c| c.original_cache_limit_mb = mb, cx);
+                    this.pending_original_limit_mb = Some(mb);
+                    this.schedule_cache_limit_save(cx);
+                    cx.notify();
                 }
             },
         ));
@@ -524,7 +536,13 @@ impl MainWindow {
             thumb_in_flight: HashSet::new(),
             thumb_failed: HashSet::new(),
             downloads_in_flight: HashSet::new(),
-            lock_screen_applying: false,
+            cache_clearing: false,
+            pending_thumb_limit_mb: None,
+            pending_original_limit_mb: None,
+            cache_limit_save_task: None,
+            local_filter_task: None,
+            preview_task: None,
+            cache_stats_seq: 0,
             banner: None,
             preview: None,
             preview_request_id: 0,
@@ -546,6 +564,7 @@ impl MainWindow {
         };
 
         view.load_tab(NavTab::Bing, 1, false, cx);
+        view.refresh_cache_stats(cx);
         if view.service.is_storage_read_only_degraded() {
             view.set_banner(
                 BannerKind::Warning,
@@ -577,7 +596,7 @@ impl MainWindow {
         if let Some(b) = banner {
             self.banner = Some(b);
         }
-        self.cache_stats = self.service.cache_stats();
+        self.refresh_cache_stats(cx);
         cx.notify();
     }
 }
@@ -612,9 +631,9 @@ impl Render for MainWindow {
         let monitors = self.monitors_snapshot();
 
         let body = if self.active_tab == NavTab::Settings {
-            render_settings(self, tokens, cx)
+            render_settings(self, &config, tokens, cx)
         } else {
-            render_gallery(self, window, tokens, cx)
+            render_gallery(self, &config, &monitors, window, tokens, cx)
         };
 
         let mut panel = div()
@@ -664,7 +683,7 @@ impl Render for MainWindow {
         }
 
         if self.filter_popover_open && self.active_tab.supports_filter() {
-            panel = panel.child(render_filter_popover(self, window, tokens, cx));
+            panel = panel.child(render_filter_popover(self, &config, window, tokens, cx));
         }
 
         let panel_wrap = div()

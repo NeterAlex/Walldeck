@@ -4,6 +4,7 @@ mod footer;
 
 use std::rc::Rc;
 
+use app_domain::{AppConfig, MonitorInfo};
 use gpui_kit::base::v_virtual_list;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window,
@@ -27,6 +28,8 @@ pub(super) const FOOTER_ROW_HEIGHT_PX: f32 = 56.0;
 
 pub fn render_gallery(
     view: &mut MainWindow,
+    cfg: &AppConfig,
+    monitors: &[MonitorInfo],
     window: &mut Window,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
@@ -48,7 +51,7 @@ pub fn render_gallery(
         .clamp(1, 5);
     let card_w =
         ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(MIN_CARD_WIDTH_PX);
-    let aspect = view.target_card_aspect();
+    let aspect = view.target_card_aspect(monitors);
     let img_h = (card_w / aspect).round();
 
     let tab = view.active_tab;
@@ -57,7 +60,7 @@ pub fn render_gallery(
         if view.is_loading_initial(tab) && tab.is_feed() {
             return render_skeleton_grid(cols, img_h, tokens);
         }
-        return render_empty_state(view, tokens, cx);
+        return render_empty_state(view, cfg, tokens, cx);
     }
 
     let row_h = img_h + CARD_GAP_PX;

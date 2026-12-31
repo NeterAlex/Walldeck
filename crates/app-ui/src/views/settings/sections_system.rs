@@ -1,9 +1,9 @@
 use app_core::CacheStats;
 use app_domain::AppConfig;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px};
 
 use crate::theme::FluentTokens;
@@ -48,7 +48,12 @@ pub(super) fn append_storage(
                 Button::new("clear-cache-btn")
                     .danger()
                     .small()
-                    .label("清理缓存")
+                    .label(if view.cache_clearing {
+                        "清理中…"
+                    } else {
+                        "清理缓存"
+                    })
+                    .disabled(view.cache_clearing)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.clear_disk_cache(cx);
                     }))
@@ -59,6 +64,9 @@ pub(super) fn append_storage(
     }
 
     let mut limit_rows = Vec::new();
+    let thumb_limit_mb = view
+        .pending_thumb_limit_mb
+        .unwrap_or(cfg.thumb_cache_limit_mb);
     if query.matches("存储 容量上限 缩略图上限 缓存 大小") {
         limit_rows.push(render_stacked_row(
             "icons/image.svg",
@@ -68,7 +76,7 @@ pub(super) fn append_storage(
                 div()
                     .text_size(px(12.0))
                     .text_color(tokens.muted)
-                    .child(format!("{} MB", cfg.thumb_cache_limit_mb))
+                    .child(format!("{thumb_limit_mb} MB"))
                     .into_any_element(),
             ),
             Slider::new(&view.thumb_limit_slider)
@@ -78,6 +86,9 @@ pub(super) fn append_storage(
             tokens,
         ));
     }
+    let original_limit_mb = view
+        .pending_original_limit_mb
+        .unwrap_or(cfg.original_cache_limit_mb);
     if query.matches("存储 容量上限 原图上限 缓存 收藏保护 大小") {
         limit_rows.push(render_stacked_row(
             "icons/download.svg",
@@ -87,7 +98,7 @@ pub(super) fn append_storage(
                 div()
                     .text_size(px(12.0))
                     .text_color(tokens.muted)
-                    .child(format!("{} MB", cfg.original_cache_limit_mb))
+                    .child(format!("{original_limit_mb} MB"))
                     .into_any_element(),
             ),
             Slider::new(&view.original_limit_slider)

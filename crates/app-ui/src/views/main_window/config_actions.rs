@@ -291,46 +291,59 @@ impl MainWindow {
         raw: &str,
         cx: &mut Context<Self>,
     ) {
-        if !path.is_dir() {
-            self.set_banner(
-                BannerKind::Warning,
-                format!("目录不存在或无法访问：{raw}"),
-                false,
-            );
-            cx.notify();
-            return;
-        }
-        match self.service.update_config(|config| {
-            if !config.local_folder_paths.contains(&path) {
-                config.local_folder_paths.push(path.clone());
-            }
-        }) {
-            Ok(config) => self.service.set_local_folders(config.local_folder_paths),
-            Err(error) => {
-                self.set_banner(BannerKind::Error, error.user_message(), false);
+        let raw = raw.to_string();
+        let service = self.service.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if !path.is_dir() {
+                        return Err(None);
+                    }
+                    service
+                        .update_config(|config| {
+                            if !config.local_folder_paths.contains(&path) {
+                                config.local_folder_paths.push(path.clone());
+                            }
+                        })
+                        .map(|_| ())
+                        .map_err(Some)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.invalidate_tab_pages(NavTab::Local);
+                        view.set_banner(
+                            BannerKind::Info,
+                            format!("已添加本地图库目录：{raw}"),
+                            false,
+                        );
+                    }
+                    Err(None) => {
+                        view.set_banner(
+                            BannerKind::Warning,
+                            format!("目录不存在或无法访问：{raw}"),
+                            false,
+                        );
+                    }
+                    Err(Some(error)) => {
+                        view.set_banner(BannerKind::Error, error.user_message(), false);
+                    }
+                }
                 cx.notify();
-                return;
-            }
-        }
-        self.invalidate_tab_pages(NavTab::Local);
-        self.set_banner(
-            BannerKind::Info,
-            format!("已添加本地图库目录：{raw}"),
-            false,
-        );
-        cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
-        match self.service.update_config(|config| {
+        if let Err(error) = self.service.update_config(|config| {
             config.local_folder_paths.retain(|folder| folder != path);
         }) {
-            Ok(config) => self.service.set_local_folders(config.local_folder_paths),
-            Err(error) => {
-                self.set_banner(BannerKind::Error, error.user_message(), false);
-                cx.notify();
-                return;
-            }
+            self.set_banner(BannerKind::Error, error.user_message(), false);
+            cx.notify();
+            return;
         }
         if self.tab_filters.local_folder.as_ref() == Some(path) {
             self.tab_filters.local_folder = None;
@@ -422,24 +435,82 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn schedule_cache_limit_save(&mut self, cx: &mut Context<Self>) {
+        let thumb_mb = self.pending_thumb_limit_mb;
+        let original_mb = self.pending_original_limit_mb;
+        let service = self.service.clone();
+        self.cache_limit_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    service.update_config_and_schedule(|c| {
+                        if let Some(mb) = thumb_mb {
+                            c.thumb_cache_limit_mb = mb;
+                        }
+                        if let Some(mb) = original_mb {
+                            c.original_cache_limit_mb = mb;
+                        }
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.pending_thumb_limit_mb == thumb_mb {
+                    view.pending_thumb_limit_mb = None;
+                }
+                if view.pending_original_limit_mb == original_mb {
+                    view.pending_original_limit_mb = None;
+                }
+                match result {
+                    Ok(_) => view.notify_controller(AppCommand::ConfigChanged),
+                    Err(error) => {
+                        view.set_banner(BannerKind::Error, error.user_message(), false);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     pub(crate) fn clear_disk_cache(&mut self, cx: &mut Context<Self>) {
-        let (thumbs_rep, orig_rep) = self.service.clear_cache();
-        self.thumb_paths.clear();
-        self.thumb_failed.clear();
-        self.l1_cache.update(cx, |c, cx| {
-            let _ = c.clear_all(None, cx);
-        });
-        self.preview_cache.update(cx, |c, cx| {
-            let _ = c.clear_all(None, cx);
-        });
-        self.cache_stats = self.service.cache_stats();
-        let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
-        self.set_banner(
-            BannerKind::Info,
-            format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),
-            false,
-        );
+        if self.cache_clearing {
+            return;
+        }
+        self.cache_clearing = true;
+        let service = self.service.clone();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (thumbs_rep, orig_rep, stats) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (thumbs_rep, orig_rep) = service.clear_cache();
+                    let stats = service.cache_stats();
+                    (thumbs_rep, orig_rep, stats)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.cache_clearing = false;
+                view.thumb_paths.clear();
+                view.thumb_failed.clear();
+                view.l1_cache.update(cx, |c, cx| {
+                    let _ = c.clear_all(None, cx);
+                });
+                view.preview_cache.update(cx, |c, cx| {
+                    let _ = c.clear_all(None, cx);
+                });
+                view.cache_stats = stats;
+                let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
+                view.set_banner(
+                    BannerKind::Info,
+                    format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),
+                    false,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_logs_dir(&mut self, cx: &mut Context<Self>) {

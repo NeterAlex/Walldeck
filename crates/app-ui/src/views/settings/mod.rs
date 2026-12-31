@@ -4,6 +4,7 @@ mod sections_rotation;
 mod sections_sources;
 mod sections_system;
 
+use app_domain::AppConfig;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -84,10 +85,10 @@ impl SettingsCategory {
 
 pub(crate) fn render_settings(
     view: &MainWindow,
+    cfg: &AppConfig,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
-    let cfg = view.config_snapshot();
     let active_category = view.settings_category;
     let search_query = view.settings_search_input.read(cx).value().to_string();
     let query = SettingsQuery::new(&search_query);

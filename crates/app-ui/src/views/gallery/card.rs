@@ -26,7 +26,7 @@ pub(super) fn render_card(
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
-    let is_lock_applying = view.lock_screen_applying;
+    let is_lock_applying = view.service.is_lock_screen_applying();
     let is_downloading = view.is_downloading(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();
     let thumb_failed = view.thumb_failed.contains(&item.key);
@@ -292,7 +292,9 @@ pub(super) fn render_card(
         .size(px(24.0))
         .rounded(px(999.0))
         .bg(rgba(0x26303bcc))
-        .hover(|style| style.bg(rgba(0x3f4c5cf2)))
+        .when(!is_downloading, |d| {
+            d.hover(|style| style.bg(rgba(0x3f4c5cf2)))
+        })
         .opacity(if is_downloading { 0.55 } else { 1.0 })
         .flex()
         .items_center()

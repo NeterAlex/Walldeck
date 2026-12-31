@@ -173,7 +173,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
         .with_assets(WalldeckAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_theme(service_for_app.snapshot().config.theme_mode, cx);
+            apply_theme(service_for_app.config().theme_mode, cx);
 
             let slot: Arc<Mutex<Option<WindowSlot>>> = Arc::new(Mutex::new(None));
             let opening: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
@@ -244,7 +244,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                         }
                         AppCommand::SystemThemeChanged(is_light) => {
                             set_cached_system_is_light(is_light);
-                            let config = service_loop.snapshot().config;
+                            let config = service_loop.config();
                             let is_dark = match config.theme_mode {
                                 app_domain::ThemeMode::System => !is_light,
                                 other => resolve_is_dark(other),
@@ -270,7 +270,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             }
                         }
                         AppCommand::TogglePause => {
-                            let paused = service_loop.pause_rotation();
+                            let paused = service_loop.toggle_pause();
                             tray_loop.update_state(tray_menu_state(&service_loop));
                             notify_open_window(&slot_loop, Some(BannerMessage {
                                 kind: BannerKind::Info,
@@ -279,23 +279,47 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             }), cx);
                         }
                         AppCommand::ToggleFavoriteCurrent => {
-                            let current = service_loop.snapshot().state.current;
-                            let banner = if let Some(current) = current {
-                                let mut entry = current.entry;
-                                entry.local_path = Some(current.local_path);
-                                match service_loop.toggle_favorite(entry.clone()) {
-                                    Ok(favorite) => BannerMessage {
-                                        kind: BannerKind::Info,
-                                        text: if favorite { format!("已收藏：{}", entry.title) } else { format!("已取消收藏：{}", entry.title) },
-                                        show_network_actions: false,
-                                    },
-                                    Err(error) => BannerMessage { kind: BannerKind::Error, text: error.user_message(), show_network_actions: false },
-                                }
-                            } else {
-                                BannerMessage { kind: BannerKind::Warning, text: "尚未应用壁纸".to_string(), show_network_actions: false }
-                            };
-                            tray_loop.update_state(tray_menu_state(&service_loop));
-                            notify_open_window(&slot_loop, Some(banner), cx);
+                            let service = service_loop.clone();
+                            let tray = tray_loop.clone();
+                            let slot = slot_loop.clone();
+                            cx.spawn(async move |cx| {
+                                let service_for_task = service.clone();
+                                let banner = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        if let Some(current) = service_for_task.current_record() {
+                                            let mut entry = current.entry;
+                                            entry.local_path = Some(current.local_path);
+                                            let title = entry.title.clone();
+                                            match service_for_task.toggle_favorite(entry) {
+                                                Ok(favorite) => BannerMessage {
+                                                    kind: BannerKind::Info,
+                                                    text: if favorite {
+                                                        format!("已收藏：{title}")
+                                                    } else {
+                                                        format!("已取消收藏：{title}")
+                                                    },
+                                                    show_network_actions: false,
+                                                },
+                                                Err(error) => BannerMessage {
+                                                    kind: BannerKind::Error,
+                                                    text: error.user_message(),
+                                                    show_network_actions: false,
+                                                },
+                                            }
+                                        } else {
+                                            BannerMessage {
+                                                kind: BannerKind::Warning,
+                                                text: "尚未应用壁纸".to_string(),
+                                                show_network_actions: false,
+                                            }
+                                        }
+                                    })
+                                    .await;
+                                tray.update_state(tray_menu_state(&service));
+                                notify_open_window(&slot, Some(banner), cx);
+                            })
+                            .detach();
                         }
                         AppCommand::HotkeyConflicts(mask) => {
                             let labels = hotkey_conflict_labels(mask);
@@ -315,28 +339,45 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             }
                         }
                         AppCommand::SetCurrentAsLockScreen => {
-                            match service_loop.snapshot().state.current {
-                                Some(current) if !current.local_path.is_file() => {
-                                    notify_open_window(
-                                        &slot_loop,
-                                        Some(BannerMessage {
-                                            kind: BannerKind::Warning,
-                                            text: "当前壁纸原图已不存在，请重新应用".to_string(),
-                                            show_network_actions: false,
-                                        }),
-                                        cx,
-                                    );
-                                }
-                                Some(current) => {
-                                    let service = service_loop.clone();
-                                    let slot_for_lock = slot_loop.clone();
-                                    let title = current.entry.title.clone();
-                                    cx.spawn(async move |cx| {
-                                        let result = cx
-                                            .background_executor()
-                                            .spawn(async move {
-                                                let path = current.local_path;
-                                                let outcome = service.apply_lock_screen(&path)?;
+                            let Some(lock_guard) = service_loop.try_acquire_lock_screen() else {
+                                notify_open_window(
+                                    &slot_loop,
+                                    Some(BannerMessage {
+                                        kind: BannerKind::Info,
+                                        text: "正在设置锁屏壁纸，请稍候".to_string(),
+                                        show_network_actions: false,
+                                    }),
+                                    cx,
+                                );
+                                continue;
+                            };
+                            let service = service_loop.clone();
+                            let slot_for_lock = slot_loop.clone();
+                            notify_open_window(&slot_for_lock, None, cx);
+                            cx.spawn(async move |cx| {
+                                let banner = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let _lock_guard = lock_guard;
+                                        let Some(current) = service.current_record() else {
+                                            return BannerMessage {
+                                                kind: BannerKind::Warning,
+                                                text: "尚未应用壁纸".to_string(),
+                                                show_network_actions: false,
+                                            };
+                                        };
+                                        if !current.local_path.is_file() {
+                                            return BannerMessage {
+                                                kind: BannerKind::Warning,
+                                                text: "当前壁纸原图已不存在，请重新应用"
+                                                    .to_string(),
+                                                show_network_actions: false,
+                                            };
+                                        }
+                                        let title = current.entry.title.clone();
+                                        let path = current.local_path;
+                                        match service.apply_lock_screen(&path) {
+                                            Ok(outcome) => {
                                                 let mut entry = current.entry;
                                                 entry.local_path = Some(path.clone());
                                                 let persist_err = service
@@ -350,14 +391,6 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                                         tracing::error!(%error, "failed to persist lock screen state");
                                                         error.user_message()
                                                     });
-                                                Ok::<
-                                                    (app_domain::LockScreenOutcome, Option<String>),
-                                                    AppError,
-                                                >((outcome, persist_err))
-                                            })
-                                            .await;
-                                        let banner = match result {
-                                            Ok((outcome, persist_err)) => {
                                                 let base_text = if outcome.disabled_spotlight {
                                                     format!(
                                                         "已设为锁屏壁纸：{title}（已自动关闭 Windows 聚焦）"
@@ -389,23 +422,12 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                                     show_network_actions: false,
                                                 }
                                             }
-                                        };
-                                        notify_open_window(&slot_for_lock, Some(banner), cx);
+                                        }
                                     })
-                                    .detach();
-                                }
-                                None => {
-                                    notify_open_window(
-                                        &slot_loop,
-                                        Some(BannerMessage {
-                                            kind: BannerKind::Warning,
-                                            text: "尚未应用壁纸".to_string(),
-                                            show_network_actions: false,
-                                        }),
-                                        cx,
-                                    );
-                                }
-                            }
+                                    .await;
+                                notify_open_window(&slot_for_lock, Some(banner), cx);
+                            })
+                            .detach();
                         }
                         AppCommand::PrevWallpaper => {
                             let Some(guard) = try_acquire_busy_guard(&action_busy_loop) else {
@@ -444,29 +466,45 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             .detach();
                         }
                         AppCommand::BlacklistCurrentAndNext => {
-                            if let Some(current) = service_loop.snapshot().state.current
-                                && let Err(error) = service_loop.blacklist_key(current.entry.key)
-                            {
-                                notify_open_window(
-                                    &slot_loop,
-                                    Some(BannerMessage {
-                                        kind: BannerKind::Error,
-                                        text: error.user_message(),
-                                        show_network_actions: false,
-                                    }),
+                            let service = service_loop.clone();
+                            let action_busy = action_busy_loop.clone();
+                            let tray = tray_loop.clone();
+                            let slot = slot_loop.clone();
+                            cx.spawn(async move |cx| {
+                                let service_for_task = service.clone();
+                                let blacklist_err = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        if let Some(current) = service_for_task.current_record() {
+                                            service_for_task.blacklist_key(current.entry.key).err()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .await;
+                                if let Some(error) = blacklist_err {
+                                    notify_open_window(
+                                        &slot,
+                                        Some(BannerMessage {
+                                            kind: BannerKind::Error,
+                                            text: error.user_message(),
+                                            show_network_actions: false,
+                                        }),
+                                        cx,
+                                    );
+                                    return;
+                                }
+                                spawn_guarded_rotate(
+                                    &action_busy,
+                                    &service,
+                                    &tray,
+                                    &slot,
+                                    None,
+                                    false,
                                     cx,
                                 );
-                                continue;
-                            }
-                            spawn_guarded_rotate(
-                                &action_busy_loop,
-                                &service_loop,
-                                &tray_loop,
-                                &slot_loop,
-                                None,
-                                false,
-                                cx,
-                            );
+                            })
+                            .detach();
                         }
                         AppCommand::NextWallpaper => {
                             spawn_guarded_rotate(
@@ -585,9 +623,9 @@ fn open_or_focus_window(
             opening_done.store(false, Ordering::Release);
             return;
         }
-        let snapshot = service.snapshot();
-        let is_dark = resolve_is_dark(snapshot.config.theme_mode);
-        let backdrop_mode = snapshot.config.backdrop_mode;
+        let cfg = service.config();
+        let is_dark = resolve_is_dark(cfg.theme_mode);
+        let backdrop_mode = cfg.backdrop_mode;
         let open_result = cx.update(|cx| {
             let l1_cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
             let cache_for_view = l1_cache.clone();

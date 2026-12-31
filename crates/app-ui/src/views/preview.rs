@@ -22,7 +22,7 @@ pub(crate) fn render_preview_overlay(
     let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
     let is_lock_screen = view.is_lock_screen(&item.key);
-    let is_lock_applying = view.lock_screen_applying;
+    let is_lock_applying = view.service.is_lock_screen_applying();
     let is_downloading = view.is_downloading(&item.key);
     let display_path = preview
         .resolved_original
@@ -464,7 +464,9 @@ pub(crate) fn render_preview_overlay(
                 .px_3()
                 .rounded(px(6.0))
                 .bg(rgba(0x26303bd9))
-                .hover(|style| style.bg(rgba(0x394653f2)))
+                .when(!is_downloading, |d| {
+                    d.hover(|style| style.bg(rgba(0x394653f2)))
+                })
                 .opacity(if is_downloading { 0.55 } else { 1.0 })
                 .flex()
                 .flex_row()

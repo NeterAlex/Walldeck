@@ -1,3 +1,4 @@
+use app_core::SidebarSummary;
 use app_domain::RotationInterval;
 use app_domain::WindowBackdropMode;
 use gpui_kit::Context;
@@ -39,9 +40,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sidebar_bg = sidebar_bg_with_backdrop(tokens.sidebar, backdrop);
-        let snapshot = self.service.snapshot();
-        let fav_count = snapshot.state.favorites.len();
-        let hist_count = snapshot.state.history.len();
+        let summary = self.service.sidebar_summary();
+        let fav_count = summary.favorites_count;
+        let hist_count = summary.history_count;
 
         let brand_header = div()
             .w_full()
@@ -164,7 +165,7 @@ impl MainWindow {
                     .child(online)
                     .child(personal)
                     .child(div().flex_1())
-                    .child(self.render_current_card(tokens, cx))
+                    .child(self.render_current_card(&summary, tokens, cx))
                     .child(self.render_nav_item(NavTab::Settings, None, tokens, cx)),
             )
     }
@@ -257,28 +258,33 @@ impl MainWindow {
 
     fn render_current_card(
         &self,
+        summary: &SidebarSummary,
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let cfg = self.config_snapshot();
-        let snapshot = self.service.snapshot();
-        let (source_label, source_link, thumb_path) = if let Some(curr) = &snapshot.state.current {
-            let label = provider_label_or(&curr.entry.provider_id, "当前壁纸");
-            let link = (!curr.entry.page_url.is_empty())
-                .then(|| curr.entry.page_url.clone())
-                .or_else(|| curr.entry.author_url.clone());
-            let thumb = self.thumb_paths.get(&curr.entry.key).cloned();
-            (label.to_string(), link, thumb)
-        } else {
-            ("尚未应用壁纸".to_string(), None, None)
-        };
-        let paused = snapshot.scheduler.paused;
-        let rotation_label = if !cfg.rotation_enabled {
+        let (source_label, source_link, thumb_path) =
+            if let Some(provider_id) = summary.current_provider_id.as_deref() {
+                let label = provider_label_or(provider_id, "当前壁纸");
+                let thumb = summary
+                    .current_key
+                    .as_deref()
+                    .and_then(|key| self.thumb_paths.get(key))
+                    .cloned();
+                (
+                    label.to_string(),
+                    summary.current_source_link.clone(),
+                    thumb,
+                )
+            } else {
+                ("尚未应用壁纸".to_string(), None, None)
+            };
+        let paused = summary.rotation_paused;
+        let rotation_label = if !summary.rotation_enabled {
             "关"
         } else if paused {
             "暂停"
         } else {
-            match cfg.rotation_interval {
+            match summary.rotation_interval {
                 RotationInterval::Min15 => "15m",
                 RotationInterval::Min30 => "30m",
                 RotationInterval::Hour1 => "1h",
@@ -345,8 +351,8 @@ impl MainWindow {
                                             .text_color(tokens.muted)
                                             .child("当前壁纸"),
                                     );
-                                if let Some(lock) = snapshot.state.lock_screen.as_ref() {
-                                    let lock_tip = format!("当前锁屏：{}", lock.entry.title);
+                                if let Some(lock_title) = summary.lock_screen_title.as_deref() {
+                                    let lock_tip = format!("当前锁屏：{lock_title}");
                                     row = row.child(
                                         div()
                                             .id("sidebar-lockscreen-indicator")
@@ -415,7 +421,7 @@ impl MainWindow {
                     .test_support()
                     .aria_label(if paused {
                         "恢复自动轮换"
-                    } else if cfg.rotation_enabled {
+                    } else if summary.rotation_enabled {
                         "关闭自动轮换"
                     } else {
                         "开启自动轮换"
@@ -435,7 +441,7 @@ impl MainWindow {
                     .tooltip(ui_tooltip("切换自动轮换"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let cfg = this.config_snapshot();
-                        let paused = this.service.snapshot().scheduler.paused;
+                        let paused = this.service.is_rotation_paused();
                         if paused {
                             this.notify_controller(AppCommand::TogglePause);
                             if !cfg.rotation_enabled {

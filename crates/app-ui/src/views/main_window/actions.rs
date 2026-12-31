@@ -45,14 +45,13 @@ impl MainWindow {
     }
 
     pub fn apply_lock_screen_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
-        if self.lock_screen_applying {
+        let Some(lock_guard) = self.service.try_acquire_lock_screen() else {
             return;
-        }
+        };
         let snapshot = self.service.snapshot();
         let limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected = snapshot.state.protected_paths();
         let service = self.service.clone();
-        self.lock_screen_applying = true;
         self.set_banner(
             BannerKind::Info,
             format!("正在设置锁屏壁纸：{}...", item.title),
@@ -62,34 +61,40 @@ impl MainWindow {
 
         cx.spawn(async move |this, cx| {
             let item_dl = item.clone();
-            let res =
-                cx.background_executor()
-                    .spawn(async move {
-                        let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
-                        let outcome = service.apply_lock_screen(&path)?;
-                        // Persist before hopping back to the UI entity so closing the window
-                        // to tray mid-flight never drops the applied lock screen record.
-                        let mut entry = item_dl.to_entry();
-                        entry.local_path = Some(path.clone());
-                        let persist_err = service
-                            .record_lock_screen_applied(entry, path, now_epoch_secs())
-                            .err()
-                            .map(|error| {
-                                tracing::error!(%error, "failed to persist lock screen state");
-                                error.user_message()
-                            });
-                        service.on_wallpaper_applied(&item_dl);
-                        Ok::<(app_domain::LockScreenOutcome, Option<String>), app_core::CoreError>(
-                            (outcome, persist_err),
-                        )
-                    })
-                    .await;
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _lock_guard = lock_guard;
+                    let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
+                    let outcome = service.apply_lock_screen(&path)?;
+                    // Persist before hopping back to the UI entity so closing the window
+                    // to tray mid-flight never drops the applied lock screen record.
+                    let mut entry = item_dl.to_entry();
+                    entry.local_path = Some(path.clone());
+                    let persist_err = service
+                        .record_lock_screen_applied(entry, path, now_epoch_secs())
+                        .err()
+                        .map(|error| {
+                            tracing::error!(%error, "failed to persist lock screen state");
+                            error.user_message()
+                        });
+                    service.on_wallpaper_applied(&item_dl);
+                    let stats = service.cache_stats();
+                    Ok::<
+                        (
+                            app_domain::LockScreenOutcome,
+                            Option<String>,
+                            app_core::CacheStats,
+                        ),
+                        app_core::CoreError,
+                    >((outcome, persist_err, stats))
+                })
+                .await;
 
             let _ = this.update(cx, |view, cx| {
-                view.lock_screen_applying = false;
                 match res {
-                    Ok((outcome, persist_err)) => {
-                        view.cache_stats = view.service.cache_stats();
+                    Ok((outcome, persist_err, stats)) => {
+                        view.cache_stats = stats;
                         let base_text = if outcome.disabled_spotlight {
                             format!("已设为锁屏壁纸：{}（已自动关闭 Windows 聚焦）", item.title)
                         } else {
@@ -167,7 +172,7 @@ impl MainWindow {
         let protected_paths = snapshot.state.protected_paths();
         let service = self.service.clone();
 
-        cx.spawn(async move |this, cx| {
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_FETCH_DEBOUNCE).await;
             let still_active = this
                 .update(cx, |view, _| {
@@ -208,13 +213,13 @@ impl MainWindow {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub(crate) fn close_preview(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.archive_picker = None;
         self.preview_request_id = self.preview_request_id.wrapping_add(1);
+        self.preview_task = None;
         let had_preview = self.preview.take().is_some();
         if had_preview {
             self.preview_cache.update(cx, |cache, cx| {
@@ -342,8 +347,8 @@ impl MainWindow {
             {
                 self.archive_picker = None;
                 self.filter_popover_open = false;
-                self.search_suggest_open = self.active_tab.is_online_tag_feed()
-                    || !self.service.snapshot().state.recent_searches.is_empty();
+                self.search_suggest_open =
+                    self.active_tab.is_online_tag_feed() || self.service.has_recent_searches();
                 let focus = self.search_input.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
                 cx.stop_propagation();
@@ -401,7 +406,10 @@ impl MainWindow {
                 .spawn(async move {
                     let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
                     if latest_seq.load(Ordering::Acquire) != seq {
-                        return Ok::<Option<Option<String>>, app_core::CoreError>(None);
+                        return Ok::<
+                            Option<(Option<String>, app_core::CacheStats)>,
+                            app_core::CoreError,
+                        >(None);
                     }
                     service.apply_wallpaper(target, &path, fit)?;
                     service.on_wallpaper_applied(&item_dl);
@@ -417,15 +425,18 @@ impl MainWindow {
                     if let Some(tx) = command_tx {
                         let _ = tx.send(AppCommand::SyncTray);
                     }
-                    Ok::<Option<Option<String>>, app_core::CoreError>(Some(persist_err))
+                    let stats = service.cache_stats();
+                    Ok::<Option<(Option<String>, app_core::CacheStats)>, app_core::CoreError>(Some(
+                        (persist_err, stats),
+                    ))
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(None) => return,
-                    Ok(Some(persist_err)) => {
-                        view.cache_stats = view.service.cache_stats();
+                    Ok(Some((persist_err, stats))) => {
+                        view.cache_stats = stats;
                         if view.apply_seq.load(Ordering::Acquire) == seq {
                             if let Some(err_msg) = persist_err {
                                 view.set_banner(
@@ -465,7 +476,7 @@ impl MainWindow {
     pub fn toggle_favorite_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
         let mut entry = item.to_entry();
         if entry.local_path.is_none()
-            && let Some(current) = self.service.snapshot().state.current
+            && let Some(current) = self.service.current_record()
             && current.entry.key == entry.key
         {
             entry.local_path = Some(current.local_path);
@@ -494,9 +505,7 @@ impl MainWindow {
     pub fn blacklist_item(&mut self, key: &str, cx: &mut Context<Self>) {
         let was_current = self
             .service
-            .snapshot()
-            .state
-            .current
+            .current_record()
             .is_some_and(|current| current.entry.key == key);
         if let Err(error) = self.service.blacklist_key(key.to_string()) {
             self.set_banner(BannerKind::Error, error.user_message(), false);

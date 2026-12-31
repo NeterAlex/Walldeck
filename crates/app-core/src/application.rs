@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -270,6 +271,27 @@ pub struct GalleryStateFlags {
     pub lock_screen_key: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SidebarSummary {
+    pub favorites_count: usize,
+    pub history_count: usize,
+    pub current_key: Option<String>,
+    pub current_provider_id: Option<String>,
+    pub current_source_link: Option<String>,
+    pub lock_screen_title: Option<String>,
+    pub rotation_enabled: bool,
+    pub rotation_interval: app_domain::RotationInterval,
+    pub rotation_paused: bool,
+}
+
+pub struct LockScreenBusyGuard(Arc<AtomicBool>);
+
+impl Drop for LockScreenBusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct ServiceState {
     snapshot: ServiceSnapshot,
     state_rev: u64,
@@ -279,6 +301,7 @@ pub struct ApplicationService {
     state: Mutex<ServiceState>,
     persistence: Mutex<()>,
     lock_screen_mu: Mutex<()>,
+    lock_screen_busy: Arc<AtomicBool>,
     rotation_mu: Mutex<()>,
     config_repository: Arc<dyn ConfigRepository>,
     state_repository: Arc<dyn StateRepository>,
@@ -399,6 +422,7 @@ impl ApplicationService {
             }),
             persistence: Mutex::new(()),
             lock_screen_mu: Mutex::new(()),
+            lock_screen_busy: Arc::new(AtomicBool::new(false)),
             rotation_mu: Mutex::new(()),
             config_repository,
             state_repository,
@@ -422,6 +446,80 @@ impl ApplicationService {
     /// Fine-grained paths clone avoiding cloning config/state collections.
     pub fn paths(&self) -> AppPaths {
         lock_unpoisoned(&self.state).snapshot.paths.clone()
+    }
+
+    /// Fine-grained monitor list clone avoiding cloning config/state collections.
+    pub fn monitors(&self) -> Vec<MonitorInfo> {
+        lock_unpoisoned(&self.state).snapshot.monitors.clone()
+    }
+
+    /// Fine-grained recent-search list clone avoiding cloning full history/favorites/blacklist.
+    pub fn recent_searches(&self) -> Vec<String> {
+        lock_unpoisoned(&self.state)
+            .snapshot
+            .state
+            .recent_searches
+            .clone()
+    }
+
+    pub fn has_recent_searches(&self) -> bool {
+        !lock_unpoisoned(&self.state)
+            .snapshot
+            .state
+            .recent_searches
+            .is_empty()
+    }
+
+    /// Lightweight snapshot containing only the fields rendered by the main sidebar.
+    pub fn sidebar_summary(&self) -> SidebarSummary {
+        let guard = lock_unpoisoned(&self.state);
+        let state = &guard.snapshot.state;
+        let current_source_link = state.current.as_ref().and_then(|curr| {
+            (!curr.entry.page_url.is_empty())
+                .then(|| curr.entry.page_url.clone())
+                .or_else(|| curr.entry.author_url.clone())
+        });
+        SidebarSummary {
+            favorites_count: state.favorites.len(),
+            history_count: state.history.len(),
+            current_key: state.current.as_ref().map(|c| c.entry.key.clone()),
+            current_provider_id: state.current.as_ref().map(|c| c.entry.provider_id.clone()),
+            current_source_link,
+            lock_screen_title: state.lock_screen.as_ref().map(|l| l.entry.title.clone()),
+            rotation_enabled: guard.snapshot.config.rotation_enabled,
+            rotation_interval: guard.snapshot.config.rotation_interval,
+            rotation_paused: guard.snapshot.scheduler.paused,
+        }
+    }
+
+    pub fn is_lock_screen_applying(&self) -> bool {
+        self.lock_screen_busy.load(Ordering::Acquire)
+    }
+
+    /// Coordinates lock-screen updates triggered from either the UI window or tray/hotkeys.
+    pub fn try_acquire_lock_screen(&self) -> Option<LockScreenBusyGuard> {
+        (!self.lock_screen_busy.swap(true, Ordering::AcqRel))
+            .then(|| LockScreenBusyGuard(self.lock_screen_busy.clone()))
+    }
+
+    pub fn current_record(&self) -> Option<HistoryRecord> {
+        lock_unpoisoned(&self.state).snapshot.state.current.clone()
+    }
+
+    pub fn is_rotation_paused(&self) -> bool {
+        lock_unpoisoned(&self.state).snapshot.scheduler.paused
+    }
+
+    pub fn sorted_blacklist(&self) -> Vec<String> {
+        let mut keys: Vec<String> = lock_unpoisoned(&self.state)
+            .snapshot
+            .state
+            .blacklist
+            .iter()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
     }
 
     fn protected_paths(&self) -> HashSet<PathBuf> {
@@ -1502,6 +1600,77 @@ mod tests {
             .collect();
         assert_eq!(entries_after_ok.len(), 1);
         assert_ne!(entries_after_ok[0], "lockscreen_old.png");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn phase1_service_summaries_and_lock_screen_guard() {
+        let (root, paths, img) = temp_fixture("phase1_summaries");
+        let mut config = AppConfig {
+            rotation_enabled: true,
+            rotation_interval: app_domain::RotationInterval::Hour1,
+            ..AppConfig::default()
+        };
+        config.sanitize();
+
+        let mut state = AppState::default();
+        let current_item = sample_item("bing", "cur", img.clone());
+        let mut current_entry = current_item.to_entry();
+        current_entry.page_url = "https://example.com/cur".to_string();
+        state.record_applied(current_entry.clone(), img.clone(), "All", 100);
+        let lock_entry = sample_item("wallhaven", "lock", img.clone()).to_entry();
+        state.record_lock_screen(lock_entry, img, 110);
+        state.push_recent_search("sunset");
+        state.push_recent_search("ocean");
+        state.blacklist.insert("bing:z".to_string());
+        state.blacklist.insert("bing:a".to_string());
+
+        let (service, _cfg_repo, _state_repo, _platform, _feeds) =
+            build_service(&paths, config, state, Vec::new());
+
+        let monitors = service.monitors();
+        assert_eq!(monitors.len(), 1);
+        assert_eq!(monitors[0].id, "mon-1");
+        assert_eq!(monitors[0].width, 3840);
+        assert_eq!(monitors[0].height, 2160);
+        assert!(service.has_recent_searches());
+        assert_eq!(service.recent_searches(), vec!["ocean", "sunset"]);
+        assert_eq!(service.sorted_blacklist(), vec!["bing:a", "bing:z"]);
+        assert_eq!(
+            service.current_record().map(|rec| rec.entry.key),
+            Some("bing:cur".to_string())
+        );
+        assert!(!service.is_rotation_paused());
+        assert!(service.toggle_pause());
+        assert!(service.is_rotation_paused());
+
+        let summary = service.sidebar_summary();
+        assert_eq!(summary.favorites_count, 0);
+        assert_eq!(summary.history_count, 1);
+        assert_eq!(summary.current_key.as_deref(), Some("bing:cur"));
+        assert_eq!(summary.current_provider_id.as_deref(), Some("bing"));
+        assert_eq!(
+            summary.current_source_link.as_deref(),
+            Some("https://example.com/cur")
+        );
+        assert_eq!(summary.lock_screen_title.as_deref(), Some("Title lock"));
+        assert!(summary.rotation_enabled);
+        assert!(summary.rotation_paused);
+        assert_eq!(
+            summary.rotation_interval,
+            app_domain::RotationInterval::Hour1
+        );
+
+        assert!(!service.is_lock_screen_applying());
+        let guard = service
+            .try_acquire_lock_screen()
+            .expect("first lock screen acquire should succeed");
+        assert!(service.is_lock_screen_applying());
+        assert!(service.try_acquire_lock_screen().is_none());
+        drop(guard);
+        assert!(!service.is_lock_screen_applying());
+        assert!(service.try_acquire_lock_screen().is_some());
 
         let _ = std::fs::remove_dir_all(&root);
     }

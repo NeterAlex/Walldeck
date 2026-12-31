@@ -1,3 +1,4 @@
+use app_domain::AppConfig;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -10,12 +11,12 @@ use crate::views::main_window::{MainWindow, NavTab};
 
 pub(super) fn render_empty_state(
     view: &MainWindow,
+    cfg: &AppConfig,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     let muted_fg = tokens.muted;
     let fg = tokens.text;
-    let cfg = view.config_snapshot();
     let has_search = !view.active_search_term().trim().is_empty();
     let filter_count = view.tab_filters.active_count(
         view.active_tab,

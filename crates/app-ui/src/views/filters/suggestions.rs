@@ -33,7 +33,7 @@ pub(crate) fn render_search_suggestions(
 ) -> Option<AnyElement> {
     let tab = view.active_tab;
     let is_online = tab.is_online_tag_feed();
-    let recent = view.service.snapshot().state.recent_searches;
+    let recent = view.service.recent_searches();
     if recent.is_empty() && !is_online {
         return None;
     }

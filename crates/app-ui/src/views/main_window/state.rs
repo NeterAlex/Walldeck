@@ -35,11 +35,11 @@ use super::VisibleItemsCache;
 
 impl MainWindow {
     pub(crate) fn config_snapshot(&self) -> AppConfig {
-        self.service.snapshot().config
+        self.service.config()
     }
 
     pub(crate) fn paths_snapshot(&self) -> AppPaths {
-        self.service.snapshot().paths
+        self.service.paths()
     }
 
     pub(crate) fn logs_dir(&self) -> PathBuf {
@@ -47,11 +47,10 @@ impl MainWindow {
     }
 
     pub(crate) fn monitors_snapshot(&self) -> Vec<MonitorInfo> {
-        self.service.snapshot().monitors
+        self.service.monitors()
     }
 
-    pub(crate) fn target_card_aspect(&self) -> f32 {
-        let monitors = self.monitors_snapshot();
+    pub(crate) fn target_card_aspect(&self, monitors: &[MonitorInfo]) -> f32 {
         if let Some(primary) = monitors.iter().find(|m| m.is_primary).or(monitors.first())
             && primary.height > 0
         {
@@ -279,7 +278,7 @@ impl MainWindow {
         let next_term = self.search_terms.get(&tab).cloned().unwrap_or_default();
         self.pending_search_sync = Some(next_term);
         if tab == NavTab::Settings {
-            self.cache_stats = self.service.cache_stats();
+            self.refresh_cache_stats(cx);
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
             self.load_tab(tab, 1, false, cx);
             return;
@@ -313,7 +312,7 @@ impl MainWindow {
             }
         });
         if tab == NavTab::Settings {
-            self.cache_stats = self.service.cache_stats();
+            self.refresh_cache_stats(cx);
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
             self.load_tab(tab, 1, false, cx);
             return;
@@ -321,11 +320,30 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn refresh_cache_stats(&mut self, cx: &mut Context<Self>) {
+        self.cache_stats_seq = self.cache_stats_seq.wrapping_add(1);
+        let seq = self.cache_stats_seq;
+        let service = self.service.clone();
+        cx.spawn(async move |this, cx| {
+            let stats = cx
+                .background_executor()
+                .spawn(async move { service.cache_stats() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.cache_stats_seq == seq {
+                    view.cache_stats = stats;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn schedule_local_feed_filter(&mut self, cx: &mut Context<Self>) {
         self.local_filter_seq = self.local_filter_seq.wrapping_add(1);
         let seq = self.local_filter_seq;
         let tab = self.active_tab;
-        cx.spawn(async move |this, cx| {
+        self.local_filter_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
                 .await;
@@ -334,8 +352,7 @@ impl MainWindow {
                     view.load_tab(tab, 1, false, cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     pub(crate) fn apply_search_suggestion(
@@ -366,7 +383,7 @@ impl MainWindow {
             tracing::warn!(%error, "failed to remove recent search");
         }
         let is_online = self.active_tab.is_online_tag_feed();
-        if !is_online && self.service.snapshot().state.recent_searches.is_empty() {
+        if !is_online && !self.service.has_recent_searches() {
             self.search_suggest_open = false;
         }
         cx.notify();
@@ -558,12 +575,12 @@ impl MainWindow {
         self.archive_picker = None;
         self.filter_popover_open = false;
         self.search_suggest_open = false;
-        self.close_preview(None, cx);
+        self.close_preview(Some(window), cx);
         self.settings_search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
         if category == SettingsCategory::Storage {
-            self.cache_stats = self.service.cache_stats();
+            self.refresh_cache_stats(cx);
         }
         cx.notify();
     }
