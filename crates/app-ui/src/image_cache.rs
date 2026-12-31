@@ -107,7 +107,19 @@ impl L1ImageCache {
         while self.items.len() > 1
             && (self.total_bytes > self.max_bytes || self.items.len() > self.max_entries)
         {
-            let Some(evicted) = self.items.pop_back() else {
+            // Drop oldest negative-cached errors first so transient failures never crowd out valid images.
+            let err_idx = self
+                .items
+                .iter()
+                .enumerate()
+                .skip(1)
+                .rev()
+                .find_map(|(idx, entry)| matches!(entry.item.get(), Some(Err(_))).then_some(idx));
+            let evicted = match err_idx {
+                Some(idx) => self.items.remove(idx),
+                None => self.items.pop_back(),
+            };
+            let Some(evicted) = evicted else {
                 break;
             };
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);

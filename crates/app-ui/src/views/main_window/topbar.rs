@@ -108,114 +108,32 @@ impl MainWindow {
         }
 
         if show_sorting {
-            let mut segments = div()
-                .h(px(28.0))
-                .p(px(2.0))
-                .rounded(px(999.0))
-                .bg(tokens.segment_track)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(1.0));
-            for s in WallhavenSorting::ALL {
-                let sorting = *s;
-                let active = self.wallhaven_sorting == sorting;
-                let label = match sorting {
+            left = left.child(render_sort_segments(
+                WallhavenSorting::ALL,
+                self.wallhaven_sorting,
+                "toolbar-sort",
+                |sorting| match sorting {
                     WallhavenSorting::Toplist => "榜单",
                     WallhavenSorting::Hot => "热门",
                     WallhavenSorting::DateAdded => "最新",
                     WallhavenSorting::Random => "随机",
-                };
-                segments = segments.child(
-                    div()
-                        .id(SharedString::from(format!("toolbar-sort-{sorting:?}")))
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label(label)
-                        .h(px(24.0))
-                        .px(px(7.0))
-                        .rounded(px(999.0))
-                        .bg(if active {
-                            tokens.segment_active
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            tokens.border
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active { tokens.text } else { tokens.muted })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_wallhaven_sorting(sorting, cx);
-                        })),
-                );
-            }
-            left = left.child(segments);
+                },
+                tokens,
+                cx,
+                |this, sorting, cx| this.set_wallhaven_sorting(sorting, cx),
+            ));
         }
 
         if show_konachan_sorting {
-            let mut segments = div()
-                .h(px(28.0))
-                .p(px(2.0))
-                .rounded(px(999.0))
-                .bg(tokens.segment_track)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(1.0));
-            for s in KonachanSorting::ALL {
-                let sorting = *s;
-                let active = self.konachan_sorting == sorting;
-                let label = sorting.label();
-                segments = segments.child(
-                    div()
-                        .id(SharedString::from(format!("toolbar-kc-sort-{sorting:?}")))
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label(label)
-                        .h(px(24.0))
-                        .px(px(7.0))
-                        .rounded(px(999.0))
-                        .bg(if active {
-                            tokens.segment_active
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            tokens.border
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active { tokens.text } else { tokens.muted })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_konachan_sorting(sorting, cx);
-                        })),
-                );
-            }
-            left = left.child(segments);
+            left = left.child(render_sort_segments(
+                KonachanSorting::ALL,
+                self.konachan_sorting,
+                "toolbar-kc-sort",
+                |sorting| sorting.label(),
+                tokens,
+                cx,
+                |this, sorting, cx| this.set_konachan_sorting(sorting, cx),
+            ));
         }
 
         if show_archive_pager {
@@ -677,4 +595,65 @@ impl MainWindow {
             .child(quick_actions)
             .child(win_controls)
     }
+}
+
+fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
+    items: &'static [T],
+    active_item: T,
+    id_prefix: &'static str,
+    label_of: impl Fn(T) -> &'static str,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+    on_select: impl Fn(&mut MainWindow, T, &mut Context<MainWindow>) + Copy + 'static,
+) -> gpui_kit::Div {
+    let mut segments = div()
+        .h(px(28.0))
+        .p(px(2.0))
+        .rounded(px(999.0))
+        .bg(tokens.segment_track)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(1.0));
+    for item in items {
+        let value = *item;
+        let active = active_item == value;
+        let label = label_of(value);
+        segments = segments.child(
+            div()
+                .id(SharedString::from(format!("{id_prefix}-{value:?}")))
+                .role(Role::Button)
+                .test_support()
+                .aria_label(label)
+                .h(px(24.0))
+                .px(px(7.0))
+                .rounded(px(999.0))
+                .bg(if active {
+                    tokens.segment_active
+                } else {
+                    rgba(0x00000000).into()
+                })
+                .border_1()
+                .border_color(if active {
+                    tokens.border
+                } else {
+                    rgba(0x00000000).into()
+                })
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { tokens.text } else { tokens.muted })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_select(this, value, cx);
+                })),
+        );
+    }
+    segments
 }

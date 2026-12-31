@@ -12,12 +12,12 @@ use gpui_kit::{
 };
 
 use crate::theme::FluentTokens;
-use crate::views::main_window::{MainWindow, NavTab};
+use crate::views::main_window::{MainWindow, NavTab, RowSizesCache};
 use crate::views::primitives::SIDEBAR_WIDTH_PX;
 
-use self::card::render_card;
+use self::card::{CardProps, render_card};
 use self::empty_state::render_empty_state;
-use self::footer::render_footer_row;
+use self::footer::{FooterProps, render_footer_row};
 
 const PANEL_MARGIN_EXPANDED_PX: f32 = 8.0;
 const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
@@ -76,13 +76,38 @@ pub fn render_gallery(
         .then(|| view.bing_next_archive_ym())
         .flatten();
 
-    // Precompute row sizes for `v_virtual_list` (including trailing status/load-more row).
-    let mut sizes = Vec::with_capacity(total_rows);
-    sizes.resize(row_count, size(px(available_w), px(row_h)));
-    if show_footer {
-        sizes.push(size(px(available_w), px(FOOTER_ROW_HEIGHT_PX)));
-    }
-    let row_sizes = Rc::new(sizes);
+    // Reuse precomputed row sizes when geometry, row count, and rem scale are unchanged.
+    let available_w_bits = available_w.to_bits();
+    let row_h_bits = row_h.to_bits();
+    let rem_size_bits = f32::from(window.rem_size()).to_bits();
+    let row_sizes = match view.row_sizes_cache.as_ref() {
+        Some(cached)
+            if cached.row_count == row_count
+                && cached.show_footer == show_footer
+                && cached.available_w_bits == available_w_bits
+                && cached.row_h_bits == row_h_bits
+                && cached.rem_size_bits == rem_size_bits =>
+        {
+            Rc::clone(&cached.sizes)
+        }
+        _ => {
+            let mut sizes = Vec::with_capacity(total_rows);
+            sizes.resize(row_count, size(px(available_w), px(row_h)));
+            if show_footer {
+                sizes.push(size(px(available_w), px(FOOTER_ROW_HEIGHT_PX)));
+            }
+            let built = Rc::new(sizes);
+            view.row_sizes_cache = Some(RowSizesCache {
+                row_count,
+                show_footer,
+                available_w_bits,
+                row_h_bits,
+                rem_size_bits,
+                sizes: Rc::clone(&built),
+            });
+            built
+        }
+    };
     let total_content_h = row_count as f32 * row_h
         + if show_footer {
             FOOTER_ROW_HEIGHT_PX
@@ -127,13 +152,15 @@ pub fn render_gallery(
             for row_ix in range {
                 if row_ix >= row_count {
                     rows.push(render_footer_row(
-                        tab,
-                        has_more,
-                        is_loading_more,
-                        load_more_error_rc.as_deref(),
-                        total_item_count,
-                        bing_is_searching,
-                        bing_next_ym,
+                        FooterProps {
+                            tab,
+                            has_more,
+                            is_loading_more,
+                            load_more_error: load_more_error_rc.as_deref(),
+                            total_item_count,
+                            bing_is_searching,
+                            bing_next_ym,
+                        },
                         tokens,
                         cx,
                     ));
@@ -146,8 +173,8 @@ pub fn render_gallery(
 
                 // Lazily trigger L2 thumbnail loads ONLY for currently visible rows.
                 if !is_measure_probe {
-                    for item in slice {
-                        this.request_thumbnail_if_needed(item, cx);
+                    for display in slice {
+                        this.request_thumbnail_if_needed(&display.item, cx);
                     }
                 }
 
@@ -160,20 +187,22 @@ pub fn render_gallery(
                     .flex_row()
                     .gap(px(CARD_GAP_PX));
 
-                for (offset, item) in slice.iter().enumerate() {
-                    let is_fav = this.is_favorite(&item.key);
-                    let is_current = this.is_current(&item.key);
-                    let is_lock_screen = this.is_lock_screen(&item.key);
+                for (offset, display) in slice.iter().enumerate() {
+                    let is_fav = this.is_favorite(&display.key);
+                    let is_current = this.is_current(&display.key);
+                    let is_lock_screen = this.is_lock_screen(&display.key);
                     let history_idx = (tab == NavTab::History).then_some(start + offset);
                     row_div = row_div.child(render_card(
                         this,
-                        item,
-                        history_idx,
-                        card_w,
-                        img_h,
-                        is_fav,
-                        is_current,
-                        is_lock_screen,
+                        CardProps {
+                            display,
+                            history_idx,
+                            card_w,
+                            img_h,
+                            is_fav,
+                            is_current,
+                            is_lock_screen,
+                        },
                         tokens,
                         cx,
                     ));

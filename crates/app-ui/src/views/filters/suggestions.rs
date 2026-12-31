@@ -66,12 +66,13 @@ pub(crate) fn render_search_suggestions(
                     .child("清空"),
             );
         let mut row = div().flex().flex_row().flex_wrap().gap(px(5.0));
-        for (idx, term) in recent.into_iter().enumerate() {
+        for term in recent {
+            let term_hash = app_core::stable_hash_hex(&term);
             let term_apply = term.clone();
             let term_remove = term.clone();
             row = row.child(
                 div()
-                    .id(SharedString::from(format!("recent-search-{idx}")))
+                    .id(SharedString::from(format!("recent-search-{term_hash}")))
                     .role(Role::Button)
                     .test_support()
                     .aria_label(term.clone())
@@ -95,7 +96,7 @@ pub(crate) fn render_search_suggestions(
                     .child(term)
                     .child(
                         div()
-                            .id(SharedString::from(format!("recent-search-del-{idx}")))
+                            .id(SharedString::from(format!("recent-search-del-{term_hash}")))
                             .role(Role::Button)
                             .test_support()
                             .aria_label("删除搜索记录")

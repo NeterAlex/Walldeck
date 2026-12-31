@@ -44,7 +44,7 @@ pub fn render_monitor_picker(
             m.height,
             if m.is_primary { " · 主屏" } else { "" }
         );
-        let btn_id = SharedString::from(format!("picker-target-monitor-{}", m.index));
+        let btn_id = SharedString::from(format!("picker-target-monitor-{}", m.id));
         target_buttons = target_buttons.child(
             Button::new(btn_id)
                 .outline()

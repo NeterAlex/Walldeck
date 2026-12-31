@@ -9,6 +9,7 @@ mod topbar;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,8 +38,10 @@ use gpui_kit::FocusHandle;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
 use gpui_kit::ParentElement as _;
+use gpui_kit::Pixels;
 use gpui_kit::Render;
 use gpui_kit::SharedString;
+use gpui_kit::Size;
 use gpui_kit::Styled as _;
 use gpui_kit::Subscription;
 use gpui_kit::Task;
@@ -87,13 +90,38 @@ pub(crate) enum ArchivePickerKind {
     Month,
 }
 
+pub(crate) struct FeedTabPage {
+    pub(crate) items: Vec<WallpaperItem>,
+    pub(crate) page: u32,
+    pub(crate) has_more: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct DisplayWallpaper {
+    pub(crate) item: Rc<WallpaperItem>,
+    pub(crate) key: SharedString,
+    pub(crate) title: SharedString,
+    pub(crate) dims: SharedString,
+    pub(crate) badge: &'static str,
+    pub(crate) attribution: Option<SharedString>,
+}
+
+pub(crate) struct RowSizesCache {
+    pub(crate) row_count: usize,
+    pub(crate) show_footer: bool,
+    pub(crate) available_w_bits: u32,
+    pub(crate) row_h_bits: u32,
+    pub(crate) rem_size_bits: u32,
+    pub(crate) sizes: Rc<Vec<Size<Pixels>>>,
+}
+
 pub(super) struct VisibleItemsCache {
     pub(super) tab: NavTab,
     pub(super) pages_rev: u64,
     pub(super) flags_rev: u64,
     pub(super) filter_rev: u64,
     pub(super) query: String,
-    pub(super) items: Rc<Vec<WallpaperItem>>,
+    pub(super) items: Rc<Vec<DisplayWallpaper>>,
 }
 
 #[derive(Debug, Default)]
@@ -210,15 +238,15 @@ impl NavTab {
 
     pub(super) fn search_placeholder(self) -> &'static str {
         match self {
-            Self::Bing => "搜索 Bing 当月（支持空格多词）...",
-            Self::Wallhaven => "搜索 Wallhaven（回车搜索）...",
-            Self::Pexels => "搜索 Pexels（回车搜索）...",
-            Self::Unsplash => "搜索 Unsplash（回车搜索）...",
-            Self::Konachan => "输入英文标签（如 scenery、sky）...",
-            Self::Local => "筛选本地图库文件名...",
-            Self::Favorites => "筛选收藏标题、作者或图源...",
-            Self::History => "筛选历史标题、作者或图源...",
-            Self::Settings => "搜索壁纸...",
+            Self::Bing => "搜索 Bing 当月（支持空格多词）…",
+            Self::Wallhaven => "搜索 Wallhaven（回车搜索）…",
+            Self::Pexels => "搜索 Pexels（回车搜索）…",
+            Self::Unsplash => "搜索 Unsplash（回车搜索）…",
+            Self::Konachan => "输入英文标签（如 scenery、sky）…",
+            Self::Local => "筛选本地图库文件名…",
+            Self::Favorites => "筛选收藏标题、作者或图源…",
+            Self::History => "筛选历史标题、作者或图源…",
+            Self::Settings => "搜索壁纸…",
         }
     }
 }
@@ -294,16 +322,19 @@ pub struct MainWindow {
     pub(crate) archive_year: i32,
     pub(crate) archive_month: u32,
     pub(crate) archive_picker: Option<ArchivePickerKind>,
-    pub(crate) pages: HashMap<NavTab, (Vec<WallpaperItem>, u32, bool)>,
+    pub(crate) pages: HashMap<NavTab, FeedTabPage>,
     pub(crate) pagination: HashMap<NavTab, TabPaginationState>,
     tab_load_seq: HashMap<NavTab, u64>,
     pages_rev: u64,
     filter_rev: u64,
     cached_flags: GalleryStateFlags,
     cached_visible: Option<VisibleItemsCache>,
+    pub(crate) row_sizes_cache: Option<RowSizesCache>,
     pub(crate) thumb_paths: HashMap<String, PathBuf>,
+    pub(super) thumb_paths_order: VecDeque<String>,
     pub(crate) thumb_in_flight: HashSet<String>,
     pub(crate) thumb_failed: HashSet<String>,
+    pub(super) thumb_failed_order: VecDeque<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
     pub(crate) cache_clearing: bool,
     pub(crate) pending_thumb_limit_mb: Option<u64>,
@@ -532,9 +563,12 @@ impl MainWindow {
             filter_rev: 1,
             cached_flags,
             cached_visible: None,
+            row_sizes_cache: None,
             thumb_paths: HashMap::new(),
+            thumb_paths_order: VecDeque::new(),
             thumb_in_flight: HashSet::new(),
             thumb_failed: HashSet::new(),
+            thumb_failed_order: VecDeque::new(),
             downloads_in_flight: HashSet::new(),
             cache_clearing: false,
             pending_thumb_limit_mb: None,

@@ -10,23 +10,35 @@ use crate::views::main_window::{MainWindow, NavTab};
 
 use super::FOOTER_ROW_HEIGHT_PX;
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct FooterProps<'a> {
+    pub(super) tab: NavTab,
+    pub(super) has_more: bool,
+    pub(super) is_loading_more: bool,
+    pub(super) load_more_error: Option<&'a str>,
+    pub(super) total_item_count: usize,
+    pub(super) bing_is_searching: bool,
+    pub(super) bing_next_ym: Option<(i32, u32)>,
+}
+
 pub(super) fn render_footer_row(
-    tab: NavTab,
-    has_more: bool,
-    is_loading_more: bool,
-    load_more_error: Option<&str>,
-    total_item_count: usize,
-    bing_is_searching: bool,
-    bing_next_ym: Option<(i32, u32)>,
+    props: FooterProps<'_>,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let FooterProps {
+        tab,
+        has_more,
+        is_loading_more,
+        load_more_error,
+        total_item_count,
+        bing_is_searching,
+        bing_next_ym,
+    } = props;
     let inner = if is_loading_more {
         let label: SharedString = if let Some((y, m)) = bing_next_ym {
-            format!("正在加载 {y} 年 {m} 月...").into()
+            format!("正在加载 {y} 年 {m} 月…").into()
         } else {
-            "正在加载更多...".into()
+            "正在加载更多…".into()
         };
         div()
             .id("gallery-footer-loading")

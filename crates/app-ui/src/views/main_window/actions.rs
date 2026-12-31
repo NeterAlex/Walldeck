@@ -54,7 +54,7 @@ impl MainWindow {
         let service = self.service.clone();
         self.set_banner(
             BannerKind::Info,
-            format!("正在设置锁屏壁纸：{}...", item.title),
+            format!("正在设置锁屏壁纸：{}…", item.title),
             false,
         );
         cx.notify();
@@ -236,8 +236,8 @@ impl MainWindow {
         };
         let items = self.visible_items_rc();
         let idx = row_index
-            .filter(|&idx| items.get(idx).is_some_and(|item| item.key == key))
-            .or_else(|| items.iter().position(|item| item.key == key))?;
+            .filter(|&idx| items.get(idx).is_some_and(|item| item.item.key == key))
+            .or_else(|| items.iter().position(|item| item.item.key == key))?;
         Some((idx, items.len()))
     }
 
@@ -256,8 +256,12 @@ impl MainWindow {
         };
         let items = self.visible_items_rc();
         let Some(idx) = row_index
-            .filter(|&idx| items.get(idx).is_some_and(|item| item.key == current_key))
-            .or_else(|| items.iter().position(|item| item.key == current_key))
+            .filter(|&idx| {
+                items
+                    .get(idx)
+                    .is_some_and(|item| item.item.key == current_key)
+            })
+            .or_else(|| items.iter().position(|item| item.item.key == current_key))
         else {
             self.close_preview(Some(window), cx);
             return;
@@ -267,7 +271,7 @@ impl MainWindow {
             return;
         }
         let next_idx = next_idx as usize;
-        let target = items[next_idx].clone();
+        let target = items[next_idx].item.as_ref().clone();
         let next_row = (self.active_tab == NavTab::History).then_some(next_idx);
         self.open_preview_at(target, next_row, window, cx);
     }
@@ -283,8 +287,8 @@ impl MainWindow {
         let prev_idx = {
             let items = self.visible_items_rc();
             row_index
-                .filter(|&idx| items.get(idx).is_some_and(|item| item.key == key))
-                .or_else(|| items.iter().position(|item| item.key == key))
+                .filter(|&idx| items.get(idx).is_some_and(|item| item.item.key == key))
+                .or_else(|| items.iter().position(|item| item.item.key == key))
                 .unwrap_or(0)
         };
         self.blacklist_item(&key, cx);
@@ -293,7 +297,7 @@ impl MainWindow {
             self.close_preview(Some(window), cx);
         } else {
             let next_idx = prev_idx.min(remaining.len() - 1);
-            let next_item = remaining[next_idx].clone();
+            let next_item = remaining[next_idx].item.as_ref().clone();
             let next_row = (self.active_tab == NavTab::History).then_some(next_idx);
             self.open_preview_at(next_item, next_row, window, cx);
         }
@@ -394,7 +398,7 @@ impl MainWindow {
         };
         self.set_banner(
             BannerKind::Info,
-            format!("正在下载并应用：{}...", item.title),
+            format!("正在下载并应用：{}…", item.title),
             false,
         );
         cx.notify();

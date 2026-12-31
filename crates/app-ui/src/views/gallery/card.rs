@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use app_core::WallpaperItem;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -10,43 +9,51 @@ use gpui_kit::{
 };
 
 use crate::theme::FluentTokens;
-use crate::views::main_window::{MainWindow, ui_tooltip};
-use crate::views::primitives::provider_label;
+use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CardProps<'a> {
+    pub(super) display: &'a DisplayWallpaper,
+    pub(super) history_idx: Option<usize>,
+    pub(super) card_w: f32,
+    pub(super) img_h: f32,
+    pub(super) is_fav: bool,
+    pub(super) is_current: bool,
+    pub(super) is_lock_screen: bool,
+}
+
 pub(super) fn render_card(
     view: &MainWindow,
-    item: &WallpaperItem,
-    history_idx: Option<usize>,
-    card_w: f32,
-    img_h: f32,
-    is_fav: bool,
-    is_current: bool,
-    is_lock_screen: bool,
+    props: CardProps<'_>,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
+    let CardProps {
+        display,
+        history_idx,
+        card_w,
+        img_h,
+        is_fav,
+        is_current,
+        is_lock_screen,
+    } = props;
+    let item = &display.item;
     let is_lock_applying = view.service.is_lock_screen_applying();
     let is_downloading = view.is_downloading(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();
     let thumb_failed = view.thumb_failed.contains(&item.key);
-    let badge = match item.resolution_badge() {
-        "UWQHD" => "超宽",
-        "HD" => "",
-        resolution => resolution,
+    let badge = display.badge;
+    let dims = display.dims.clone();
+    let id_key: SharedString = match history_idx {
+        Some(idx) => format!("hist-{idx}-{}", display.key).into(),
+        None => display.key.clone(),
     };
-    let dims = item.dimensions_label();
-    let id_key = match history_idx {
-        Some(idx) => format!("hist-{idx}-{}", item.key),
-        None => item.key.clone(),
-    };
-    // Share a single clone across card action closures instead of cloning 5x per frame.
-    let item_rc = Rc::new(item.clone());
-    let item_for_preview = item_rc.clone();
-    let item_for_apply = item_rc.clone();
-    let item_for_lock = item_rc.clone();
-    let item_for_download = item_rc.clone();
-    let item_for_fav = item_rc.clone();
+    // Share a single Rc across card action closures instead of cloning the item per frame.
+    let item_rc = Rc::clone(item);
+    let item_for_preview = Rc::clone(&item_rc);
+    let item_for_apply = Rc::clone(&item_rc);
+    let item_for_lock = Rc::clone(&item_rc);
+    let item_for_download = Rc::clone(&item_rc);
+    let item_for_fav = Rc::clone(&item_rc);
     let item_for_ban = item_rc;
     let border_color = if is_current {
         tokens.primary_bg
@@ -120,7 +127,7 @@ pub(super) fn render_card(
         .id(card_id)
         .role(Role::Button)
         .test_support()
-        .aria_label(item.title.clone())
+        .aria_label(display.title.clone())
         .tab_index(0)
         .w(px(card_w))
         .h(px(img_h))
@@ -239,9 +246,7 @@ pub(super) fn render_card(
             .truncate()
             .child(dims),
     );
-    if let Some(author) = item.author_name.as_deref() {
-        let provider = provider_label(&item.provider_id);
-        let attribution = format!("Photo by {author} · {provider}");
+    if let Some(attribution) = display.attribution.clone() {
         metadata = metadata.child(
             div()
                 .id(SharedString::from(format!("attr-{id_key}")))

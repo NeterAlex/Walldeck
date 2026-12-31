@@ -492,8 +492,7 @@ impl MainWindow {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.cache_clearing = false;
-                view.thumb_paths.clear();
-                view.thumb_failed.clear();
+                view.clear_thumb_caches();
                 view.l1_cache.update(cx, |c, cx| {
                     let _ = c.clear_all(None, cx);
                 });

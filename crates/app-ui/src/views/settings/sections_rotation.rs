@@ -209,18 +209,20 @@ pub(super) fn append(
             ));
         }
     } else {
-        for (idx, key) in blacklisted.into_iter().enumerate() {
+        for key in blacklisted {
             let (provider, id) = format_blacklist_label(&key);
             if !query.matches(&format!("轮换 黑名单 屏蔽 恢复 {provider} {key}")) {
                 continue;
             }
+            let row_id = SharedString::from(format!("blacklist-row-{key}"));
+            let restore_id = SharedString::from(format!("blacklist-restore-{key}"));
             let key_for_restore = key.clone();
             blacklist_rows.push(render_row_with_tooltip(
-                SharedString::from(format!("blacklist-row-{idx}")),
+                row_id,
                 "icons/ban.svg",
                 "已拉黑",
                 format!("{provider} · {id}"),
-                Button::new(SharedString::from(format!("blacklist-restore-{idx}")))
+                Button::new(restore_id)
                     .outline()
                     .small()
                     .label("恢复")

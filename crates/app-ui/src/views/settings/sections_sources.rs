@@ -193,15 +193,16 @@ pub(super) fn append_local(
             ));
         }
     } else {
-        for (idx, folder) in cfg.local_folder_paths.iter().enumerate() {
+        for folder in &cfg.local_folder_paths {
             let path_text = folder.display().to_string();
             if !query.matches(&format!("本地 壁纸目录 文件夹 {path_text}")) {
                 continue;
             }
+            let folder_hash = app_core::stable_hash_hex(&path_text);
             let folder_open = folder.clone();
             let folder_clone = folder.clone();
             local_rows.push(render_row_with_tooltip(
-                SharedString::from(format!("local-dir-row-{idx}")),
+                SharedString::from(format!("local-dir-row-{folder_hash}")),
                 "icons/folder.svg",
                 "已添加目录",
                 path_text,
@@ -211,7 +212,7 @@ pub(super) fn append_local(
                     .items_center()
                     .gap_1()
                     .child(
-                        Button::new(SharedString::from(format!("open-local-dir-{idx}")))
+                        Button::new(SharedString::from(format!("open-local-dir-{folder_hash}")))
                             .outline()
                             .small()
                             .label("打开")
@@ -220,13 +221,15 @@ pub(super) fn append_local(
                             })),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("remove-local-dir-{idx}")))
-                            .ghost()
-                            .small()
-                            .label("移除")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_local_folder(&folder_clone, cx);
-                            })),
+                        Button::new(SharedString::from(format!(
+                            "remove-local-dir-{folder_hash}"
+                        )))
+                        .ghost()
+                        .small()
+                        .label("移除")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_local_folder(&folder_clone, cx);
+                        })),
                     )
                     .into_any_element(),
                 tokens,

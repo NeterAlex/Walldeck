@@ -311,8 +311,8 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("filter-popover-panel").is_some());
         assert!(window.try_find("filter-cat-0").is_some());
-        assert!(window.try_find("filter-color-0").is_some());
-        window.click("filter-color-0", cx);
+        assert!(window.try_find("filter-color-Red").is_some());
+        window.click("filter-color-Red", cx);
         window.render_frame(cx);
         assert!(window.try_find("active-filter-chips").is_some());
         window.press("escape", cx);
@@ -357,7 +357,7 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
         window.click("toolbar-filter-btn", cx);
         window.render_frame(cx);
         assert!(window.try_find("filter-col-src-All").is_some());
-        assert!(window.try_find("filter-color-0").is_none());
+        assert!(window.try_find("filter-color-Red").is_none());
         window.press("escape", cx);
 
         window.click("tab-history", cx);
@@ -531,10 +531,10 @@ async fn multi_monitor_picker_applies_selected_monitor(cx: &mut TestAppContext) 
         window.click("apply-bing:m1", cx);
         assert!(window.try_find("monitor-picker-overlay").is_some());
         assert!(window.try_find("picker-target-all").is_some());
-        assert!(window.try_find("picker-target-monitor-1").is_some());
-        assert!(window.try_find("picker-target-monitor-2").is_some());
+        assert!(window.try_find("picker-target-monitor-mon-1").is_some());
+        assert!(window.try_find("picker-target-monitor-mon-2").is_some());
         assert!(window.try_find("picker-target-span").is_some());
-        window.click("picker-target-monitor-2", cx);
+        window.click("picker-target-monitor-mon-2", cx);
         assert!(window.try_find("monitor-picker-overlay").is_none());
     })
     .unwrap();
@@ -853,15 +853,16 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
             v.set_settings_search_query("黑名单", window, cx)
         });
         window.render_frame(cx);
-        assert!(window.try_find("blacklist-restore-0").is_some());
-        assert!(window.try_find("blacklist-restore-1").is_some());
+        assert!(window.try_find("blacklist-restore-bing:p1").is_some());
+        assert!(window.try_find("blacklist-restore-bing:p2").is_some());
         assert!(window.try_find("clear-blacklist-btn").is_some());
-        window.click("blacklist-restore-0", cx);
+        window.click("blacklist-restore-bing:p1", cx);
         window.render_frame(cx);
-        assert!(window.try_find("blacklist-restore-1").is_none());
+        assert!(window.try_find("blacklist-restore-bing:p1").is_none());
+        assert!(window.try_find("blacklist-restore-bing:p2").is_some());
         window.click("clear-blacklist-btn", cx);
         window.render_frame(cx);
-        assert!(window.try_find("blacklist-restore-0").is_none());
+        assert!(window.try_find("blacklist-restore-bing:p2").is_none());
         assert!(window.try_find("clear-blacklist-btn").is_none());
         window.click("settings-search-clear", cx);
 

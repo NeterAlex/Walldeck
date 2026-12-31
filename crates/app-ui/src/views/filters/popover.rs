@@ -18,16 +18,28 @@ use super::state::CollectionSourceFilter;
 
 fn filter_pill(
     id: impl Into<SharedString>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     active: bool,
     tokens: FluentTokens,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    filter_pill_with_tooltip(id, label, active, None, tokens, on_click)
+}
+
+fn filter_pill_with_tooltip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    tooltip: Option<String>,
+    tokens: FluentTokens,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let label = label.into();
     div()
         .id(id.into())
         .role(Role::Button)
         .test_support()
-        .aria_label(label)
+        .aria_label(label.clone())
         .h(px(26.0))
         .px(px(10.0))
         .rounded(px(7.0))
@@ -57,6 +69,7 @@ fn filter_pill(
         } else {
             tokens.text
         })
+        .when_some(tooltip, |d, tip| d.tooltip(ui_tooltip_text(tip)))
         .on_click(on_click)
         .child(label)
         .into_any_element()
@@ -88,13 +101,13 @@ fn render_color_palette(
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-    for (idx, swatch) in ColorSwatch::ALL.iter().enumerate() {
+    for swatch in ColorSwatch::ALL {
         let s = *swatch;
         let active = selected == Some(s);
         let fill = rgba(s.preview_rgba());
         row = row.child(
             div()
-                .id(SharedString::from(format!("filter-color-{idx}")))
+                .id(SharedString::from(format!("filter-color-{s:?}")))
                 .role(Role::Button)
                 .test_support()
                 .aria_label(s.label())
@@ -375,50 +388,25 @@ pub(crate) fn render_filter_popover(
                     tokens,
                     cx.listener(|this, _, _, cx| this.set_local_folder_filter(None, cx)),
                 )];
-                for (idx, folder) in folders.into_iter().enumerate() {
+                for folder in folders {
                     let name = folder
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("目录")
                         .to_string();
                     let tip = folder.display().to_string();
+                    let id = format!("filter-local-dir-{}", app_core::stable_hash_hex(&tip));
                     let active = f.local_folder.as_ref() == Some(&folder);
-                    folder_pills.push(
-                        div()
-                            .id(SharedString::from(format!("filter-local-dir-{idx}")))
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label(name.clone())
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(if active {
-                                tokens.primary_bg
-                            } else {
-                                tokens.segment_track
-                            })
-                            .border_1()
-                            .border_color(if active {
-                                tokens.primary_bg
-                            } else {
-                                tokens.border
-                            })
-                            .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.5))
-                            .text_color(if active {
-                                tokens.primary_fg
-                            } else {
-                                tokens.text
-                            })
-                            .tooltip(ui_tooltip_text(tip))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_local_folder_filter(Some(folder.clone()), cx);
-                            }))
-                            .child(name)
-                            .into_any_element(),
-                    );
+                    folder_pills.push(filter_pill_with_tooltip(
+                        id,
+                        name,
+                        active,
+                        Some(tip),
+                        tokens,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_local_folder_filter(Some(folder.clone()), cx);
+                        }),
+                    ));
                 }
                 body = body.child(render_pill_group("目录", folder_pills, tokens));
             }
