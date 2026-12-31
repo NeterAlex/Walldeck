@@ -60,9 +60,7 @@ pub use dwm::{BackdropKind, apply_system_backdrop, set_immersive_dark_mode};
 #[cfg(windows)]
 pub use instance::SingleInstanceGuard;
 #[cfg(windows)]
-pub use lock_screen::{
-    read_lock_screen_original_uri, set_lock_screen_image, strip_extended_prefix,
-};
+pub use lock_screen::{read_lock_screen_original_uri, set_lock_screen_image};
 #[cfg(windows)]
 pub use registry::{
     ThemeWatcherGuard, format_autostart_command, is_autostart_enabled,
@@ -72,23 +70,39 @@ pub use registry::{
 #[cfg(windows)]
 pub use tray::{TrayEvent, TrayHandle, TrayMenuState, hotkey_conflict_labels};
 #[cfg(windows)]
+pub use util::strip_extended_prefix;
+#[cfg(windows)]
 pub use wallpaper::{DesktopWallpaperClient, DesktopWallpaperHost};
 
 #[cfg(windows)]
-fn system32_executable(name: &str) -> std::path::PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
-        .join("System32")
-        .join(name)
-}
+fn shell_execute(
+    verb: windows::core::PCWSTR,
+    target: &str,
+    context: &'static str,
+) -> Result<(), PlatformError> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
 
-#[cfg(windows)]
-fn explorer_executable() -> std::path::PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
-        .join("explorer.exe")
+    let target_w = util::to_wide(target);
+    // SAFETY: `verb` is a static NUL-terminated wide literal and `target_w` outlives the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            verb,
+            PCWSTR(target_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        return Err(PlatformError::Win32 {
+            context,
+            message: format!("ShellExecuteW failed with code {}", result.0 as isize),
+        });
+    }
+    Ok(())
 }
 
 /// Validates an external URL before passing it to the OS handler.
@@ -121,10 +135,11 @@ pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
     {
         let abs = std::path::absolute(path)?;
         let clean = strip_extended_prefix(&abs);
-        std::process::Command::new(explorer_executable())
-            .arg(clean)
-            .spawn()?;
-        Ok(())
+        shell_execute(
+            windows::core::w!("explore"),
+            &clean,
+            "ShellExecuteW(explore)",
+        )
     }
     #[cfg(not(windows))]
     {
@@ -135,27 +150,32 @@ pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
     }
 }
 
-/// Opens Windows File Explorer with `path` selected.
+/// Opens Windows File Explorer with `path` selected using `SHOpenFolderAndSelectItems`
+/// so no command-line quoting is needed.
 pub fn reveal_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
     if !path.exists() {
         return Err(PlatformError::FileNotFound(path.display().to_string()));
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
+        use windows::Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems};
+        use windows::core::PCWSTR;
+
+        let _com = util::ensure_com_for_shell();
         let abs = std::path::absolute(path)?;
         let clean = strip_extended_prefix(&abs);
-        if clean.contains('"') || clean.chars().any(char::is_control) || clean.ends_with('\\') {
+        let wide = util::to_wide(&clean);
+        // SAFETY: `wide` is NUL-terminated and lives across the call; returned PIDL is owned by `PidlGuard`.
+        let pidl = util::PidlGuard(unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) });
+        if pidl.0.is_null() {
             return Err(PlatformError::Win32 {
-                context: "reveal_file_in_explorer",
-                message: "path contains invalid characters for explorer /select".to_string(),
+                context: "ILCreateFromPathW",
+                message: std::io::Error::last_os_error().to_string(),
             });
         }
-        // `explorer.exe /select,"path"` requires raw_arg so spaces are preserved properly.
-        std::process::Command::new(explorer_executable())
-            .raw_arg(format!("/select,\"{clean}\""))
-            .spawn()?;
-        Ok(())
+        // SAFETY: `pidl.0` is a valid PIDL freed by `PidlGuard` strictly after this call returns.
+        unsafe { SHOpenFolderAndSelectItems(pidl.0.cast_const(), None, 0) }
+            .map_err(|err| util::win32_err("SHOpenFolderAndSelectItems", err))
     }
     #[cfg(not(windows))]
     {
@@ -176,10 +196,7 @@ pub fn open_url_in_browser(url: &str) -> Result<(), PlatformError> {
     let trimmed = validate_external_url(url)?;
     #[cfg(windows)]
     {
-        std::process::Command::new(system32_executable("rundll32.exe"))
-            .args(["url.dll,FileProtocolHandler", trimmed])
-            .spawn()?;
-        Ok(())
+        shell_execute(windows::core::w!("open"), trimmed, "ShellExecuteW(open)")
     }
     #[cfg(not(windows))]
     {
@@ -188,6 +205,32 @@ pub fn open_url_in_browser(url: &str) -> Result<(), PlatformError> {
             context: "open_url_in_browser",
             message: "browser launch helper is only supported on Windows".to_string(),
         })
+    }
+}
+
+/// Displays a native modal error dialog on Windows (used for fatal startup errors
+/// in release builds compiled with `windows_subsystem = "windows"`).
+pub fn show_error_dialog(title: &str, message: &str) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::PCWSTR;
+
+        let title_w = util::to_wide(title);
+        let msg_w = util::to_wide(message);
+        // SAFETY: Both `title_w` and `msg_w` are NUL-terminated UTF-16 buffers valid for the call.
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(msg_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, message);
     }
 }
 

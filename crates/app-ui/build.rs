@@ -20,6 +20,8 @@ fn main() {
             .replace('\\', "/");
 
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
+        // Do not embed an RT_MANIFEST (type 24, ID 1) here: gpui.lib already embeds
+        // the Windows application manifest, and adding a second one fails linking with CVT1100.
         let rc_path = out_dir.join("walldeck.rc");
         let rc_content = format!(
             r#"#pragma code_page(65001)

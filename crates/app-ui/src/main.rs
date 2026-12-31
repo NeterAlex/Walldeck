@@ -2,8 +2,15 @@
 
 use std::process::ExitCode;
 
-use app_platform::SingleInstanceGuard;
+use app_platform::{SingleInstanceGuard, show_error_dialog};
 use app_store::{AppPaths, init_logging};
+
+fn report_fatal_startup(message: &str) {
+    eprintln!("{message}");
+    if !cfg!(debug_assertions) {
+        show_error_dialog("Walldeck 启动失败", message);
+    }
+}
 
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
@@ -25,7 +32,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(err) => {
-            eprintln!("Single-instance check failed: {err}");
+            report_fatal_startup(&format!("单实例检查失败：{err}"));
             return ExitCode::FAILURE;
         }
     };
@@ -33,13 +40,13 @@ fn main() -> ExitCode {
     let paths = match AppPaths::from_env() {
         Ok(paths) => paths,
         Err(err) => {
-            eprintln!("Failed to resolve Windows user directories: {err}");
+            report_fatal_startup(&format!("无法解析 Windows 用户目录：{err}"));
             return ExitCode::FAILURE;
         }
     };
 
     if let Err(err) = paths.ensure_dirs() {
-        eprintln!("Failed to initialize data directories: {err}");
+        report_fatal_startup(&format!("初始化数据目录失败：{err}"));
         return ExitCode::FAILURE;
     }
 
@@ -56,6 +63,9 @@ fn main() -> ExitCode {
 
     if let Err(err) = app_ui::run(paths) {
         tracing::error!(error = %err, "Walldeck terminated with error");
+        if !cfg!(debug_assertions) {
+            show_error_dialog("Walldeck 启动失败", &format!("程序运行异常退出：{err}"));
+        }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

@@ -24,31 +24,10 @@ use crate::PlatformError;
 use crate::registry::{
     is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled, set_lock_screen_spotlight,
 };
-use crate::util::win32_err;
+use crate::util::{strip_extended_prefix, win32_err};
 
 const LOCK_SCREEN_TIMEOUT: Duration = Duration::from_secs(15);
 static LOCK_SCREEN_SERIAL: Mutex<()> = Mutex::new(());
-
-/// Strips Windows extended-length verbatim prefixes (`\\?\X:\` and case-insensitive
-/// `\\?\UNC\`) rejected by `StorageFile::GetFileFromPathAsync`, leaving device/volume
-/// paths untouched.
-pub fn strip_extended_prefix(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
-        return format!(r"\\{}", &raw[8..]);
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-        {
-            return rest.to_string();
-        }
-    }
-    raw.into_owned()
-}
 
 /// Applies `path` as the current user's Windows lock screen image.
 pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformError> {
@@ -101,6 +80,7 @@ struct MtaGuard;
 
 impl MtaGuard {
     fn init() -> Result<Self, PlatformError> {
+        // SAFETY: Initializes MTA WinRT on this dedicated short-lived worker thread.
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
             .map_err(|e| win32_err("RoInitialize(RO_INIT_MULTITHREADED)", e))?;
         Ok(Self)
@@ -109,6 +89,7 @@ impl MtaGuard {
 
 impl Drop for MtaGuard {
     fn drop(&mut self) {
+        // SAFETY: Matches the successful `RoInitialize` call on the same thread.
         unsafe { RoUninitialize() };
     }
 }
@@ -193,33 +174,4 @@ fn set_lock_screen_on_mta(path: &str) -> Result<(), PlatformError> {
         .map_err(|e| win32_err("LockScreen::SetImageFileAsync", e))?;
     await_action(&set_action, "LockScreen::SetImageFileAsync")?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_windows_verbatim_prefix() {
-        assert_eq!(
-            strip_extended_prefix(Path::new(r"\\?\C:\Users\demo\lock.jpg")),
-            r"C:\Users\demo\lock.jpg"
-        );
-        assert_eq!(
-            strip_extended_prefix(Path::new(r"\\?\UNC\server\share\lock.jpg")),
-            r"\\server\share\lock.jpg"
-        );
-        assert_eq!(
-            strip_extended_prefix(Path::new(r"\\?\unc\server\share\lock.jpg")),
-            r"\\server\share\lock.jpg"
-        );
-        assert_eq!(
-            strip_extended_prefix(Path::new(r"\\?\Volume{abc}\lock.jpg")),
-            r"\\?\Volume{abc}\lock.jpg"
-        );
-        assert_eq!(
-            strip_extended_prefix(Path::new(r"C:\Users\demo\lock.jpg")),
-            r"C:\Users\demo\lock.jpg"
-        );
-    }
 }

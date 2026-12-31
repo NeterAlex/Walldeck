@@ -8,7 +8,6 @@ use app_platform::{
     WallpaperTarget as PlatformWallpaperTarget, open_path_in_explorer, open_url_in_browser,
     pick_folder_dialog, reveal_file_in_explorer, set_autostart, set_lock_screen_image,
 };
-use app_store::open_logs_dir;
 
 #[derive(Clone)]
 pub struct WindowsWallpaperPlatform {
@@ -84,7 +83,8 @@ impl SystemActions for WindowsSystemActions {
     }
 
     fn open_logs_dir(&self, logs_dir: &Path) -> Result<(), AppError> {
-        open_logs_dir(logs_dir).map_err(|error| AppError::Store(error.to_string()))
+        std::fs::create_dir_all(logs_dir)?;
+        open_path_in_explorer(logs_dir).map_err(|error| AppError::Platform(error.to_string()))
     }
 
     fn open_dir(&self, dir: &Path) -> Result<(), AppError> {
