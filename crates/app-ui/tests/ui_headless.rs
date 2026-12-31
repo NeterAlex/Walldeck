@@ -198,6 +198,8 @@ fn sample_item(provider: &str, id: &str, title: &str, width: u32, height: u32) -
     }
 }
 
+const TEST_IMAGE_BYTES: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
+
 fn make_temp_paths(label: &str) -> (PathBuf, AppPaths) {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -207,7 +209,7 @@ fn make_temp_paths(label: &str) -> (PathBuf, AppPaths) {
     let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
     paths.ensure_dirs().unwrap();
     let dummy = paths.wallpapers_dir.join("dummy.jpg");
-    std::fs::write(&dummy, include_bytes!("../../../assets/walldeck-32.png")).unwrap();
+    std::fs::write(&dummy, TEST_IMAGE_BYTES).unwrap();
     (root, paths)
 }
 
@@ -607,7 +609,7 @@ async fn single_monitor_applies_favorites_and_blacklists(cx: &mut TestAppContext
         .unwrap()
         .unwrap()
         .path();
-    assert_eq!(std::fs::read(downloaded).unwrap(), b"img");
+    assert_eq!(std::fs::read(downloaded).unwrap(), TEST_IMAGE_BYTES);
 
     cx.wait_for(handle, Duration::from_secs(2), |_, _| {
         !backend_check.applied_calls().is_empty()
