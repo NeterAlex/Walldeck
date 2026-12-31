@@ -97,25 +97,25 @@ pub(crate) fn render_settings(
 
     let mut sections = Vec::new();
     if is_searching || active_category == SettingsCategory::Appearance {
-        sections_appearance::append(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_appearance::append(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Rotation {
-        sections_rotation::append(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_rotation::append(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Sources {
-        sections_sources::append_sources(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_sources::append_sources(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Local {
-        sections_sources::append_local(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_sources::append_local(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Network {
         sections_sources::append_network(view, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Storage {
-        sections_system::append_storage(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_system::append_storage(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::System {
-        sections_system::append_system(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_system::append_system(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::About {
         sections_system::append_about(view, tokens, &query, cx, &mut sections);
@@ -203,6 +203,7 @@ pub(crate) fn render_settings(
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_start()
                 .gap(crate::views::primitives::rem_px(9.0))
                 .text_size(crate::views::primitives::rem_px(13.0))
                 .text_color(if active { tokens.text } else { tokens.muted })
@@ -304,6 +305,7 @@ pub(crate) fn render_settings(
         .min_h_0()
         .test_support()
         .overflow_y_scrollbar()
+        .id("settings-scroll")
         .child(content);
 
     div()

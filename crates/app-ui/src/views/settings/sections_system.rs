@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;

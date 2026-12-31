@@ -79,7 +79,7 @@ pub(crate) fn render_search_suggestions(
             row = row.child(
                 div()
                     .h(crate::views::primitives::rem_px(24.0))
-                    .pl(crate::views::primitives::rem_px(9.0))
+                    .pl(crate::views::primitives::rem_px(2.0))
                     .pr(crate::views::primitives::rem_px(4.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
@@ -88,11 +88,12 @@ pub(crate) fn render_search_suggestions(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(crate::views::primitives::rem_px(3.0))
+                    .gap(crate::views::primitives::rem_px(2.0))
                     .child(
                         BaseButton::new(SharedString::from(format!("recent-search-{term_hash}")))
                             .accessibility_label(term.clone())
                             .h_full()
+                            .px(crate::views::primitives::rem_px(7.0))
                             .rounded(px(999.0))
                             .hover(|style| style.bg(tokens.hover))
                             .text_size(crate::views::primitives::rem_px(11.5))

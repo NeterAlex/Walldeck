@@ -350,10 +350,15 @@ impl MainWindow {
         }
         self.active_tab = tab;
         self.monitor_picker_item = None;
+        self.picker_previous_focus = None;
+        self.pending_picker_focus = false;
+        self.pending_restore_picker_focus = false;
         self.archive_picker = None;
         self.filter_popover_open = false;
         self.search_suggest_open = false;
+        self.preview_previous_focus = None;
         self.close_preview(window, cx);
+        self.pending_restore_preview_focus = false;
         self.search_terms.get(&tab).cloned().unwrap_or_default()
     }
 

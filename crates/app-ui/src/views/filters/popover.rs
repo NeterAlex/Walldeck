@@ -552,10 +552,10 @@ pub(crate) fn render_filter_popover(
                 .child(header)
                 .child(
                     div()
-                        .id("filter-popover-body")
                         .w_full()
                         .max_h(px(max_body_h))
                         .overflow_y_scrollbar()
+                        .id("filter-popover-body")
                         .pr(crate::views::primitives::rem_px(2.0))
                         .child(body),
                 ),

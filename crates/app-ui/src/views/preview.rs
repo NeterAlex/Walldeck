@@ -5,7 +5,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, div, img,
-    px,
 };
 
 use crate::theme::overlay_palette;

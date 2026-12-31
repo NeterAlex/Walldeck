@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
     Context, FocusHandle, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    Styled as _, TestSupportExt as _, div,
 };
 
 use crate::views::main_window::MainWindow;
@@ -75,6 +75,7 @@ pub fn render_monitor_picker(
     );
 
     div()
+        .id("monitor-picker-overlay-host")
         .role(Role::Dialog)
         .test_support()
         .aria_label("选择应用屏幕")
