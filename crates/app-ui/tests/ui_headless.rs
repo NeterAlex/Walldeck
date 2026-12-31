@@ -1396,8 +1396,8 @@ async fn recent_search_sibling_buttons_and_delete_behavior(cx: &mut TestAppConte
         .expect("seed recent search");
     let service_check = service.clone();
     let term_hash = app_core::stable_hash_hex("sunset");
-    let chip_id = format!("recent-search-{term_hash}");
-    let del_id = format!("recent-search-del-{term_hash}");
+    let chip_id = gpui_kit::SharedString::from(format!("recent-search-{term_hash}"));
+    let del_id = gpui_kit::SharedString::from(format!("recent-search-del-{term_hash}"));
 
     cx.update(gpui_kit::init);
     let (handle, _view) = cx
@@ -1427,13 +1427,13 @@ async fn recent_search_sibling_buttons_and_delete_behavior(cx: &mut TestAppConte
         window.press("ctrl-k", cx);
         window.render_frame(cx);
         assert!(window.try_find("search-suggest-panel").is_some());
-        assert!(window.try_find(chip_id.as_str()).is_some());
-        assert!(window.try_find(del_id.as_str()).is_some());
+        assert!(window.try_find(chip_id.clone()).is_some());
+        assert!(window.try_find(del_id.clone()).is_some());
 
-        window.click(del_id.as_str(), cx);
+        window.click(del_id, cx);
         window.render_frame(cx);
         assert!(!service_check.has_recent_searches());
-        assert!(window.try_find(chip_id.as_str()).is_none());
+        assert!(window.try_find(chip_id).is_none());
     })
     .unwrap();
 
