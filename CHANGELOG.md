@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.1](https://github.com/NeterAlex/Walldeck/compare/v0.8.0...v0.8.1) (2026-12-31)
+
+
+### 🐛 问题修复
+
+* **app-ui:** resolve Windows clippy unused imports, dead method, and recv naming ([c59c850](https://github.com/NeterAlex/Walldeck/commit/c59c850d0c2a2ba1568804b7ff35340e7b45c19a))
+
+
+### ♻️ 重构与架构
+
+* harden crates, split main_window, and format workspace ([7d335ae](https://github.com/NeterAlex/Walldeck/commit/7d335ae68b005d6a1be22f15bf6cc87e445a9ab7))
+* 最佳实践加固、拆分 main_window 并全仓格式化 ([f4b00ae](https://github.com/NeterAlex/Walldeck/commit/f4b00ae42fe3e157a7e08811fefd149083776f91))
+
 ## [0.8.0](https://github.com/NeterAlex/Walldeck/compare/v0.7.0...v0.8.0) (2026-12-29)
 
 
