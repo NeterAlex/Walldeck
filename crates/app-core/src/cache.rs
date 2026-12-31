@@ -294,7 +294,7 @@ fn finalize_remote_thumbnail(tmp_src: &Path, dest: &Path) -> Result<(), CoreErro
     Ok(())
 }
 
-fn decode_image_with_limits(src: &Path) -> Result<image::DynamicImage, CoreError> {
+pub(crate) fn decode_image_with_limits(src: &Path) -> Result<image::DynamicImage, CoreError> {
     let mut reader = image::ImageReader::open(src)
         .map_err(|e| CoreError::Decode(e.to_string()))?
         .with_guessed_format()

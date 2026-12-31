@@ -74,7 +74,7 @@ impl PexelsProvider {
     }
 
     pub fn clear_cache(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::lock_unpoisoned(&self.cache).clear();
     }
 
     fn require_key(query: &FeedQuery) -> Result<&str, CoreError> {
@@ -96,15 +96,14 @@ impl PexelsProvider {
             .map_err(|_| CoreError::ApiKeyRequired("Pexels API Key 格式无效"))?;
         val.set_sensitive(true);
         headers.insert(AUTHORIZATION, val);
-        let body = crate::provider::fetch_bytes_with_backoff(
+        crate::provider::fetch_json_with_backoff(
             &self.net,
             url,
             Some(headers),
             None,
             self.retry_policy,
         )
-        .await?;
-        serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
+        .await
     }
 
     async fn fetch_inner(
@@ -114,11 +113,8 @@ impl PexelsProvider {
     ) -> Result<FeedPage, CoreError> {
         let api_key = Self::require_key(query)?;
         let cache_key = query.cache_key("pexels");
-        if let Some(mut cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&cache_key, Instant::now())
+        if let Some(mut cached) =
+            crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now())
         {
             cached.from_cache = true;
             return Ok(cached);
@@ -163,15 +159,7 @@ impl PexelsProvider {
         let mut items: Vec<WallpaperItem> = resp
             .photos
             .into_iter()
-            .filter(|p| query.orientation.matches_dims(p.width, p.height))
-            .filter(|p| {
-                query.orientation.matches_min_dims(
-                    p.width,
-                    p.height,
-                    query.min_width,
-                    query.min_height,
-                )
-            })
+            .filter(|p| crate::provider::matches_query_dims(query, p.width, p.height))
             .map(|p| {
                 let thumb = if !p.src.large.is_empty() {
                     p.src.large

@@ -19,8 +19,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
-    #[error("missing environment variable: {0}")]
-    MissingEnvVar(&'static str),
     #[error("I/O error at {path}: {source}")]
     Io {
         path: String,

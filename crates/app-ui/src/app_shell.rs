@@ -19,7 +19,10 @@ use crate::assets::WalldeckAssets;
 use crate::backend::{WindowsSystemActions, WindowsWallpaperPlatform};
 use crate::event_queue::{WakeSender, wake_channel};
 use crate::image_cache::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache};
-use crate::theme::{apply_theme, apply_window_backdrop, backdrop_to_window_bg, resolve_is_dark};
+use crate::theme::{
+    apply_theme, apply_window_backdrop, backdrop_to_window_bg, resolve_is_dark,
+    set_cached_system_is_light,
+};
 use crate::views::{BannerKind, BannerMessage, MainWindow};
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
@@ -31,6 +34,33 @@ impl Drop for ResetFlagOnDrop {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+fn try_acquire_busy_guard(action_busy: &Arc<AtomicBool>) -> Option<ResetFlagOnDrop> {
+    (!action_busy.swap(true, Ordering::AcqRel)).then(|| ResetFlagOnDrop(action_busy.clone()))
+}
+
+fn spawn_guarded_rotate(
+    action_busy: &Arc<AtomicBool>,
+    service: &Arc<ApplicationService>,
+    tray: &Arc<TrayHandle>,
+    slot: &Arc<Mutex<Option<WindowSlot>>>,
+    tone: Option<ThemeTone>,
+    scheduled: bool,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    let Some(guard) = try_acquire_busy_guard(action_busy) else {
+        return;
+    };
+    let service = service.clone();
+    let tray = tray.clone();
+    let slot = slot.clone();
+    cx.spawn(async move |cx| {
+        let _guard = guard;
+        let banner = rotate(service, tray, tone, scheduled, cx).await;
+        notify_open_window(&slot, Some(banner), cx);
+    })
+    .detach();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +243,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             tray_loop.update_state(tray_menu_state(&service_loop));
                         }
                         AppCommand::SystemThemeChanged(is_light) => {
+                            set_cached_system_is_light(is_light);
                             let config = service_loop.snapshot().config;
                             let is_dark = match config.theme_mode {
                                 app_domain::ThemeMode::System => !is_light,
@@ -226,20 +257,16 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                     }
                                 });
                             }
-                            if config.sync_wallpaper_with_theme
-                                && !action_busy_loop.swap(true, Ordering::AcqRel)
-                            {
-                                let guard = ResetFlagOnDrop(action_busy_loop.clone());
-                                let service = service_loop.clone();
-                                let tray = tray_loop.clone();
-                                let slot = slot_loop.clone();
-                                let tone = ThemeTone::from_is_light(is_light);
-                                cx.spawn(async move |cx| {
-                                    let _guard = guard;
-                                    let banner = rotate(service, tray, Some(tone), false, cx).await;
-                                    notify_open_window(&slot, Some(banner), cx);
-                                })
-                                .detach();
+                            if config.sync_wallpaper_with_theme {
+                                spawn_guarded_rotate(
+                                    &action_busy_loop,
+                                    &service_loop,
+                                    &tray_loop,
+                                    &slot_loop,
+                                    Some(ThemeTone::from_is_light(is_light)),
+                                    false,
+                                    cx,
+                                );
                             }
                         }
                         AppCommand::TogglePause => {
@@ -381,10 +408,9 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             }
                         }
                         AppCommand::PrevWallpaper => {
-                            if action_busy_loop.swap(true, Ordering::AcqRel) {
+                            let Some(guard) = try_acquire_busy_guard(&action_busy_loop) else {
                                 continue;
-                            }
-                            let guard = ResetFlagOnDrop(action_busy_loop.clone());
+                            };
                             let service = service_loop.clone();
                             let tray = tray_loop.clone();
                             let slot = slot_loop.clone();
@@ -432,49 +458,38 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                 );
                                 continue;
                             }
-                            if action_busy_loop.swap(true, Ordering::AcqRel) {
-                                continue;
-                            }
-                            let guard = ResetFlagOnDrop(action_busy_loop.clone());
-                            let service = service_loop.clone();
-                            let tray = tray_loop.clone();
-                            let slot = slot_loop.clone();
-                            cx.spawn(async move |cx| {
-                                let _guard = guard;
-                                let banner = rotate(service, tray, None, false, cx).await;
-                                notify_open_window(&slot, Some(banner), cx);
-                            })
-                            .detach();
+                            spawn_guarded_rotate(
+                                &action_busy_loop,
+                                &service_loop,
+                                &tray_loop,
+                                &slot_loop,
+                                None,
+                                false,
+                                cx,
+                            );
                         }
                         AppCommand::NextWallpaper => {
-                            if action_busy_loop.swap(true, Ordering::AcqRel) {
-                                continue;
-                            }
-                            let guard = ResetFlagOnDrop(action_busy_loop.clone());
-                            let service = service_loop.clone();
-                            let tray = tray_loop.clone();
-                            let slot = slot_loop.clone();
-                            cx.spawn(async move |cx| {
-                                let _guard = guard;
-                                let banner = rotate(service, tray, None, false, cx).await;
-                                notify_open_window(&slot, Some(banner), cx);
-                            })
-                            .detach();
+                            spawn_guarded_rotate(
+                                &action_busy_loop,
+                                &service_loop,
+                                &tray_loop,
+                                &slot_loop,
+                                None,
+                                false,
+                                cx,
+                            );
                         }
                         AppCommand::SchedulerTick => {
-                            if service_loop.rotation_is_due(std::time::Instant::now())
-                                && !action_busy_loop.swap(true, Ordering::AcqRel)
-                            {
-                                let guard = ResetFlagOnDrop(action_busy_loop.clone());
-                                let service = service_loop.clone();
-                                let tray = tray_loop.clone();
-                                let slot = slot_loop.clone();
-                                cx.spawn(async move |cx| {
-                                    let _guard = guard;
-                                    let banner = rotate(service, tray, None, true, cx).await;
-                                    notify_open_window(&slot, Some(banner), cx);
-                                })
-                                .detach();
+                            if service_loop.rotation_is_due(std::time::Instant::now()) {
+                                spawn_guarded_rotate(
+                                    &action_busy_loop,
+                                    &service_loop,
+                                    &tray_loop,
+                                    &slot_loop,
+                                    None,
+                                    true,
+                                    cx,
+                                );
                             }
                         }
                         AppCommand::Quit => {

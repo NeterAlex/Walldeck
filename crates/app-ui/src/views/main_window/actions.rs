@@ -12,7 +12,6 @@ use gpui_kit::Window;
 use crate::app_shell::AppCommand;
 
 use super::BannerKind;
-use super::BannerMessage;
 use super::MainWindow;
 use super::NavTab;
 use super::PreviewState;
@@ -54,11 +53,11 @@ impl MainWindow {
         let protected = snapshot.state.protected_paths();
         let service = self.service.clone();
         self.lock_screen_applying = true;
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: format!("正在设置锁屏壁纸：{}...", item.title),
-            show_network_actions: false,
-        });
+        self.set_banner(
+            BannerKind::Info,
+            format!("正在设置锁屏壁纸：{}...", item.title),
+            false,
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -96,27 +95,23 @@ impl MainWindow {
                         } else {
                             format!("已设为锁屏壁纸：{}", item.title)
                         };
-                        view.banner = Some(if let Some(err_msg) = persist_err {
-                            BannerMessage {
-                                kind: BannerKind::Warning,
-                                text: format!("{base_text}，但记录保存失败：{err_msg}"),
-                                show_network_actions: false,
-                            }
+                        if let Some(err_msg) = persist_err {
+                            view.set_banner(
+                                BannerKind::Warning,
+                                format!("{base_text}，但记录保存失败：{err_msg}"),
+                                false,
+                            );
                         } else {
-                            BannerMessage {
-                                kind: BannerKind::Info,
-                                text: base_text,
-                                show_network_actions: false,
-                            }
-                        });
+                            view.set_banner(BannerKind::Info, base_text, false);
+                        }
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "failed to set lock screen wallpaper");
-                        view.banner = Some(BannerMessage {
-                            kind: BannerKind::Error,
-                            text: err.user_message(),
-                            show_network_actions: err.is_network_or_proxy(),
-                        });
+                        view.set_banner(
+                            BannerKind::Error,
+                            err.user_message(),
+                            err.is_network_or_proxy(),
+                        );
                     }
                 }
                 cx.notify();
@@ -392,11 +387,11 @@ impl MainWindow {
             WallpaperTarget::Span => "跨屏拼接".to_string(),
             WallpaperTarget::Monitor(id) => format!("显示器 {id}"),
         };
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: format!("正在下载并应用：{}...", item.title),
-            show_network_actions: false,
-        });
+        self.set_banner(
+            BannerKind::Info,
+            format!("正在下载并应用：{}...", item.title),
+            false,
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -432,32 +427,32 @@ impl MainWindow {
                     Ok(Some(persist_err)) => {
                         view.cache_stats = view.service.cache_stats();
                         if view.apply_seq.load(Ordering::Acquire) == seq {
-                            view.banner = Some(if let Some(err_msg) = persist_err {
-                                BannerMessage {
-                                    kind: BannerKind::Warning,
-                                    text: format!(
+                            if let Some(err_msg) = persist_err {
+                                view.set_banner(
+                                    BannerKind::Warning,
+                                    format!(
                                         "已应用壁纸：{}，但记录保存失败：{err_msg}",
                                         item.title
                                     ),
-                                    show_network_actions: false,
-                                }
+                                    false,
+                                );
                             } else {
-                                BannerMessage {
-                                    kind: BannerKind::Info,
-                                    text: format!("已应用壁纸：{}", item.title),
-                                    show_network_actions: false,
-                                }
-                            });
+                                view.set_banner(
+                                    BannerKind::Info,
+                                    format!("已应用壁纸：{}", item.title),
+                                    false,
+                                );
+                            }
                         }
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "failed to apply wallpaper");
                         if view.apply_seq.load(Ordering::Acquire) == seq {
-                            view.banner = Some(BannerMessage {
-                                kind: BannerKind::Error,
-                                text: err.user_message(),
-                                show_network_actions: err.is_network_or_proxy(),
-                            });
+                            view.set_banner(
+                                BannerKind::Error,
+                                err.user_message(),
+                                err.is_network_or_proxy(),
+                            );
                         }
                     }
                 }
@@ -478,24 +473,20 @@ impl MainWindow {
         let now_fav = match self.service.toggle_favorite(entry) {
             Ok(favorite) => favorite,
             Err(error) => {
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Error,
-                    text: error.user_message(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Error, error.user_message(), false);
                 cx.notify();
                 return;
             }
         };
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: if now_fav {
+        self.set_banner(
+            BannerKind::Info,
+            if now_fav {
                 format!("已收藏：{}", item.title)
             } else {
                 format!("已取消收藏：{}", item.title)
             },
-            show_network_actions: false,
-        });
+            false,
+        );
         self.notify_controller(AppCommand::SyncTray);
         cx.notify();
     }
@@ -508,11 +499,7 @@ impl MainWindow {
             .current
             .is_some_and(|current| current.entry.key == key);
         if let Err(error) = self.service.blacklist_key(key.to_string()) {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, error.user_message(), false);
             cx.notify();
             return;
         }
@@ -521,11 +508,7 @@ impl MainWindow {
         } else {
             self.notify_controller(AppCommand::SyncTray);
         }
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: "已拉黑该壁纸，后续将自动跳过".to_string(),
-            show_network_actions: false,
-        });
+        self.set_banner(BannerKind::Info, "已拉黑该壁纸，后续将自动跳过", false);
         cx.notify();
     }
 }

@@ -73,7 +73,7 @@ impl BingArchiveProvider {
     }
 
     pub fn clear_cache(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::lock_unpoisoned(&self.cache).clear();
     }
 
     fn build_entry(img: ArchiveImage) -> Option<ArchiveEntry> {
@@ -82,11 +82,7 @@ impl BingArchiveProvider {
         if trimmed_url.is_empty() && trimmed_base.is_empty() {
             return None;
         }
-        let safe_base = if trimmed_base.starts_with('/') && !trimmed_base.starts_with("//") {
-            trimmed_base
-        } else {
-            ""
-        };
+        let safe_base = crate::provider::bing::safe_bing_rel_path(trimmed_base);
         let raw_url = if trimmed_url.starts_with("https://") {
             trimmed_url.to_string()
         } else if let Some(joined) = crate::provider::join_origin_relative(BING_ORIGIN, trimmed_url)
@@ -113,16 +109,7 @@ impl BingArchiveProvider {
             (1920, 1080, raw_url.clone(), raw_url, None)
         };
 
-        let title = if !img.title.trim().is_empty() {
-            img.title.trim().to_string()
-        } else {
-            img.copyright
-                .split('(')
-                .next()
-                .unwrap_or("Bing 壁纸")
-                .trim()
-                .to_string()
-        };
+        let title = crate::provider::bing::bing_title(&img.title, &img.copyright);
         let search_text = format!("{title} {}", img.copyright).to_lowercase();
 
         let tail = extract_ohr_id(safe_base).unwrap_or(&img.enddate);
@@ -162,12 +149,7 @@ impl BingArchiveProvider {
         month: u32,
     ) -> Result<(Vec<ArchiveEntry>, bool), CoreError> {
         let month_key = format!("{year:04}-{month:02}");
-        if let Some(cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&month_key, Instant::now())
-        {
+        if let Some(cached) = crate::lock_unpoisoned(&self.cache).get(&month_key, Instant::now()) {
             return Ok((cached, true));
         }
 
@@ -201,11 +183,7 @@ impl BingArchiveProvider {
         entries.sort_by(|a, b| b.item.id.cmp(&a.item.id));
 
         if !entries.is_empty() {
-            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                month_key,
-                entries.clone(),
-                Instant::now(),
-            );
+            crate::lock_unpoisoned(&self.cache).insert(month_key, entries.clone(), Instant::now());
         }
         Ok((entries, false))
     }

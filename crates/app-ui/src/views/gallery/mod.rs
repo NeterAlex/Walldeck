@@ -1,0 +1,245 @@
+mod card;
+mod empty_state;
+mod footer;
+
+use std::rc::Rc;
+
+use gpui_kit::base::v_virtual_list;
+use gpui_kit::{
+    Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window,
+    div, px, size,
+};
+
+use crate::theme::FluentTokens;
+use crate::views::main_window::{MainWindow, NavTab};
+use crate::views::primitives::SIDEBAR_WIDTH_PX;
+
+use self::card::render_card;
+use self::empty_state::render_empty_state;
+use self::footer::render_footer_row;
+
+const PANEL_MARGIN_EXPANDED_PX: f32 = 8.0;
+const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
+const CONTENT_PADDING_PX: f32 = 32.0;
+const CARD_GAP_PX: f32 = 12.0;
+const MIN_CARD_WIDTH_PX: f32 = 260.0;
+pub(super) const FOOTER_ROW_HEIGHT_PX: f32 = 56.0;
+
+pub fn render_gallery(
+    view: &mut MainWindow,
+    window: &mut Window,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    let sidebar_w = if view.sidebar_collapsed {
+        0.0
+    } else {
+        SIDEBAR_WIDTH_PX
+    };
+    let panel_margin = if view.sidebar_collapsed {
+        PANEL_MARGIN_COLLAPSED_PX
+    } else {
+        PANEL_MARGIN_EXPANDED_PX
+    };
+    let available_w =
+        (f32::from(window.viewport_size().width) - sidebar_w - panel_margin - CONTENT_PADDING_PX)
+            .max(MIN_CARD_WIDTH_PX);
+    let cols = (((available_w + CARD_GAP_PX) / (MIN_CARD_WIDTH_PX + CARD_GAP_PX)).floor() as usize)
+        .clamp(1, 5);
+    let card_w =
+        ((available_w - CARD_GAP_PX * (cols as f32 - 1.0)) / cols as f32).max(MIN_CARD_WIDTH_PX);
+    let aspect = view.target_card_aspect();
+    let img_h = (card_w / aspect).round();
+
+    let tab = view.active_tab;
+    let items_rc = view.visible_items_rc();
+    if items_rc.is_empty() {
+        if view.is_loading_initial(tab) && tab.is_feed() {
+            return render_skeleton_grid(cols, img_h, tokens);
+        }
+        return render_empty_state(view, tokens, cx);
+    }
+
+    let row_h = img_h + CARD_GAP_PX;
+    let row_count = items_rc.len().div_ceil(cols);
+    let has_more = view.has_more_for(tab);
+    let is_loading_more = view.is_loading_more(tab);
+    let load_more_error = view.load_more_error(tab).map(str::to_string);
+    let show_footer = tab.is_feed() && tab != NavTab::Local;
+    let total_rows = row_count + usize::from(show_footer);
+    let total_item_count = items_rc.len();
+    let bing_is_searching = tab == NavTab::Bing && !view.active_search_term().trim().is_empty();
+    let bing_next_ym = (tab == NavTab::Bing)
+        .then(|| view.bing_next_archive_ym())
+        .flatten();
+
+    // Precompute row sizes for `v_virtual_list` (including trailing status/load-more row).
+    let mut sizes = Vec::with_capacity(total_rows);
+    sizes.resize(row_count, size(px(available_w), px(row_h)));
+    if show_footer {
+        sizes.push(size(px(available_w), px(FOOTER_ROW_HEIGHT_PX)));
+    }
+    let row_sizes = Rc::new(sizes);
+    let total_content_h = row_count as f32 * row_h
+        + if show_footer {
+            FOOTER_ROW_HEIGHT_PX
+        } else {
+            0.0
+        };
+
+    let scroll_handle = view.scroll_handle(tab);
+    let scroll_handle_for_closure = scroll_handle.clone();
+    let load_more_error_rc: Option<Rc<str>> = load_more_error.map(Rc::from);
+
+    let list_el = v_virtual_list(
+        cx.entity(),
+        "gallery-virtual-grid",
+        row_sizes,
+        move |this, range, window, cx| {
+            let base = scroll_handle_for_closure.base_handle();
+            let measured_vp_h = f32::from(base.bounds().size.height);
+            // `VirtualList::measure_item` probes `0..1` before first layout when bounds are zero;
+            // once laid out (`measured_vp_h > 0`), short viewports showing 1 row still load thumbs.
+            let is_measure_probe =
+                range.start == 0 && range.end == 1 && total_rows > 1 && measured_vp_h <= 0.0;
+            if !is_measure_probe && show_footer {
+                let offset_y = f32::from(base.offset().y);
+                let viewport_h = if measured_vp_h > 0.0 {
+                    measured_vp_h
+                } else {
+                    (f32::from(window.viewport_size().height) - 96.0).max(0.0)
+                };
+                let is_scrollable = viewport_h > 0.0 && total_content_h > viewport_h + 1.0;
+                let remaining_px = total_content_h - viewport_h + offset_y;
+                let trigger_px = (row_h * 1.5).max(280.0);
+                let near_end =
+                    range.end >= row_count || (is_scrollable && remaining_px <= trigger_px);
+                if near_end {
+                    this.queue_auto_load_more(tab, offset_y, is_scrollable, window, cx);
+                }
+            }
+
+            let stride = cols.max(1);
+            let mut rows = Vec::with_capacity(range.len());
+            for row_ix in range {
+                if row_ix >= row_count {
+                    rows.push(render_footer_row(
+                        tab,
+                        has_more,
+                        is_loading_more,
+                        load_more_error_rc.as_deref(),
+                        total_item_count,
+                        bing_is_searching,
+                        bing_next_ym,
+                        tokens,
+                        cx,
+                    ));
+                    continue;
+                }
+
+                let start = row_ix * cols;
+                let end = (start + cols).min(items_rc.len());
+                let slice = &items_rc[start..end];
+
+                // Lazily trigger L2 thumbnail loads ONLY for currently visible rows.
+                if !is_measure_probe {
+                    for item in slice {
+                        this.request_thumbnail_if_needed(item, cx);
+                    }
+                }
+
+                let mut row_div = div()
+                    .id(("gallery-row", row_ix))
+                    .w_full()
+                    .h(px(row_h))
+                    .pb(px(CARD_GAP_PX))
+                    .flex()
+                    .flex_row()
+                    .gap(px(CARD_GAP_PX));
+
+                for (offset, item) in slice.iter().enumerate() {
+                    let is_fav = this.is_favorite(&item.key);
+                    let is_current = this.is_current(&item.key);
+                    let is_lock_screen = this.is_lock_screen(&item.key);
+                    let history_idx = (tab == NavTab::History).then_some(start + offset);
+                    row_div = row_div.child(render_card(
+                        this,
+                        item,
+                        history_idx,
+                        card_w,
+                        img_h,
+                        is_fav,
+                        is_current,
+                        is_lock_screen,
+                        tokens,
+                        cx,
+                    ));
+                }
+                // Fill trailing empty slots so cards keep uniform widths.
+                for pad in slice.len()..cols {
+                    row_div =
+                        row_div.child(div().id(("gallery-pad", row_ix * stride + pad)).flex_1());
+                }
+
+                rows.push(row_div);
+            }
+            rows
+        },
+    )
+    .track_scroll(&scroll_handle)
+    .flex_1()
+    .size_full();
+
+    div()
+        .id("gallery-container")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px_4()
+        .pt_2()
+        .pb_3()
+        .child(list_el)
+        .into_any_element()
+}
+
+fn render_skeleton_grid(cols: usize, img_h: f32, tokens: FluentTokens) -> gpui_kit::AnyElement {
+    let rows = 2usize;
+    let stride = cols.max(1);
+    let mut grid = div()
+        .id("gallery-skeleton")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px_4()
+        .pt_2()
+        .pb_3()
+        .gap(px(CARD_GAP_PX));
+
+    for r in 0..rows {
+        let mut row = div()
+            .w_full()
+            .h(px(img_h))
+            .flex()
+            .flex_row()
+            .gap(px(CARD_GAP_PX));
+        for c in 0..cols {
+            row = row.child(
+                div()
+                    .id(("skeleton-card", r * stride + c))
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(12.0))
+                    .bg(tokens.segment_track)
+                    .border_1()
+                    .border_color(tokens.border),
+            );
+        }
+        grid = grid.child(row);
+    }
+
+    grid.into_any_element()
+}

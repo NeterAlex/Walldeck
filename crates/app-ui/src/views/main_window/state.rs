@@ -29,7 +29,6 @@ use crate::views::filters::FilterChipKind;
 use crate::views::settings::SettingsCategory;
 
 use super::BannerKind;
-use super::BannerMessage;
 use super::MainWindow;
 use super::NavTab;
 use super::VisibleItemsCache;
@@ -429,11 +428,11 @@ impl MainWindow {
         }
         bytes[bit] = if bytes[bit] == b'1' { b'0' } else { b'1' };
         if bytes == b"000" {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Warning,
-                text: "Wallhaven 分类至少需要保留 1 项".to_string(),
-                show_network_actions: false,
-            });
+            self.set_banner(
+                BannerKind::Warning,
+                "Wallhaven 分类至少需要保留 1 项",
+                false,
+            );
             cx.notify();
             return;
         }

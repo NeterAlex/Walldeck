@@ -1,4 +1,6 @@
 mod actions;
+mod archive_picker;
+mod banner;
 mod config_actions;
 mod feeds;
 mod sidebar;
@@ -45,6 +47,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::div;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::px;
 
 use crate::app_shell::AppCommand;
@@ -544,14 +547,30 @@ impl MainWindow {
 
         view.load_tab(NavTab::Bing, 1, false, cx);
         if view.service.is_storage_read_only_degraded() {
-            view.banner = Some(BannerMessage {
-                kind: BannerKind::Warning,
-                text: "配置或状态文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查文件权限后重启"
-                    .to_string(),
-                show_network_actions: false,
-            });
+            view.set_banner(
+                BannerKind::Warning,
+                "配置或状态文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查文件权限后重启",
+                false,
+            );
         }
         view
+    }
+
+    pub(super) fn set_banner(
+        &mut self,
+        kind: BannerKind,
+        text: impl Into<String>,
+        show_network_actions: bool,
+    ) {
+        self.banner = Some(BannerMessage {
+            kind,
+            text: text.into(),
+            show_network_actions,
+        });
+    }
+
+    pub(super) fn clear_banner(&mut self) {
+        self.banner = None;
     }
 
     pub fn sync_from_shared(&mut self, banner: Option<BannerMessage>, cx: &mut Context<Self>) {
@@ -692,11 +711,3 @@ impl Render for MainWindow {
         root
     }
 }
-
-pub(super) trait MainWhenExt: Sized {
-    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if cond { f(self) } else { self }
-    }
-}
-
-impl<T> MainWhenExt for T {}

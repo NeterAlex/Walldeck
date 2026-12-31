@@ -164,15 +164,14 @@ impl WallhavenProvider {
             headers.insert("X-API-Key", val);
         }
         let extra = (!headers.is_empty()).then_some(headers);
-        let body = crate::provider::fetch_bytes_with_backoff(
+        crate::provider::fetch_json_with_backoff(
             &self.net,
             url,
             extra,
             Some(&self.bucket),
             self.retry_policy,
         )
-        .await?;
-        serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
+        .await
     }
 
     async fn fetch_collections(

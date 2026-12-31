@@ -110,7 +110,7 @@ pub struct TtlCache<V> {
 
 impl<V: Clone> TtlCache<V> {
     pub fn new(max_entries: usize, ttl: Duration) -> Self {
-        let cap = NonZeroUsize::new(max_entries.max(1)).expect("non-zero");
+        let cap = NonZeroUsize::new(max_entries).unwrap_or(NonZeroUsize::MIN);
         Self {
             inner: LruCache::new(cap),
             ttl,

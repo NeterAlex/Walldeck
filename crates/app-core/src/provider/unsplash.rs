@@ -102,7 +102,7 @@ impl UnsplashProvider {
     }
 
     pub fn clear_cache(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::lock_unpoisoned(&self.cache).clear();
     }
 
     fn require_key(query: &FeedQuery) -> Result<&str, CoreError> {
@@ -174,15 +174,7 @@ impl UnsplashProvider {
     fn map_photos(photos: Vec<UnsplashPhoto>, query: &FeedQuery) -> Vec<WallpaperItem> {
         photos
             .into_iter()
-            .filter(|p| query.orientation.matches_dims(p.width, p.height))
-            .filter(|p| {
-                query.orientation.matches_min_dims(
-                    p.width,
-                    p.height,
-                    query.min_width,
-                    query.min_height,
-                )
-            })
+            .filter(|p| crate::provider::matches_query_dims(query, p.width, p.height))
             .map(|p| {
                 let title = p
                     .description
@@ -232,11 +224,8 @@ impl UnsplashProvider {
     ) -> Result<FeedPage, CoreError> {
         let api_key = Self::require_key(query)?;
         let cache_key = query.cache_key("unsplash");
-        if let Some(mut cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&cache_key, Instant::now())
+        if let Some(mut cached) =
+            crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now())
         {
             cached.from_cache = true;
             return Ok(cached);

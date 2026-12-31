@@ -159,19 +159,21 @@ impl AppState {
         });
     }
 
-    pub fn can_step_prev(&self) -> bool {
+    /// Returns the index in `history` targeted by stepping backward one entry.
+    pub fn prev_history_index(&self) -> Option<usize> {
         match self.history_cursor {
-            Some(index) => index + 1 < self.history.len(),
-            None => !self.history.is_empty(),
+            Some(index) if index + 1 < self.history.len() => Some(index + 1),
+            None if !self.history.is_empty() => Some(0),
+            _ => None,
         }
     }
 
+    pub fn can_step_prev(&self) -> bool {
+        self.prev_history_index().is_some()
+    }
+
     pub fn step_prev(&mut self) -> Option<HistoryRecord> {
-        let next_index = match self.history_cursor {
-            Some(index) if index + 1 < self.history.len() => index + 1,
-            None if !self.history.is_empty() => 0,
-            _ => return None,
-        };
+        let next_index = self.prev_history_index()?;
         let record = self.history.get(next_index)?.clone();
         self.history_cursor = Some(next_index);
         self.current = Some(record.clone());

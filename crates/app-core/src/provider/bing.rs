@@ -38,6 +38,28 @@ struct BingEntry {
     search_text: String,
 }
 
+pub(super) fn safe_bing_rel_path(raw: &str) -> &str {
+    if raw.starts_with('/') && !raw.starts_with("//") {
+        raw
+    } else {
+        ""
+    }
+}
+
+pub(super) fn bing_title(title: &str, copyright: &str) -> String {
+    let trimmed = title.trim();
+    if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else {
+        copyright
+            .split('(')
+            .next()
+            .unwrap_or("Bing 壁纸")
+            .trim()
+            .to_string()
+    }
+}
+
 #[derive(Clone)]
 pub struct BingProvider {
     net: NetRuntime,
@@ -65,21 +87,13 @@ impl BingProvider {
     }
 
     pub fn clear_cache(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::lock_unpoisoned(&self.cache).clear();
     }
 
     fn build_entry(&self, img: BingImage) -> BingEntry {
         let base = &self.base_url;
-        let urlbase = if img.urlbase.starts_with('/') && !img.urlbase.starts_with("//") {
-            img.urlbase.as_str()
-        } else {
-            ""
-        };
-        let rel_url = if img.url.starts_with('/') && !img.url.starts_with("//") {
-            img.url.as_str()
-        } else {
-            ""
-        };
+        let urlbase = safe_bing_rel_path(&img.urlbase);
+        let rel_url = safe_bing_rel_path(&img.url);
         let uhd_url = if !urlbase.is_empty() {
             format!("{base}{urlbase}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160")
         } else {
@@ -95,16 +109,7 @@ impl BingProvider {
         } else {
             format!("{base}{urlbase}_UHD.jpg&pid=hp&w=640&h=360")
         };
-        let title = if !img.title.trim().is_empty() {
-            img.title.trim().to_string()
-        } else {
-            img.copyright
-                .split('(')
-                .next()
-                .unwrap_or("Bing 壁纸")
-                .trim()
-                .to_string()
-        };
+        let title = bing_title(&img.title, &img.copyright);
         let search_text = format!("{title} {}", img.copyright).to_lowercase();
         let hsh_prefix: String = img.hsh.chars().take(8).collect();
         let id = format!("{}_{hsh_prefix}", img.startdate);
@@ -133,12 +138,7 @@ impl BingProvider {
 
     async fn fetch_entries(&self, idx: u32) -> Result<(Vec<BingEntry>, bool), CoreError> {
         let cache_key = format!("idx={idx}");
-        if let Some(cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&cache_key, Instant::now())
-        {
+        if let Some(cached) = crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now()) {
             return Ok((cached, true));
         }
 
@@ -156,11 +156,7 @@ impl BingProvider {
             .collect();
 
         if !entries.is_empty() {
-            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                cache_key,
-                entries.clone(),
-                Instant::now(),
-            );
+            crate::lock_unpoisoned(&self.cache).insert(cache_key, entries.clone(), Instant::now());
         }
         Ok((entries, false))
     }

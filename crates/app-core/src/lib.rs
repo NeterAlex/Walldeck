@@ -30,3 +30,8 @@ pub use theme_sync::{
 };
 
 pub use app_domain::AppError as CoreError;
+
+/// Acquires a mutex guard, recovering cleanly if a prior holder panicked.
+pub(crate) fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}

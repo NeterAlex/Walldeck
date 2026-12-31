@@ -10,7 +10,6 @@ use gpui_kit::Context;
 use crate::download::save_download_copy;
 
 use super::BannerKind;
-use super::BannerMessage;
 use super::MainWindow;
 use super::NavTab;
 
@@ -153,7 +152,7 @@ impl MainWindow {
             }
         }
         if !append {
-            self.banner = None;
+            self.clear_banner();
             self.scroll_handle(tab)
                 .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
         }
@@ -248,14 +247,14 @@ impl MainWindow {
                             state.load_more_error = Some(err.user_message());
                             state.auto_load_halted = true;
                         } else if is_active {
-                            view.banner = Some(BannerMessage {
-                                kind: BannerKind::Error,
-                                text: err.user_message(),
-                                show_network_actions: err.is_network_or_proxy()
+                            view.set_banner(
+                                BannerKind::Error,
+                                err.user_message(),
+                                err.is_network_or_proxy()
                                     || err.is_rate_limited()
                                     || (tab != NavTab::Local
                                         && !matches!(err, app_core::CoreError::ApiKeyRequired(_))),
-                            });
+                            );
                         }
                     }
                 }
@@ -316,11 +315,11 @@ impl MainWindow {
         let original_limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected_paths = snapshot.state.protected_paths();
         let service = self.service.clone();
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: format!("正在下载图片：{}...", item.title),
-            show_network_actions: false,
-        });
+        self.set_banner(
+            BannerKind::Info,
+            format!("正在下载图片：{}...", item.title),
+            false,
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -339,18 +338,18 @@ impl MainWindow {
 
             let _ = this.update(cx, |view, cx| {
                 view.downloads_in_flight.remove(&key);
-                view.banner = Some(match result {
-                    Ok(path) => BannerMessage {
-                        kind: BannerKind::Info,
-                        text: format!("图片已下载到：{}", path.display()),
-                        show_network_actions: false,
-                    },
-                    Err(error) => BannerMessage {
-                        kind: BannerKind::Error,
-                        text: format!("图片下载失败：{}", error.user_message()),
-                        show_network_actions: error.is_network_or_proxy(),
-                    },
-                });
+                match result {
+                    Ok(path) => view.set_banner(
+                        BannerKind::Info,
+                        format!("图片已下载到：{}", path.display()),
+                        false,
+                    ),
+                    Err(error) => view.set_banner(
+                        BannerKind::Error,
+                        format!("图片下载失败：{}", error.user_message()),
+                        error.is_network_or_proxy(),
+                    ),
+                }
                 cx.notify();
             });
         })

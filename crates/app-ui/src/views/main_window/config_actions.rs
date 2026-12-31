@@ -21,7 +21,6 @@ use crate::theme::apply_window_backdrop;
 use crate::theme::resolve_is_dark;
 
 use super::BannerKind;
-use super::BannerMessage;
 use super::MainWindow;
 use super::NavTab;
 
@@ -32,11 +31,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Err(error) = self.service.update_config_and_schedule(f) {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, error.user_message(), false);
             cx.notify();
             return false;
         }
@@ -104,11 +99,7 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Wallhaven);
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: "Wallhaven API Key 已保存".to_string(),
-            show_network_actions: false,
-        });
+        self.set_banner(BannerKind::Info, "Wallhaven API Key 已保存", false);
         cx.notify();
     }
 
@@ -119,11 +110,7 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Pexels);
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: "Pexels API Key 已保存".to_string(),
-            show_network_actions: false,
-        });
+        self.set_banner(BannerKind::Info, "Pexels API Key 已保存", false);
         cx.notify();
     }
 
@@ -134,11 +121,7 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Unsplash);
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: "Unsplash Access Key 已保存".to_string(),
-            show_network_actions: false,
-        });
+        self.set_banner(BannerKind::Info, "Unsplash Access Key 已保存", false);
         cx.notify();
     }
 
@@ -183,11 +166,11 @@ impl MainWindow {
         }
         bytes[index] = if bytes[index] == b'1' { b'0' } else { b'1' };
         if bytes == b"000" {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Warning,
-                text: "Wallhaven 分级至少需要保留 1 项".to_string(),
-                show_network_actions: false,
-            });
+            self.set_banner(
+                BannerKind::Warning,
+                "Wallhaven 分级至少需要保留 1 项",
+                false,
+            );
             cx.notify();
             return;
         }
@@ -204,56 +187,32 @@ impl MainWindow {
 
     pub(crate) fn remove_blacklist_key(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Err(error) = self.service.remove_blacklist(key) {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, error.user_message(), false);
         } else {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Info,
-                text: "已从黑名单恢复该壁纸".to_string(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Info, "已从黑名单恢复该壁纸", false);
         }
         cx.notify();
     }
 
     pub(crate) fn clear_blacklist(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self.service.clear_blacklist() {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, error.user_message(), false);
         } else {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Info,
-                text: "已清空黑名单".to_string(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Info, "已清空黑名单", false);
         }
         cx.notify();
     }
 
     pub(crate) fn open_dir(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         if let Err(error) = self.service.open_dir(path) {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, error.user_message(), false);
             cx.notify();
         }
     }
 
     pub(crate) fn reveal_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         if let Err(error) = self.service.reveal_file(path) {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, error.user_message(), false);
             cx.notify();
         }
     }
@@ -270,21 +229,13 @@ impl MainWindow {
         ) {
             return;
         }
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: "深浅色壁纸搜索偏好已保存".to_string(),
-            show_network_actions: false,
-        });
+        self.set_banner(BannerKind::Info, "深浅色壁纸搜索偏好已保存", false);
         cx.notify();
     }
 
     pub(crate) fn open_attribution_url(&mut self, url: &str, cx: &mut Context<Self>) {
         if let Err(err) = self.service.open_external_url(url) {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Warning,
-                text: err.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Warning, err.user_message(), false);
             cx.notify();
         }
     }
@@ -325,11 +276,7 @@ impl MainWindow {
                     }
                     Ok(None) => cx.notify(),
                     Err(error) => {
-                        view.banner = Some(BannerMessage {
-                            kind: BannerKind::Warning,
-                            text: error.user_message(),
-                            show_network_actions: false,
-                        });
+                        view.set_banner(BannerKind::Warning, error.user_message(), false);
                         cx.notify();
                     }
                 }
@@ -345,11 +292,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if !path.is_dir() {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Warning,
-                text: format!("目录不存在或无法访问：{raw}"),
-                show_network_actions: false,
-            });
+            self.set_banner(
+                BannerKind::Warning,
+                format!("目录不存在或无法访问：{raw}"),
+                false,
+            );
             cx.notify();
             return;
         }
@@ -360,21 +307,17 @@ impl MainWindow {
         }) {
             Ok(config) => self.service.set_local_folders(config.local_folder_paths),
             Err(error) => {
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Error,
-                    text: error.user_message(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Error, error.user_message(), false);
                 cx.notify();
                 return;
             }
         }
         self.invalidate_tab_pages(NavTab::Local);
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: format!("已添加本地图库目录：{raw}"),
-            show_network_actions: false,
-        });
+        self.set_banner(
+            BannerKind::Info,
+            format!("已添加本地图库目录：{raw}"),
+            false,
+        );
         cx.notify();
     }
 
@@ -384,11 +327,7 @@ impl MainWindow {
         }) {
             Ok(config) => self.service.set_local_folders(config.local_folder_paths),
             Err(error) => {
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Error,
-                    text: error.user_message(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Error, error.user_message(), false);
                 cx.notify();
                 return;
             }
@@ -406,11 +345,7 @@ impl MainWindow {
             let has_saved_url = !self.config_snapshot().custom_proxy_url.trim().is_empty();
             if has_saved_url {
                 if let Err(error) = self.service.apply_proxy_settings(ProxyMode::Custom, None) {
-                    self.banner = Some(BannerMessage {
-                        kind: BannerKind::Error,
-                        text: error.user_message(),
-                        show_network_actions: false,
-                    });
+                    self.set_banner(BannerKind::Error, error.user_message(), false);
                 } else {
                     self.notify_controller(AppCommand::ConfigChanged);
                 }
@@ -425,11 +360,7 @@ impl MainWindow {
                 self.notify_controller(AppCommand::ConfigChanged);
             }
             Err(error) => {
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Error,
-                    text: error.user_message(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Error, error.user_message(), false);
             }
         }
         cx.notify();
@@ -444,18 +375,10 @@ impl MainWindow {
             Ok(_) => {
                 self.proxy_mode_selection = ProxyMode::Custom;
                 self.notify_controller(AppCommand::ConfigChanged);
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Info,
-                    text: "代理设置已保存并立即生效".to_string(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Info, "代理设置已保存并立即生效", false);
             }
             Err(err) => {
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Error,
-                    text: err.user_message(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Error, err.user_message(), false);
             }
         }
         cx.notify();
@@ -482,23 +405,18 @@ impl MainWindow {
                 if !self.update_config(|c| c.autostart = enabled, cx) {
                     return;
                 }
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Info,
-                    text: if enabled {
+                self.set_banner(
+                    BannerKind::Info,
+                    if enabled {
                         "已开启开机自启"
                     } else {
                         "已关闭开机自启"
-                    }
-                    .to_string(),
-                    show_network_actions: false,
-                });
+                    },
+                    false,
+                );
             }
             Err(err) => {
-                self.banner = Some(BannerMessage {
-                    kind: BannerKind::Error,
-                    text: err.user_message(),
-                    show_network_actions: false,
-                });
+                self.set_banner(BannerKind::Error, err.user_message(), false);
             }
         }
         cx.notify();
@@ -516,21 +434,17 @@ impl MainWindow {
         });
         self.cache_stats = self.service.cache_stats();
         let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
-        self.banner = Some(BannerMessage {
-            kind: BannerKind::Info,
-            text: format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),
-            show_network_actions: false,
-        });
+        self.set_banner(
+            BannerKind::Info,
+            format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),
+            false,
+        );
         cx.notify();
     }
 
     pub(crate) fn open_logs_dir(&mut self, cx: &mut Context<Self>) {
         if let Err(err) = self.service.open_logs_dir() {
-            self.banner = Some(BannerMessage {
-                kind: BannerKind::Error,
-                text: err.user_message(),
-                show_network_actions: false,
-            });
+            self.set_banner(BannerKind::Error, err.user_message(), false);
             cx.notify();
         }
     }
