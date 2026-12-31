@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{
-    LPARAM, RECT, RPC_E_DISCONNECTED, RPC_S_SERVER_UNAVAILABLE, TRUE,
-};
+use windows::Win32::Foundation::{LPARAM, RECT, RPC_E_DISCONNECTED, TRUE};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
@@ -25,9 +23,12 @@ pub use app_domain::{MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTar
 use crate::PlatformError;
 use crate::util::{ComApartmentGuard, PwstrGuard, path_to_wide, to_wide, win32_err};
 
+// `windows 0.101.0` exposes `RPC_NT_SERVER_UNAVAILABLE`, not Win32 `RPC_S_SERVER_UNAVAILABLE` (1722).
+const HRESULT_RPC_S_SERVER_UNAVAILABLE: i32 = 0x8007_06BAu32 as i32;
+
 fn is_disconnected_err(err: &windows::core::Error) -> bool {
     let code = err.code().0;
-    code == RPC_E_DISCONNECTED.0 || code == RPC_S_SERVER_UNAVAILABLE.to_hresult().0
+    code == RPC_E_DISCONNECTED.0 || code == HRESULT_RPC_S_SERVER_UNAVAILABLE
 }
 
 fn wallpaper_fit_to_win32(fit: WallpaperFit) -> DESKTOP_WALLPAPER_POSITION {
