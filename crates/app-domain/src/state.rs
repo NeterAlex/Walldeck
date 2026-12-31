@@ -162,7 +162,7 @@ impl AppState {
     pub fn can_step_prev(&self) -> bool {
         match self.history_cursor {
             Some(index) => index + 1 < self.history.len(),
-            None => self.history.len() > 1,
+            None => !self.history.is_empty(),
         }
     }
 

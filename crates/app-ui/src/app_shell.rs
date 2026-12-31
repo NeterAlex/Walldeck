@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{ApplicationService, DiskCache, NetRuntime, ProxyConfig};
-use app_domain::{AppError, AppPaths, ConfigRepository as _, ThemeTone, WallpaperTarget};
+use app_domain::{AppError, AppPaths, ConfigRepository as _, ThemeTone};
 use app_platform::{
     DesktopWallpaperHost, TrayEvent, TrayHandle, TrayMenuState, hotkey_conflict_labels,
     spawn_theme_watcher,
@@ -25,6 +25,14 @@ use crate::views::{BannerKind, BannerMessage, MainWindow};
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
 const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
 
+struct ResetFlagOnDrop(Arc<AtomicBool>);
+
+impl Drop for ResetFlagOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppCommand {
     ShowWindow,
@@ -36,7 +44,7 @@ pub enum AppCommand {
     TogglePause,
     HotkeyConflicts(u8),
     ConfigChanged,
-    SystemThemeChanged,
+    SystemThemeChanged(bool),
     SyncTray,
     SchedulerTick,
     Quit,
@@ -93,7 +101,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
         disk_cache,
     )?);
 
-    let (cmd_tx, cmd_rx) = wake_channel::<AppCommand>();
+    let (cmd_tx, mut cmd_rx) = wake_channel::<AppCommand>();
     let tray_tx = cmd_tx.clone();
     let tray = Arc::new(TrayHandle::spawn(
         Some(TRAY_ICON_PNG.to_vec()),
@@ -109,14 +117,14 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                 TrayEvent::HotkeyConflicts(mask) => AppCommand::HotkeyConflicts(mask),
                 TrayEvent::Quit => AppCommand::Quit,
             };
-            tray_tx.send(command);
+            let _ = tray_tx.send(command);
         },
     )?);
     tray.update_state(tray_menu_state(&service));
 
     let theme_tx = cmd_tx.clone();
-    let _theme_watcher = spawn_theme_watcher(move |_is_light| {
-        theme_tx.send(AppCommand::SystemThemeChanged);
+    let _theme_watcher = spawn_theme_watcher(move |is_light| {
+        let _ = theme_tx.send(AppCommand::SystemThemeChanged(is_light));
     })
     .ok();
 
@@ -134,8 +142,10 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
 
             let slot: Arc<Mutex<Option<WindowSlot>>> = Arc::new(Mutex::new(None));
             let opening: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+            let action_busy: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
             {
                 let slot_on_close = slot.clone();
+                let opening_on_close = opening.clone();
                 let tray_on_close = tray_for_app.clone();
                 let service_on_close = service_for_app.clone();
                 cx.on_window_closed(move |cx, closed_id| {
@@ -153,9 +163,13 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                         drop(window_slot.l1_cache);
                         tracing::info!(dropped_entries = dropped, freed_mb = format!("{:.2}", freed as f64 / (1024.0 * 1024.0)), "Main window closed to tray; L1 cache cleared");
                         tray_on_close.update_state(tray_menu_state(&service_on_close));
+                        let opening_for_headless = opening_on_close.clone();
                         cx.spawn(async move |cx| {
                             cx.update(|cx| {
-                                if cx.windows().is_empty() && cx.graphical_environment().is_some() {
+                                if !opening_for_headless.load(Ordering::Acquire)
+                                    && cx.windows().is_empty()
+                                    && cx.graphical_environment().is_some()
+                                {
                                     let task = cx.request_windowing(WindowingRequest::Headless);
                                     task.detach();
                                 }
@@ -171,18 +185,21 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
             cx.spawn(async move |cx| {
                 loop {
                     cx.background_executor().timer(SCHEDULER_TICK_INTERVAL).await;
-                    tick_sender.send(AppCommand::SchedulerTick);
+                    if !tick_sender.send(AppCommand::SchedulerTick) {
+                        break;
+                    }
                 }
             }).detach();
 
             let slot_loop = slot.clone();
             let opening_loop = opening.clone();
+            let action_busy_loop = action_busy.clone();
             let service_loop = service_for_app.clone();
             let tray_loop = tray_for_app.clone();
             let command_tx_loop = command_tx_for_app.clone();
             let net_loop = net_for_quit.clone();
             cx.spawn(async move |cx| {
-                while let Some(command) = cmd_rx.next().await {
+                while let Some(command) = cmd_rx.recv().await {
                     match command {
                         AppCommand::ShowWindow => cx.update(|cx| {
                             open_or_focus_window(&slot_loop, &opening_loop, &service_loop, &command_tx_loop, cx);
@@ -190,9 +207,12 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                         AppCommand::ConfigChanged | AppCommand::SyncTray => {
                             tray_loop.update_state(tray_menu_state(&service_loop));
                         }
-                        AppCommand::SystemThemeChanged => {
+                        AppCommand::SystemThemeChanged(is_light) => {
                             let config = service_loop.snapshot().config;
-                            let is_dark = resolve_is_dark(config.theme_mode);
+                            let is_dark = match config.theme_mode {
+                                app_domain::ThemeMode::System => !is_light,
+                                other => resolve_is_dark(other),
+                            };
                             if config.theme_mode == app_domain::ThemeMode::System {
                                 cx.update(|cx| {
                                     apply_theme(config.theme_mode, cx);
@@ -201,9 +221,20 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                     }
                                 });
                             }
-                            if config.sync_wallpaper_with_theme {
-                                let banner = rotate(service_loop.clone(), tray_loop.clone(), Some(ThemeTone::from_is_light(!is_dark)), false, cx).await;
-                                notify_open_window(&slot_loop, Some(banner), cx);
+                            if config.sync_wallpaper_with_theme
+                                && !action_busy_loop.swap(true, Ordering::AcqRel)
+                            {
+                                let guard = ResetFlagOnDrop(action_busy_loop.clone());
+                                let service = service_loop.clone();
+                                let tray = tray_loop.clone();
+                                let slot = slot_loop.clone();
+                                let tone = ThemeTone::from_is_light(is_light);
+                                cx.spawn(async move |cx| {
+                                    let _guard = guard;
+                                    let banner = rotate(service, tray, Some(tone), false, cx).await;
+                                    notify_open_window(&slot, Some(banner), cx);
+                                })
+                                .detach();
                             }
                         }
                         AppCommand::TogglePause => {
@@ -329,43 +360,100 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             }
                         }
                         AppCommand::PrevWallpaper => {
-                            let banner = match service_loop.step_history(false) {
-                                Ok(Some(record)) => {
-                                    let service = service_loop.clone();
-                                    let path = record.local_path.clone();
-                                    let result = cx.background_executor().spawn(async move {
-                                        let fit = service.snapshot().config.default_fit;
-                                        service.apply_wallpaper(WallpaperTarget::All, &path, fit)
-                                    }).await;
-                                    match result {
-                                        Ok(()) => BannerMessage { kind: BannerKind::Info, text: format!("已切回上一张：{}", record.entry.title), show_network_actions: false },
-                                        Err(error) => BannerMessage { kind: BannerKind::Error, text: error.user_message(), show_network_actions: false },
-                                    }
-                                }
-                                Ok(None) => BannerMessage { kind: BannerKind::Warning, text: "没有更早的壁纸记录".to_string(), show_network_actions: false },
-                                Err(error) => BannerMessage { kind: BannerKind::Error, text: error.user_message(), show_network_actions: false },
-                            };
-                            tray_loop.update_state(tray_menu_state(&service_loop));
-                            notify_open_window(&slot_loop, Some(banner), cx);
+                            if action_busy_loop.swap(true, Ordering::AcqRel) {
+                                continue;
+                            }
+                            let guard = ResetFlagOnDrop(action_busy_loop.clone());
+                            let service = service_loop.clone();
+                            let tray = tray_loop.clone();
+                            let slot = slot_loop.clone();
+                            cx.spawn(async move |cx| {
+                                let _guard = guard;
+                                let service_for_task = service.clone();
+                                let result = cx
+                                    .background_executor()
+                                    .spawn(async move { service_for_task.apply_prev_history() })
+                                    .await;
+                                let banner = match result {
+                                    Ok(Some(record)) => BannerMessage {
+                                        kind: BannerKind::Info,
+                                        text: format!("已切回上一张：{}", record.entry.title),
+                                        show_network_actions: false,
+                                    },
+                                    Ok(None) => BannerMessage {
+                                        kind: BannerKind::Warning,
+                                        text: "没有更早的壁纸记录".to_string(),
+                                        show_network_actions: false,
+                                    },
+                                    Err(error) => BannerMessage {
+                                        kind: BannerKind::Error,
+                                        text: error.user_message(),
+                                        show_network_actions: false,
+                                    },
+                                };
+                                tray.update_state(tray_menu_state(&service));
+                                notify_open_window(&slot, Some(banner), cx);
+                            })
+                            .detach();
                         }
                         AppCommand::BlacklistCurrentAndNext => {
                             if let Some(current) = service_loop.snapshot().state.current
                                 && let Err(error) = service_loop.blacklist_key(current.entry.key)
                             {
-                                notify_open_window(&slot_loop, Some(BannerMessage { kind: BannerKind::Error, text: error.user_message(), show_network_actions: false }), cx);
+                                notify_open_window(
+                                    &slot_loop,
+                                    Some(BannerMessage {
+                                        kind: BannerKind::Error,
+                                        text: error.user_message(),
+                                        show_network_actions: false,
+                                    }),
+                                    cx,
+                                );
                                 continue;
                             }
-                            let banner = rotate(service_loop.clone(), tray_loop.clone(), None, false, cx).await;
-                            notify_open_window(&slot_loop, Some(banner), cx);
+                            if action_busy_loop.swap(true, Ordering::AcqRel) {
+                                continue;
+                            }
+                            let guard = ResetFlagOnDrop(action_busy_loop.clone());
+                            let service = service_loop.clone();
+                            let tray = tray_loop.clone();
+                            let slot = slot_loop.clone();
+                            cx.spawn(async move |cx| {
+                                let _guard = guard;
+                                let banner = rotate(service, tray, None, false, cx).await;
+                                notify_open_window(&slot, Some(banner), cx);
+                            })
+                            .detach();
                         }
                         AppCommand::NextWallpaper => {
-                            let banner = rotate(service_loop.clone(), tray_loop.clone(), None, false, cx).await;
-                            notify_open_window(&slot_loop, Some(banner), cx);
+                            if action_busy_loop.swap(true, Ordering::AcqRel) {
+                                continue;
+                            }
+                            let guard = ResetFlagOnDrop(action_busy_loop.clone());
+                            let service = service_loop.clone();
+                            let tray = tray_loop.clone();
+                            let slot = slot_loop.clone();
+                            cx.spawn(async move |cx| {
+                                let _guard = guard;
+                                let banner = rotate(service, tray, None, false, cx).await;
+                                notify_open_window(&slot, Some(banner), cx);
+                            })
+                            .detach();
                         }
                         AppCommand::SchedulerTick => {
-                            if service_loop.rotation_is_due(std::time::Instant::now()) {
-                                let banner = rotate(service_loop.clone(), tray_loop.clone(), None, true, cx).await;
-                                notify_open_window(&slot_loop, Some(banner), cx);
+                            if service_loop.rotation_is_due(std::time::Instant::now())
+                                && !action_busy_loop.swap(true, Ordering::AcqRel)
+                            {
+                                let guard = ResetFlagOnDrop(action_busy_loop.clone());
+                                let service = service_loop.clone();
+                                let tray = tray_loop.clone();
+                                let slot = slot_loop.clone();
+                                cx.spawn(async move |cx| {
+                                    let _guard = guard;
+                                    let banner = rotate(service, tray, None, true, cx).await;
+                                    notify_open_window(&slot, Some(banner), cx);
+                                })
+                                .detach();
                             }
                         }
                         AppCommand::Quit => {
@@ -413,7 +501,9 @@ async fn rotate(
             show_network_actions: false,
         },
         Err(error) => {
-            service.record_skipped_rotation();
+            if scheduled {
+                service.record_skipped_rotation();
+            }
             BannerMessage {
                 kind: BannerKind::Error,
                 text: error.user_message(),
@@ -483,8 +573,9 @@ fn open_or_focus_window(
             let built = std::rc::Rc::new(std::cell::RefCell::new(None));
             let built_for_closure = built.clone();
             let window_task = cx.open_window(options, move |window, cx| {
-                let view =
-                    cx.new(|cx| MainWindow::new(service, cache_for_view, Some(command_tx), window, cx));
+                let view = cx.new(|cx| {
+                    MainWindow::new(service, cache_for_view, Some(command_tx), window, cx)
+                });
                 *built_for_closure.borrow_mut() = Some(view.clone());
                 let root = cx.new(|cx| {
                     let mut root = gpui_kit::base::Root::new(view, window, cx);

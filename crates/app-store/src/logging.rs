@@ -58,31 +58,46 @@ fn log_file_path(dir: &Path, index: usize) -> PathBuf {
 
 impl RotatingInner {
     fn rotate(&mut self) -> io::Result<()> {
+        let active = log_file_path(&self.dir, 0);
+        // Drop current handle before renaming on Windows; if anything fails before
+        // we reopen, try to restore append access so logging never dies permanently.
         self.file.take();
-        // Remove oldest file if max_files >= 1.
+
         let oldest = log_file_path(&self.dir, self.max_files - 1);
-        if oldest.exists() {
-            let _ = fs::remove_file(&oldest);
+        if oldest.exists()
+            && let Err(err) = fs::remove_file(&oldest)
+        {
+            self.reopen_append(&active);
+            return Err(err);
         }
-        // Shift walldeck.(n-1).log -> walldeck.n.log.
+        // Shift walldeck.(max_files-2).log -> walldeck.(max_files-1).log down to walldeck.log -> walldeck.1.log.
         if self.max_files > 1 {
             for idx in (0..self.max_files - 1).rev() {
                 let src = log_file_path(&self.dir, idx);
                 let dst = log_file_path(&self.dir, idx + 1);
-                if src.exists() {
-                    let _ = fs::rename(&src, &dst);
+                if src.exists()
+                    && let Err(err) = fs::rename(&src, &dst)
+                {
+                    self.reopen_append(&active);
+                    return Err(err);
                 }
             }
         }
-        let active = log_file_path(&self.dir, 0);
         let file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
-            .open(active)?;
+            .open(&active)?;
         self.file = Some(file);
         self.current_len = 0;
         Ok(())
+    }
+
+    fn reopen_append(&mut self, active: &Path) {
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(active) {
+            self.current_len = file.metadata().map(|m| m.len()).unwrap_or(self.current_len);
+            self.file = Some(file);
+        }
     }
 }
 
@@ -90,12 +105,20 @@ impl Write for SizeRotatingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let incoming = buf.len() as u64;
-        if guard.current_len > 0 && guard.current_len + incoming > guard.max_bytes {
-            guard.rotate()?;
+        if guard.current_len > 0
+            && guard.current_len.saturating_add(incoming) > guard.max_bytes
+            && let Err(err) = guard.rotate()
+        {
+            // Keep writing to the active file if rotation failed temporarily (e.g. log viewer open).
+            if guard.file.is_none() {
+                let active = log_file_path(&guard.dir, 0);
+                guard.reopen_append(&active);
+            }
+            let _ = err;
         }
         if let Some(file) = guard.file.as_mut() {
             file.write_all(buf)?;
-            guard.current_len += incoming;
+            guard.current_len = guard.current_len.saturating_add(incoming);
         }
         Ok(buf.len())
     }
@@ -118,38 +141,47 @@ impl<'a> MakeWriter<'a> for SizeRotatingWriter {
 }
 
 /// Initializes process-wide tracing to a size- and count-capped rolling log file.
-/// Safe to call multiple times; subsequent calls are no-ops.
+/// Safe to call multiple times concurrently; subsequent calls are no-ops.
 pub fn init_logging(logs_dir: &Path) -> Result<(), StoreError> {
-    if LOGGER_INIT.get().is_some() {
-        return Ok(());
+    let mut init_err: Option<StoreError> = None;
+    LOGGER_INIT.get_or_init(|| {
+        let writer = match SizeRotatingWriter::new(
+            logs_dir.to_path_buf(),
+            DEFAULT_MAX_LOG_BYTES,
+            DEFAULT_MAX_LOG_FILES,
+        ) {
+            Ok(w) => w,
+            Err(source) => {
+                init_err = Some(StoreError::Io {
+                    path: logs_dir.display().to_string(),
+                    source,
+                });
+                return;
+            }
+        };
+
+        let max_level = if cfg!(debug_assertions) {
+            Level::DEBUG
+        } else {
+            Level::INFO
+        };
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(writer)
+            .with_ansi(false)
+            .with_target(true)
+            .with_max_level(max_level)
+            .finish();
+
+        if let Err(e) = tracing::subscriber::set_global_default(subscriber) {
+            // Another caller may have installed a subscriber in tests.
+            init_err = Some(StoreError::LoggerInit(e.to_string()));
+        }
+    });
+    match init_err {
+        Some(err) => Err(err),
+        None => Ok(()),
     }
-    let writer = SizeRotatingWriter::new(
-        logs_dir.to_path_buf(),
-        DEFAULT_MAX_LOG_BYTES,
-        DEFAULT_MAX_LOG_FILES,
-    )
-    .map_err(|source| StoreError::Io {
-        path: logs_dir.display().to_string(),
-        source,
-    })?;
-
-    let max_level = if cfg!(debug_assertions) {
-        Level::DEBUG
-    } else {
-        Level::INFO
-    };
-
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(writer)
-        .with_ansi(false)
-        .with_target(true)
-        .with_max_level(max_level)
-        .finish();
-
-    tracing::subscriber::set_global_default(subscriber)
-        .map_err(|e| StoreError::LoggerInit(e.to_string()))?;
-    let _ = LOGGER_INIT.set(());
-    Ok(())
 }
 
 /// Opens the log directory in Windows File Explorer.
@@ -187,10 +219,7 @@ mod tests {
         }
         writer.flush().unwrap();
 
-        let files: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect();
+        let files: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(Result::ok).collect();
         assert!(files.len() <= 3, "expected <= 3 files, got {}", files.len());
         for entry in files {
             let len = entry.metadata().unwrap().len();

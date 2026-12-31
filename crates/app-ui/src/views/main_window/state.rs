@@ -1,0 +1,703 @@
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use app_core::BING_ARCHIVE_MIN_YM;
+use app_core::WallpaperItem;
+use app_core::clamp_year_month;
+use app_core::matches_all_terms;
+use app_core::shift_year_month;
+use app_domain::AppConfig;
+use app_domain::AppPaths;
+use app_domain::AspectFilter;
+use app_domain::CollectionSortMode;
+use app_domain::ColorSwatch;
+use app_domain::LocalSortMode;
+use app_domain::MonitorInfo;
+use app_domain::OrientationFilter;
+use app_domain::ResolutionTier;
+use app_domain::UnsplashOrder;
+use app_domain::WallhavenTopRange;
+use app_domain::current_year_month;
+use gpui_kit::App;
+use gpui_kit::Context;
+use gpui_kit::Window;
+use gpui_kit::base::VirtualListScrollHandle;
+
+use crate::views::filters::CollectionSourceFilter;
+use crate::views::filters::FilterChipKind;
+use crate::views::settings::SettingsCategory;
+
+use super::BannerKind;
+use super::BannerMessage;
+use super::MainWindow;
+use super::NavTab;
+use super::VisibleItemsCache;
+
+impl MainWindow {
+    pub(crate) fn config_snapshot(&self) -> AppConfig {
+        self.service.snapshot().config
+    }
+
+    pub(crate) fn paths_snapshot(&self) -> AppPaths {
+        self.service.snapshot().paths
+    }
+
+    pub(crate) fn logs_dir(&self) -> PathBuf {
+        self.paths_snapshot().logs_dir
+    }
+
+    pub(crate) fn monitors_snapshot(&self) -> Vec<MonitorInfo> {
+        self.service.snapshot().monitors
+    }
+
+    pub(crate) fn target_card_aspect(&self) -> f32 {
+        let monitors = self.monitors_snapshot();
+        if let Some(primary) = monitors.iter().find(|m| m.is_primary).or(monitors.first())
+            && primary.height > 0
+        {
+            return (primary.width as f32 / primary.height as f32).clamp(1.2, 2.4);
+        }
+        16.0 / 9.0
+    }
+
+    pub(crate) fn l1_stats(&self, cx: &App) -> (usize, usize) {
+        let c = self.l1_cache.read(cx);
+        (c.entry_count(), c.total_bytes())
+    }
+
+    pub fn scroll_handle(&mut self, tab: NavTab) -> VirtualListScrollHandle {
+        self.scroll_handles
+            .entry(tab)
+            .or_insert_with(VirtualListScrollHandle::new)
+            .clone()
+    }
+
+    pub(crate) fn refresh_gallery_flags(&mut self) {
+        if let Some(flags) = self
+            .service
+            .gallery_state_flags_if_changed(self.cached_flags.rev)
+        {
+            self.cached_flags = flags;
+        }
+    }
+
+    pub(crate) fn is_favorite(&self, key: &str) -> bool {
+        self.cached_flags.favorite_keys.contains(key)
+    }
+
+    pub(crate) fn is_current(&self, key: &str) -> bool {
+        self.cached_flags.current_key.as_deref() == Some(key)
+    }
+
+    pub(crate) fn is_lock_screen(&self, key: &str) -> bool {
+        self.cached_flags.lock_screen_key.as_deref() == Some(key)
+    }
+
+    pub(crate) fn thumb_path(&self, key: &str) -> Option<&PathBuf> {
+        self.thumb_paths.get(key)
+    }
+
+    pub(crate) fn is_downloading(&self, key: &str) -> bool {
+        self.downloads_in_flight.contains(key)
+    }
+
+    pub(crate) fn is_loading_initial(&self, tab: NavTab) -> bool {
+        self.pagination.get(&tab).is_some_and(|p| p.loading_initial)
+    }
+
+    pub(crate) fn is_loading_more(&self, tab: NavTab) -> bool {
+        self.pagination.get(&tab).is_some_and(|p| p.loading_more)
+    }
+
+    pub(crate) fn load_more_error(&self, tab: NavTab) -> Option<&str> {
+        self.pagination
+            .get(&tab)
+            .and_then(|p| p.load_more_error.as_deref())
+    }
+
+    pub(crate) fn bing_next_archive_ym(&self) -> Option<(i32, u32)> {
+        if !self
+            .search_terms
+            .get(&NavTab::Bing)
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return None;
+        }
+        let cur = self
+            .pagination
+            .get(&NavTab::Bing)
+            .and_then(|p| p.bing_oldest_ym)
+            .unwrap_or((self.archive_year, self.archive_month));
+        if cur <= BING_ARCHIVE_MIN_YM {
+            return None;
+        }
+        let prev = shift_year_month(cur.0, cur.1, -1, current_year_month());
+        (prev != cur).then_some(prev)
+    }
+
+    pub(crate) fn has_more_for(&self, tab: NavTab) -> bool {
+        if tab == NavTab::Bing {
+            return self.bing_next_archive_ym().is_some();
+        }
+        self.pages.get(&tab).is_some_and(|(_, _, more)| *more)
+    }
+
+    pub(crate) fn active_search_term(&self) -> &str {
+        self.search_terms
+            .get(&self.active_tab)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub(crate) fn visible_items_rc(&mut self) -> Rc<Vec<WallpaperItem>> {
+        self.refresh_gallery_flags();
+        let tab = self.active_tab;
+        let query = self
+            .search_terms
+            .get(&tab)
+            .map(String::as_str)
+            .unwrap_or("");
+        if let Some(cache) = &self.cached_visible
+            && cache.tab == tab
+            && cache.pages_rev == self.pages_rev
+            && cache.flags_rev == self.cached_flags.rev
+            && cache.filter_rev == self.filter_rev
+            && cache.query.as_str() == query
+        {
+            return Rc::clone(&cache.items);
+        }
+        let built = Rc::new(self.compute_visible_items(tab, query));
+        self.cached_visible = Some(VisibleItemsCache {
+            tab,
+            pages_rev: self.pages_rev,
+            flags_rev: self.cached_flags.rev,
+            filter_rev: self.filter_rev,
+            query: query.to_string(),
+            items: Rc::clone(&built),
+        });
+        built
+    }
+
+    pub(super) fn compute_visible_items(&self, tab: NavTab, query: &str) -> Vec<WallpaperItem> {
+        match tab {
+            NavTab::Favorites | NavTab::History => {
+                let state = self.service.snapshot().state;
+                let (source_filter, res_tier, sort_mode) = if tab == NavTab::Favorites {
+                    (
+                        self.tab_filters.fav_source,
+                        self.tab_filters.fav_resolution,
+                        self.tab_filters.fav_sort,
+                    )
+                } else {
+                    (
+                        self.tab_filters.hist_source,
+                        self.tab_filters.hist_resolution,
+                        self.tab_filters.hist_sort,
+                    )
+                };
+                let (min_w, min_h) = res_tier.min_dims(None);
+                let mut items: Vec<WallpaperItem> = if tab == NavTab::Favorites {
+                    state
+                        .favorites
+                        .iter()
+                        .map(WallpaperItem::from_entry)
+                        .collect()
+                } else {
+                    state
+                        .history
+                        .iter()
+                        .map(|r| WallpaperItem::from_entry(&r.entry))
+                        .collect()
+                };
+                items.retain(|item| {
+                    if !source_filter.matches(&item.provider_id) {
+                        return false;
+                    }
+                    if !OrientationFilter::Any.matches_min_dims(
+                        item.width,
+                        item.height,
+                        min_w,
+                        min_h,
+                    ) {
+                        return false;
+                    }
+                    if !query.trim().is_empty() {
+                        let hay = format!(
+                            "{} {} {}",
+                            item.title,
+                            item.author_name.as_deref().unwrap_or(""),
+                            item.provider_id
+                        );
+                        if !matches_all_terms(&hay, query) {
+                            return false;
+                        }
+                    }
+                    true
+                });
+                if sort_mode == CollectionSortMode::Resolution {
+                    items.sort_by(|a, b| {
+                        let area_a = u64::from(a.width) * u64::from(a.height);
+                        let area_b = u64::from(b.width) * u64::from(b.height);
+                        area_b.cmp(&area_a)
+                    });
+                }
+                items
+            }
+            NavTab::Settings => Vec::new(),
+            feed_tab => self
+                .pages
+                .get(&feed_tab)
+                .map(|(items, _, _)| {
+                    items
+                        .iter()
+                        .filter(|i| !self.cached_flags.blacklist_keys.contains(&i.key))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn invalidate_tab_pages(&mut self, tab: NavTab) {
+        self.pages.remove(&tab);
+        self.pagination.remove(&tab);
+        self.pages_rev = self.pages_rev.wrapping_add(1);
+    }
+
+    pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        let prev = self.active_tab;
+        if prev != NavTab::Settings {
+            let cur = self.search_input.read(cx).value().to_string();
+            self.search_terms.insert(prev, cur);
+        }
+        self.active_tab = tab;
+        self.monitor_picker_item = None;
+        self.archive_picker = None;
+        self.filter_popover_open = false;
+        self.search_suggest_open = false;
+        self.close_preview(None, cx);
+        let next_term = self.search_terms.get(&tab).cloned().unwrap_or_default();
+        self.pending_search_sync = Some(next_term);
+        if tab == NavTab::Settings {
+            self.cache_stats = self.service.cache_stats();
+        } else if tab.is_feed() && !self.pages.contains_key(&tab) {
+            self.load_tab(tab, 1, false, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn switch_tab_with_window(
+        &mut self,
+        tab: NavTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = self.active_tab;
+        if prev != NavTab::Settings {
+            let cur = self.search_input.read(cx).value().to_string();
+            self.search_terms.insert(prev, cur);
+        }
+        self.active_tab = tab;
+        self.monitor_picker_item = None;
+        self.archive_picker = None;
+        self.filter_popover_open = false;
+        self.search_suggest_open = false;
+        self.pending_search_sync = None;
+        self.close_preview(Some(window), cx);
+        let next_term = self.search_terms.get(&tab).cloned().unwrap_or_default();
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(tab.search_placeholder(), window, cx);
+            if input.value().as_ref() != next_term.as_str() {
+                input.set_value(next_term, window, cx);
+            }
+        });
+        if tab == NavTab::Settings {
+            self.cache_stats = self.service.cache_stats();
+        } else if tab.is_feed() && !self.pages.contains_key(&tab) {
+            self.load_tab(tab, 1, false, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn schedule_local_feed_filter(&mut self, cx: &mut Context<Self>) {
+        self.local_filter_seq = self.local_filter_seq.wrapping_add(1);
+        let seq = self.local_filter_seq;
+        let tab = self.active_tab;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.local_filter_seq == seq && view.active_tab == tab {
+                    view.load_tab(tab, 1, false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn apply_search_suggestion(
+        &mut self,
+        term: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = term.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.search_suggest_open = false;
+        self.search_terms.insert(self.active_tab, trimmed.clone());
+        self.search_input.update(cx, |input, cx| {
+            input.set_value(trimmed.clone(), window, cx);
+        });
+        if self.active_tab.is_feed()
+            && let Err(error) = self.service.push_recent_search(&trimmed)
+        {
+            tracing::warn!(%error, "failed to persist recent search");
+        }
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn remove_recent_search(&mut self, term: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.remove_recent_search(term) {
+            tracing::warn!(%error, "failed to remove recent search");
+        }
+        let is_online = self.active_tab.is_online_tag_feed();
+        if !is_online && self.service.snapshot().state.recent_searches.is_empty() {
+            self.search_suggest_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.clear_recent_searches() {
+            tracing::warn!(%error, "failed to clear recent searches");
+        }
+        if !self.active_tab.is_online_tag_feed() {
+            self.search_suggest_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_search_and_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab;
+        self.search_terms.remove(&tab);
+        self.tab_filters.reset_tab(tab);
+        self.filter_rev = self.filter_rev.wrapping_add(1);
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_resolution_filter(
+        &mut self,
+        tab: NavTab,
+        tier: ResolutionTier,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            NavTab::Wallhaven => self.tab_filters.wh_resolution = tier,
+            NavTab::Pexels => self.tab_filters.px_resolution = tier,
+            NavTab::Unsplash => self.tab_filters.us_resolution = tier,
+            NavTab::Konachan => self.tab_filters.kc_resolution = tier,
+            NavTab::Local => self.tab_filters.local_resolution = tier,
+            NavTab::Favorites => self.tab_filters.fav_resolution = tier,
+            NavTab::History => self.tab_filters.hist_resolution = tier,
+            _ => return,
+        }
+        self.filter_rev = self.filter_rev.wrapping_add(1);
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_wh_aspect_filter(&mut self, aspect: AspectFilter, cx: &mut Context<Self>) {
+        self.tab_filters.wh_aspect = aspect;
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn toggle_wh_category_bit(&mut self, bit: usize, cx: &mut Context<Self>) {
+        if bit >= 3 {
+            return;
+        }
+        let mut bytes = self.tab_filters.wh_categories.clone().into_bytes();
+        if bytes.len() != 3 {
+            bytes = b"111".to_vec();
+        }
+        bytes[bit] = if bytes[bit] == b'1' { b'0' } else { b'1' };
+        if bytes == b"000" {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: "Wallhaven 分类至少需要保留 1 项".to_string(),
+                show_network_actions: false,
+            });
+            cx.notify();
+            return;
+        }
+        self.tab_filters.wh_categories = String::from_utf8(bytes).unwrap_or_else(|_| "111".into());
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_wh_top_range(&mut self, range: WallhavenTopRange, cx: &mut Context<Self>) {
+        self.tab_filters.wh_top_range = range;
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn toggle_color_filter(
+        &mut self,
+        tab: NavTab,
+        swatch: ColorSwatch,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if self.tab_filters.active_color(tab) == Some(swatch) {
+            None
+        } else {
+            Some(swatch)
+        };
+        self.tab_filters.set_color(tab, next);
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_orientation_filter(
+        &mut self,
+        tab: NavTab,
+        orientation: OrientationFilter,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            NavTab::Pexels => self.tab_filters.px_orientation = orientation,
+            NavTab::Unsplash => self.tab_filters.us_orientation = orientation,
+            NavTab::Konachan => self.tab_filters.kc_orientation = orientation,
+            NavTab::Local => self.tab_filters.local_orientation = orientation,
+            _ => return,
+        }
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_unsplash_order(&mut self, order: UnsplashOrder, cx: &mut Context<Self>) {
+        self.tab_filters.us_order = order;
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_local_folder_filter(
+        &mut self,
+        folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_filters.local_folder = folder;
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_local_sort_mode(&mut self, mode: LocalSortMode, cx: &mut Context<Self>) {
+        self.tab_filters.local_sort = mode;
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn set_collection_source_filter(
+        &mut self,
+        tab: NavTab,
+        source: CollectionSourceFilter,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            NavTab::Favorites => self.tab_filters.fav_source = source,
+            NavTab::History => self.tab_filters.hist_source = source,
+            _ => return,
+        }
+        self.filter_rev = self.filter_rev.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn set_collection_sort_mode(
+        &mut self,
+        tab: NavTab,
+        sort: CollectionSortMode,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            NavTab::Favorites => self.tab_filters.fav_sort = sort,
+            NavTab::History => self.tab_filters.hist_sort = sort,
+            _ => return,
+        }
+        self.filter_rev = self.filter_rev.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_filter_chip(
+        &mut self,
+        tab: NavTab,
+        kind: FilterChipKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_filters.remove_chip(tab, kind);
+        self.filter_rev = self.filter_rev.wrapping_add(1);
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn reset_tab_filters(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.tab_filters.reset_tab(tab);
+        self.filter_rev = self.filter_rev.wrapping_add(1);
+        self.reload_active_tab(cx);
+    }
+
+    pub(crate) fn open_settings_category(
+        &mut self,
+        category: SettingsCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab != NavTab::Settings {
+            let cur = self.search_input.read(cx).value().to_string();
+            self.search_terms.insert(self.active_tab, cur);
+        }
+        self.active_tab = NavTab::Settings;
+        self.settings_category = category;
+        self.monitor_picker_item = None;
+        self.archive_picker = None;
+        self.filter_popover_open = false;
+        self.search_suggest_open = false;
+        self.close_preview(None, cx);
+        self.settings_search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        if category == SettingsCategory::Storage {
+            self.cache_stats = self.service.cache_stats();
+        }
+        cx.notify();
+    }
+
+    pub fn set_settings_search_query(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_search_input.update(cx, |input, cx| {
+            input.set_value(query.to_string(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn reload_active_tab(&mut self, cx: &mut Context<Self>) {
+        self.thumb_failed.clear();
+        if self.active_tab.is_feed() {
+            self.load_tab(self.active_tab, 1, false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn load_next_page(&mut self, cx: &mut Context<Self>) {
+        self.load_next_page_for(self.active_tab, cx);
+    }
+
+    pub(crate) fn load_next_page_for(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        let state = self.pagination.entry(tab).or_default();
+        if state.loading_initial || state.loading_more {
+            return;
+        }
+        if tab == NavTab::Bing {
+            let Some(prev_ym) = self.bing_next_archive_ym() else {
+                if let Some((_, _, has_more)) = self.pages.get_mut(&NavTab::Bing) {
+                    *has_more = false;
+                }
+                return;
+            };
+            self.load_tab_with_ym(NavTab::Bing, 1, true, Some(prev_ym), cx);
+            return;
+        }
+        if let Some((_, page, true)) = self.pages.get(&tab) {
+            self.load_tab_with_ym(tab, *page + 1, true, None, cx);
+        }
+    }
+
+    pub(crate) fn retry_load_more(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        let state = self.pagination.entry(tab).or_default();
+        state.load_more_error = None;
+        state.auto_load_halted = false;
+        state.last_trigger_offset_y = None;
+        self.load_next_page_for(tab, cx);
+    }
+
+    pub(crate) fn queue_auto_load_more(
+        &mut self,
+        tab: NavTab,
+        offset_y: f32,
+        is_scrollable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !tab.is_feed() || tab == NavTab::Local || !self.has_more_for(tab) {
+            return;
+        }
+        let state = self.pagination.entry(tab).or_default();
+        if state.loading_initial
+            || state.loading_more
+            || state.load_more_error.is_some()
+            || state.auto_load_halted
+            || state.auto_load_queued
+        {
+            return;
+        }
+        if is_scrollable {
+            if offset_y >= -1.0 {
+                return;
+            }
+            if state
+                .last_trigger_offset_y
+                .is_some_and(|prev| (offset_y - prev).abs() < 4.0)
+            {
+                return;
+            }
+            state.last_trigger_offset_y = Some(offset_y);
+        } else if state.auto_fill_budget > 0 {
+            state.auto_fill_budget -= 1;
+        } else {
+            return;
+        }
+        state.auto_load_queued = true;
+        let queued_seq = self.tab_load_seq.get(&tab).copied().unwrap_or(0);
+        let entity = cx.entity().clone();
+        window.defer(cx, move |_, cx| {
+            entity.update(cx, |view, cx| {
+                let p = view.pagination.entry(tab).or_default();
+                p.auto_load_queued = false;
+                if view.active_tab == tab
+                    && view.tab_load_seq.get(&tab).copied().unwrap_or(0) == queued_seq
+                {
+                    view.load_next_page_for(tab, cx);
+                }
+            });
+        });
+    }
+
+    pub(crate) fn step_archive_month(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let max_ym = current_year_month();
+        let (year, month) = shift_year_month(self.archive_year, self.archive_month, delta, max_ym);
+        if (year, month) == (self.archive_year, self.archive_month) {
+            return;
+        }
+        self.set_archive_year_month(year, month, cx);
+    }
+
+    pub(crate) fn set_archive_year_month(&mut self, year: i32, month: u32, cx: &mut Context<Self>) {
+        let max_ym = current_year_month();
+        let (clamped_y, clamped_m) = clamp_year_month(year, month, max_ym);
+        self.archive_picker = None;
+        if (clamped_y, clamped_m) == (self.archive_year, self.archive_month)
+            && self.pages.contains_key(&NavTab::Bing)
+        {
+            cx.notify();
+            return;
+        }
+        self.archive_year = clamped_y;
+        self.archive_month = clamped_m;
+        self.invalidate_tab_pages(NavTab::Bing);
+        self.scroll_handle(NavTab::Bing)
+            .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+        self.load_tab(NavTab::Bing, 1, false, cx);
+    }
+}

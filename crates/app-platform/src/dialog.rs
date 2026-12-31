@@ -4,7 +4,6 @@ use std::thread;
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
@@ -13,23 +12,11 @@ use windows::Win32::UI::Shell::{
 use windows::core::w;
 
 use crate::PlatformError;
-
-struct ComApartmentGuard {
-    should_uninit: bool,
-}
-
-impl Drop for ComApartmentGuard {
-    fn drop(&mut self) {
-        if self.should_uninit {
-            unsafe {
-                CoUninitialize();
-            }
-        }
-    }
-}
+use crate::util::{ComApartmentGuard, PwstrGuard};
 
 /// Opens the native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`)
-/// on a dedicated STA thread so it never blocks or conflicts with the caller's COM mode.
+/// on a dedicated STA thread so it never conflicts with the caller's COM apartment mode.
+/// Callers must NOT run this synchronously on the UI thread that owns `owner_hwnd`.
 /// Returns `Ok(None)` when the user cancels the dialog.
 pub fn pick_folder_dialog(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, PlatformError> {
     thread::Builder::new()
@@ -48,17 +35,15 @@ fn pick_folder_on_sta(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, Plat
             message: hr.message(),
         });
     }
-    let _guard = ComApartmentGuard {
-        should_uninit: true,
-    };
+    let _guard = ComApartmentGuard;
 
     let dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.map_err(|err| {
-            PlatformError::Win32 {
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.map_err(
+            |err| PlatformError::Win32 {
                 context: "CoCreateInstance(FileOpenDialog)",
                 message: err.to_string(),
-            }
-        })?;
+            },
+        )?;
 
     unsafe {
         let mut options = dialog.GetOptions().map_err(|err| PlatformError::Win32 {
@@ -66,10 +51,12 @@ fn pick_folder_on_sta(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, Plat
             message: err.to_string(),
         })?;
         options |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
-        dialog.SetOptions(options).map_err(|err| PlatformError::Win32 {
-            context: "IFileOpenDialog::SetOptions",
-            message: err.to_string(),
-        })?;
+        dialog
+            .SetOptions(options)
+            .map_err(|err| PlatformError::Win32 {
+                context: "IFileOpenDialog::SetOptions",
+                message: err.to_string(),
+            })?;
         dialog
             .SetTitle(w!("选择本地壁纸目录"))
             .map_err(|err| PlatformError::Win32 {
@@ -94,17 +81,13 @@ fn pick_folder_on_sta(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, Plat
             context: "IFileOpenDialog::GetResult",
             message: err.to_string(),
         })?;
-        let raw_path = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(|err| PlatformError::Win32 {
+        let raw_path = PwstrGuard(item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|err| {
+            PlatformError::Win32 {
                 context: "IShellItem::GetDisplayName",
                 message: err.to_string(),
-            })?;
-        let path_string = raw_path.to_string().map_err(|err| PlatformError::Win32 {
-            context: "PWSTR::to_string",
-            message: err.to_string(),
-        });
-        CoTaskMemFree(Some(raw_path.as_ptr().cast()));
-        Ok(Some(PathBuf::from(path_string?)))
+            }
+        })?);
+        let path_string = raw_path.to_string_lossy();
+        Ok((!path_string.is_empty()).then(|| PathBuf::from(path_string)))
     }
 }

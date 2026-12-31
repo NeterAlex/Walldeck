@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
 use crate::provider::{BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
-use crate::CoreError;
 
 const DEFAULT_BING_BASE_URL: &str = "https://www.bing.com";
 const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
@@ -70,19 +70,30 @@ impl BingProvider {
 
     fn build_entry(&self, img: BingImage) -> BingEntry {
         let base = &self.base_url;
-        let uhd_url = format!(
-            "{base}{}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160",
-            img.urlbase
-        );
-        let fallback_url = if img.urlbase.is_empty() {
-            format!("{base}{}", img.url)
+        let urlbase = if img.urlbase.starts_with('/') && !img.urlbase.starts_with("//") {
+            img.urlbase.as_str()
         } else {
-            format!("{base}{}_1920x1080.jpg", img.urlbase)
+            ""
         };
-        let thumb_url = if img.urlbase.is_empty() {
+        let rel_url = if img.url.starts_with('/') && !img.url.starts_with("//") {
+            img.url.as_str()
+        } else {
+            ""
+        };
+        let uhd_url = if !urlbase.is_empty() {
+            format!("{base}{urlbase}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160")
+        } else {
+            crate::provider::join_origin_relative(base, rel_url).unwrap_or_default()
+        };
+        let fallback_url = if urlbase.is_empty() {
+            crate::provider::join_origin_relative(base, rel_url).unwrap_or_default()
+        } else {
+            format!("{base}{urlbase}_1920x1080.jpg")
+        };
+        let thumb_url = if urlbase.is_empty() {
             fallback_url.clone()
         } else {
-            format!("{base}{}_UHD.jpg&pid=hp&w=640&h=360", img.urlbase)
+            format!("{base}{urlbase}_UHD.jpg&pid=hp&w=640&h=360")
         };
         let title = if !img.title.trim().is_empty() {
             img.title.trim().to_string()
@@ -95,7 +106,8 @@ impl BingProvider {
                 .to_string()
         };
         let search_text = format!("{title} {}", img.copyright).to_lowercase();
-        let id = format!("{}_{}", img.startdate, &img.hsh[..img.hsh.len().min(8)]);
+        let hsh_prefix: String = img.hsh.chars().take(8).collect();
+        let id = format!("{}_{hsh_prefix}", img.startdate);
         BingEntry {
             item: WallpaperItem {
                 key: format!("bing:{id}"),
@@ -144,10 +156,11 @@ impl BingProvider {
             .collect();
 
         if !entries.is_empty() {
-            self.cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(cache_key, entries.clone(), Instant::now());
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                cache_key,
+                entries.clone(),
+                Instant::now(),
+            );
         }
         Ok((entries, false))
     }

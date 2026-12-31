@@ -1,36 +1,92 @@
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
 pub use app_domain::ProxyConfig;
 use app_domain::ProxyMode;
 use reqwest::header::HeaderMap;
-use reqwest::{Client, Proxy, StatusCode};
+use reqwest::redirect::Policy;
+use reqwest::{Client, Proxy, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tokio::runtime::{Builder, Handle};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::CoreError;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_TRACKING_BYTES: u64 = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 10;
+const DOWNLOAD_CHANNEL_DEPTH: usize = 8;
 const USER_AGENT: &str = concat!(
     "Walldeck/",
     env!("CARGO_PKG_VERSION"),
     " (Windows 11; Desktop Wallpaper Client)"
 );
+static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Builds a `reqwest::Client` using Windows SChannel (`native-tls`) and the
+fn validate_proxy_url(raw: &str) -> Result<&str, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidProxy(
+            "自定义代理地址不能为空".to_string(),
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| CoreError::InvalidProxy(format!("无法解析代理地址：{e}")))?;
+    match parsed.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => Ok(trimmed),
+        scheme => Err(CoreError::InvalidProxy(format!(
+            "不支持的代理协议：{scheme}（仅支持 http/https/socks5/socks5h）"
+        ))),
+    }
+}
+
+fn origin_tuple(url: &Url) -> Option<(&str, &str, Option<u16>)> {
+    Some((url.scheme(), url.host_str()?, url.port_or_known_default()))
+}
+
+fn safe_redirect_policy(block_cross_origin: bool) -> Policy {
+    Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let Some(prev) = attempt.previous().last() else {
+            return attempt.follow();
+        };
+        let next = attempt.url();
+        if !matches!(next.scheme(), "http" | "https") {
+            return attempt.error("redirect to unsupported URL scheme blocked");
+        }
+        if prev.scheme() == "https" && next.scheme() == "http" {
+            return attempt.error("HTTPS-to-HTTP redirect downgrade blocked");
+        }
+        if block_cross_origin && origin_tuple(prev) != origin_tuple(next) {
+            return attempt.error("cross-origin redirect blocked for authenticated request");
+        }
+        attempt.follow()
+    })
+}
+
+/// Builds a `reqwest::Client` using TLS 1.2+, strict redirect policy, and the
 /// configured proxy mode (`system-proxy`, direct, or explicit custom URL).
-pub fn build_reqwest_client(proxy: &ProxyConfig, timeout: Duration) -> Result<Client, CoreError> {
+fn build_reqwest_client_inner(
+    proxy: &ProxyConfig,
+    timeout: Duration,
+    block_cross_origin: bool,
+) -> Result<Client, CoreError> {
     let mut builder = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
-        .timeout(timeout);
+        .timeout(timeout)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(safe_redirect_policy(block_cross_origin));
 
     match proxy.mode {
         ProxyMode::System => {
@@ -40,12 +96,7 @@ pub fn build_reqwest_client(proxy: &ProxyConfig, timeout: Duration) -> Result<Cl
             builder = builder.no_proxy();
         }
         ProxyMode::Custom => {
-            let trimmed = proxy.custom_url.trim();
-            if trimmed.is_empty() {
-                return Err(CoreError::InvalidProxy(
-                    "自定义代理地址不能为空".to_string(),
-                ));
-            }
+            let trimmed = validate_proxy_url(&proxy.custom_url)?;
             let p = Proxy::all(trimmed)
                 .map_err(|e| CoreError::InvalidProxy(format!("无法解析代理地址：{e}")))?;
             builder = builder.no_proxy().proxy(p);
@@ -57,6 +108,25 @@ pub fn build_reqwest_client(proxy: &ProxyConfig, timeout: Duration) -> Result<Cl
         .map_err(|e| CoreError::Network(e.to_string()))
 }
 
+pub fn build_reqwest_client(proxy: &ProxyConfig, timeout: Duration) -> Result<Client, CoreError> {
+    build_reqwest_client_inner(proxy, timeout, false)
+}
+
+#[derive(Clone)]
+struct HttpClients {
+    general: Client,
+    strict_auth: Client,
+}
+
+impl HttpClients {
+    fn build(proxy: &ProxyConfig, timeout: Duration) -> Result<Self, CoreError> {
+        Ok(Self {
+            general: build_reqwest_client_inner(proxy, timeout, false)?,
+            strict_auth: build_reqwest_client_inner(proxy, timeout, true)?,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct RawHttpResponse {
     pub status: StatusCode,
@@ -65,19 +135,21 @@ pub struct RawHttpResponse {
 }
 
 /// Single-threaded Tokio runtime dedicated exclusively to HTTP requests via `reqwest`.
-/// Disk I/O and image decoding stay on GPUI's `BackgroundExecutor`.
+/// Disk writes are offloaded to a dedicated writer thread so `walldeck-net` never blocks.
 #[derive(Clone)]
 pub struct NetRuntime {
     handle: Handle,
-    client: Arc<RwLock<Client>>,
+    thread_id: ThreadId,
+    clients: Arc<RwLock<HttpClients>>,
     shutdown: Arc<RwLock<Option<oneshot::Sender<()>>>>,
     thread: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
 
 impl NetRuntime {
     pub fn spawn(proxy: &ProxyConfig) -> Result<Self, CoreError> {
-        let client = build_reqwest_client(proxy, DEFAULT_REQUEST_TIMEOUT)?;
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<Handle, CoreError>>(1);
+        let clients = HttpClients::build(proxy, DEFAULT_REQUEST_TIMEOUT)?;
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::sync_channel::<Result<(Handle, ThreadId), CoreError>>(1);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         let thread = thread::Builder::new()
@@ -92,34 +164,57 @@ impl NetRuntime {
                         return;
                     }
                 };
-                let _ = ready_tx.send(Ok(rt.handle().clone()));
+                let _ = ready_tx.send(Ok((rt.handle().clone(), thread::current().id())));
                 rt.block_on(async move {
                     let _ = shutdown_rx.await;
                 });
             })?;
 
-        let handle = ready_rx.recv().map_err(|_| CoreError::RuntimeStopped)??;
+        let (handle, thread_id) = ready_rx.recv().map_err(|_| CoreError::RuntimeStopped)??;
 
         Ok(Self {
             handle,
-            client: Arc::new(RwLock::new(client)),
+            thread_id,
+            clients: Arc::new(RwLock::new(clients)),
             shutdown: Arc::new(RwLock::new(Some(shutdown_tx))),
             thread: Arc::new(RwLock::new(Some(thread))),
         })
     }
 
     pub fn client(&self) -> Client {
-        self.client
+        self.clients
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .general
             .clone()
     }
 
+    fn client_for(&self, has_auth_headers: bool) -> Client {
+        let guard = self.clients.read().unwrap_or_else(|e| e.into_inner());
+        if has_auth_headers {
+            guard.strict_auth.clone()
+        } else {
+            guard.general.clone()
+        }
+    }
+
+    /// Builds and validates new HTTP clients before committing the swap.
+    pub fn prepare_proxy(proxy: &ProxyConfig) -> Result<PreparedProxyClients, CoreError> {
+        Ok(PreparedProxyClients(HttpClients::build(
+            proxy,
+            DEFAULT_REQUEST_TIMEOUT,
+        )?))
+    }
+
+    pub fn install_prepared_proxy(&self, prepared: PreparedProxyClients, mode: ProxyMode) {
+        let mut guard = self.clients.write().unwrap_or_else(|e| e.into_inner());
+        *guard = prepared.0;
+        tracing::info!(?mode, "reloaded HTTP client proxy settings");
+    }
+
     pub fn reload_proxy(&self, proxy: &ProxyConfig) -> Result<(), CoreError> {
-        let next = build_reqwest_client(proxy, DEFAULT_REQUEST_TIMEOUT)?;
-        let mut guard = self.client.write().unwrap_or_else(|e| e.into_inner());
-        *guard = next;
-        tracing::info!(mode = ?proxy.mode, "reloaded HTTP client proxy settings");
+        let prepared = Self::prepare_proxy(proxy)?;
+        self.install_prepared_proxy(prepared, proxy.mode);
         Ok(())
     }
 
@@ -130,6 +225,11 @@ impl NetRuntime {
         F: std::future::Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
+        if thread::current().id() == self.thread_id {
+            return Err(CoreError::Network(
+                "internal error: block_on called on walldeck-net runtime thread".to_string(),
+            ));
+        }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.handle.spawn(async move {
             let _ = tx.send(fut.await);
@@ -150,11 +250,13 @@ impl NetRuntime {
         {
             let _ = tx.send(());
         }
-        if let Some(handle) = self
+        let handle = self
             .thread
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
+            .take();
+        if let Some(handle) = handle
+            && handle.thread().id() != thread::current().id()
         {
             let _ = handle.join();
         }
@@ -165,16 +267,31 @@ impl NetRuntime {
         url: &str,
         extra_headers: Option<HeaderMap>,
     ) -> Result<RawHttpResponse, CoreError> {
-        let mut req = self.client().get(url);
+        self.get_raw_limited(url, extra_headers, MAX_JSON_BYTES)
+            .await
+    }
+
+    pub async fn get_raw_limited(
+        &self,
+        url: &str,
+        extra_headers: Option<HeaderMap>,
+        max_bytes: u64,
+    ) -> Result<RawHttpResponse, CoreError> {
+        let has_auth_headers = extra_headers.as_ref().is_some_and(|h| !h.is_empty());
+        let mut req = self.client_for(has_auth_headers).get(url);
         if let Some(headers) = extra_headers {
             req = req.headers(headers);
         }
         let mut resp = req.send().await.map_err(map_reqwest_err)?;
+        if resp.content_length().is_some_and(|len| len > max_bytes) {
+            return Err(CoreError::Decode("response exceeded max size limit".into()));
+        }
         let status = resp.status();
         let headers = resp.headers().clone();
         let mut body = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
-            if body.len() as u64 + chunk.len() as u64 > MAX_DOWNLOAD_BYTES {
+            let next_len = (body.len() as u64).saturating_add(chunk.len() as u64);
+            if next_len > max_bytes {
                 return Err(CoreError::Decode("response exceeded max size limit".into()));
             }
             body.extend_from_slice(&chunk);
@@ -206,8 +323,9 @@ impl NetRuntime {
     pub async fn download_to_file(&self, url: &str, dest: &Path) -> Result<u64, CoreError> {
         let parent = dest
             .parent()
-            .ok_or_else(|| CoreError::Decode("destination path has no parent".into()))?;
-        fs::create_dir_all(parent)?;
+            .ok_or_else(|| CoreError::Decode("destination path has no parent".into()))?
+            .to_path_buf();
+        let dest_path = dest.to_path_buf();
 
         let mut resp = self
             .client()
@@ -217,54 +335,84 @@ impl NetRuntime {
             .map_err(map_reqwest_err)?;
         let status = resp.status();
         if !status.is_success() {
+            tracing::debug!(status = status.as_u16(), url = %url, "download HTTP error");
             return Err(CoreError::HttpStatus {
                 status: status.as_u16(),
-                message: format!("download failed for {url}"),
+                message: "壁纸文件下载失败".to_string(),
             });
         }
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_DOWNLOAD_BYTES)
+        {
+            return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
+        }
 
-        let file_name = dest
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("download");
+        let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(
-            ".{file_name}.dl.{}.{}",
+            ".dl.{}.{seq}.{}.tmp",
             std::process::id(),
             crate::cache::stable_hash_hex(url)
         ));
 
-        let mut written = 0u64;
-        let write_res: Result<(), CoreError> = async {
-            let mut file = File::create(&tmp)?;
-            while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
-                written += chunk.len() as u64;
-                if written > MAX_DOWNLOAD_BYTES {
-                    return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
+        let (chunk_tx, mut chunk_rx) = mpsc::channel::<Vec<u8>>(DOWNLOAD_CHANNEL_DEPTH);
+        let (done_tx, done_rx) = oneshot::channel::<Result<u64, CoreError>>();
+
+        let tmp_writer = tmp.clone();
+        thread::Builder::new()
+            .name("walldeck-dl-writer".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<u64, CoreError> {
+                    fs::create_dir_all(&parent)?;
+                    let mut file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&tmp_writer)?;
+                    let mut written = 0u64;
+                    while let Some(chunk) = chunk_rx.blocking_recv() {
+                        written = written.saturating_add(chunk.len() as u64);
+                        if written > MAX_DOWNLOAD_BYTES {
+                            return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
+                        }
+                        file.write_all(&chunk)?;
+                    }
+                    if written == 0 {
+                        return Err(CoreError::Decode("empty image body".into()));
+                    }
+                    file.flush()?;
+                    file.sync_all()?;
+                    drop(file);
+                    fs::rename(&tmp_writer, &dest_path)?;
+                    Ok(written)
+                })();
+                if res.is_err() {
+                    let _ = fs::remove_file(&tmp_writer);
                 }
-                file.write_all(&chunk)?;
+                let _ = done_tx.send(res);
+            })?;
+
+        let mut received = 0u64;
+        while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
+            received = received.saturating_add(chunk.len() as u64);
+            if received > MAX_DOWNLOAD_BYTES {
+                drop(chunk_tx);
+                let _ = done_rx.await;
+                return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
             }
-            if written == 0 {
-                return Err(CoreError::Decode("empty image body".into()));
+            if chunk_tx.send(chunk.to_vec()).await.is_err() {
+                break;
             }
-            file.flush()?;
-            file.sync_all()?;
-            Ok(())
         }
-        .await;
+        drop(chunk_tx);
 
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
-
-        if let Err(err) = fs::rename(&tmp, dest) {
-            let _ = fs::remove_file(&tmp);
-            return Err(CoreError::Io(err));
-        }
-
-        Ok(written)
+        done_rx
+            .await
+            .map_err(|_| CoreError::Network("下载写入线程意外终止".to_string()))?
     }
 }
+
+/// Pre-validated HTTP clients ready for atomic installation into `NetRuntime`.
+pub struct PreparedProxyClients(HttpClients);
 
 fn map_reqwest_err(err: reqwest::Error) -> CoreError {
     if err.is_timeout() {

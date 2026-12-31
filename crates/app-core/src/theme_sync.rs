@@ -1,68 +1,49 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+pub use app_domain::ThemeTone;
+use image::ImageReader;
 use image::imageops::FilterType;
 
 use crate::model::WallpaperItem;
 
-/// Desired wallpaper brightness tone derived from Windows system light/dark mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeTone {
-    Light,
-    Dark,
-}
+const MAX_TONE_PROBES: usize = 24;
 
-impl ThemeTone {
-    pub fn from_is_light(is_light: bool) -> Self {
-        if is_light { Self::Light } else { Self::Dark }
+/// Returns the effective search keyword bias for theme-linked rotation, falling
+/// back to built-in bright/dark keywords when custom keywords are empty.
+pub fn effective_theme_keyword<'a>(
+    tone: ThemeTone,
+    custom_light: &'a str,
+    custom_dark: &'a str,
+) -> &'a str {
+    let custom = tone.effective_keyword(custom_light, custom_dark).trim();
+    if !custom.is_empty() {
+        return custom;
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Light => "浅色",
-            Self::Dark => "深色",
-        }
-    }
-
-    /// Returns the effective search keyword bias for theme-linked rotation.
-    pub fn effective_keyword<'a>(
-        self,
-        custom_light: &'a str,
-        custom_dark: &'a str,
-    ) -> &'a str {
-        match self {
-            Self::Light => {
-                let k = custom_light.trim();
-                if k.is_empty() {
-                    "bright minimal daylight"
-                } else {
-                    k
-                }
-            }
-            Self::Dark => {
-                let k = custom_dark.trim();
-                if k.is_empty() {
-                    "dark moody night"
-                } else {
-                    k
-                }
-            }
-        }
+    match tone {
+        ThemeTone::Light => "bright minimal daylight",
+        ThemeTone::Dark => "dark moody night",
     }
 }
 
-/// Computes normalized Rec. 709 mean luminance in `0.0..=1.0` by downscaling
-/// to `32x32` first for minimal CPU and memory usage.
+/// Computes normalized Rec. 709 mean luminance in `0.0..=1.0` using magic-byte
+/// format sniffing and explicit decode limits, downscaling to `32x32` first.
 pub fn mean_luminance_from_file(path: &Path) -> Option<f32> {
-    let img = image::open(path).ok()?;
+    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let small = img.resize_exact(32, 32, FilterType::Nearest).to_rgb8();
     let pixels = small.pixels();
     let mut sum = 0.0f64;
     let mut count = 0u64;
     for p in pixels {
-        let r = p[0] as f64 / 255.0;
-        let g = p[1] as f64 / 255.0;
-        let b = p[2] as f64 / 255.0;
+        let r = f64::from(p[0]) / 255.0;
+        let g = f64::from(p[1]) / 255.0;
+        let b = f64::from(p[2]) / 255.0;
         sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
         count += 1;
     }
@@ -80,8 +61,8 @@ pub fn luminance_matches_tone(luminance: f32, tone: ThemeTone) -> bool {
     }
 }
 
-/// Picks a candidate matching the desired `ThemeTone` using a caller-provided
-/// luminance probe, falling back gracefully to any eligible candidate.
+/// Picks a candidate matching the desired `ThemeTone`, rotating from `cursor_seed`
+/// and stopping at the first match (capped at `MAX_TONE_PROBES` probes).
 pub fn pick_candidate_for_tone<'a>(
     candidates: &'a [WallpaperItem],
     blacklist: &HashSet<String>,
@@ -105,16 +86,15 @@ pub fn pick_candidate_for_tone<'a>(
     if pool.is_empty() {
         return None;
     }
-    let matched: Vec<&WallpaperItem> = pool
-        .iter()
-        .copied()
-        .filter(|item| probe_luminance(item).is_some_and(|lum| luminance_matches_tone(lum, tone)))
-        .collect();
-    if !matched.is_empty() {
-        Some(matched[cursor_seed % matched.len()])
-    } else {
-        Some(pool[cursor_seed % pool.len()])
+    let start = cursor_seed % pool.len();
+    let probe_count = pool.len().min(MAX_TONE_PROBES);
+    for offset in 0..probe_count {
+        let item = pool[(start + offset) % pool.len()];
+        if probe_luminance(item).is_some_and(|lum| luminance_matches_tone(lum, tone)) {
+            return Some(item);
+        }
     }
+    Some(pool[start])
 }
 
 #[cfg(test)]

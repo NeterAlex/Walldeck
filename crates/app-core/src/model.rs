@@ -107,7 +107,7 @@ impl WallpaperItem {
 }
 
 pub fn infer_ext_from_url(url: &str) -> Option<&'static str> {
-    let base = url.split('?').next().unwrap_or(url);
+    let base = url.split(['?', '#']).next().unwrap_or(url);
     let lower = base.to_ascii_lowercase();
     if lower.ends_with(".png") {
         Some("png")
@@ -120,7 +120,7 @@ pub fn infer_ext_from_url(url: &str) -> Option<&'static str> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FeedQuery {
     pub keyword: String,
     pub page: u32,
@@ -142,6 +142,38 @@ pub struct FeedQuery {
     pub theme_tone: Option<ThemeTone>,
     pub archive_year: Option<i32>,
     pub archive_month: Option<u32>,
+}
+
+impl std::fmt::Debug for FeedQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_key = self
+            .api_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .map(|_| "[REDACTED]");
+        f.debug_struct("FeedQuery")
+            .field("keyword", &self.keyword)
+            .field("page", &self.page)
+            .field("min_width", &self.min_width)
+            .field("min_height", &self.min_height)
+            .field("ratio", &self.ratio)
+            .field("sorting", &self.sorting)
+            .field("konachan_sorting", &self.konachan_sorting)
+            .field("purity", &self.purity)
+            .field("categories", &self.categories)
+            .field("top_range", &self.top_range)
+            .field("color", &self.color)
+            .field("orientation", &self.orientation)
+            .field("unsplash_order", &self.unsplash_order)
+            .field("local_sort", &self.local_sort)
+            .field("local_folder", &self.local_folder)
+            .field("api_key", &redacted_key)
+            .field("collections_only", &self.collections_only)
+            .field("theme_tone", &self.theme_tone)
+            .field("archive_year", &self.archive_year)
+            .field("archive_month", &self.archive_month)
+            .finish()
+    }
 }
 
 impl Default for FeedQuery {
@@ -182,23 +214,46 @@ impl FeedQuery {
     }
 
     pub fn cache_key(&self, provider_id: &str) -> String {
+        let q = self.keyword.trim().to_lowercase();
+        let ratio = self.ratio.as_deref().unwrap_or("");
+        let folder = self
+            .local_folder
+            .as_deref()
+            .map(|p| p.to_string_lossy())
+            .unwrap_or_default();
+        let key_hash = self
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(crate::cache::stable_hash_hex)
+            .unwrap_or_default();
         format!(
-            "{provider_id}|q={}|p={}|min={}x{}|r={}|s={}|ks={}|pu={}|cat={}|tr={}|c={}|o={}|uo={}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
-            self.keyword.trim().to_lowercase(),
+            "{}:{}|q={}:{}|p={}|min={}x{}|r={}:{}|s={}|ks={}|pu={}:{}|cat={}:{}|tr={}|c={}|o={}|uo={}|ls={:?}|lf={}:{}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
+            provider_id.len(),
+            provider_id,
+            q.len(),
+            q,
             self.page.max(1),
             self.min_width,
             self.min_height,
-            self.ratio.as_deref().unwrap_or(""),
+            ratio.len(),
+            ratio,
             self.sorting.as_api_param(),
             self.konachan_sorting.as_tag(),
+            self.purity.len(),
             self.purity,
+            self.categories.len(),
             self.categories,
             self.top_range.as_api_param(),
             self.color.map(ColorSwatch::wallhaven_hex).unwrap_or(""),
             self.orientation.api_param().unwrap_or("any"),
             self.unsplash_order.as_api_param(),
+            self.local_sort,
+            folder.len(),
+            folder,
             self.collections_only,
-            self.api_key.as_deref().is_some_and(|k| !k.is_empty()),
+            key_hash,
             self.theme_tone,
             self.archive_year,
             self.archive_month,
@@ -235,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_distinguishes_all_filter_dimensions() {
+    fn cache_key_distinguishes_all_filter_dimensions_and_keys() {
         let base = FeedQuery::default();
         let mut with_cat = base.clone();
         with_cat.categories = "010".into();
@@ -249,10 +304,43 @@ mod tests {
         with_order.unsplash_order = UnsplashOrder::Latest;
         let mut with_kc = base.clone();
         with_kc.konachan_sorting = KonachanSorting::Newest;
+        let mut with_key_a = base.clone();
+        with_key_a.api_key = Some("key_alpha".into());
+        let mut with_key_b = base.clone();
+        with_key_b.api_key = Some("key_beta".into());
+        assert_ne!(
+            with_key_a.cache_key("wallhaven"),
+            with_key_b.cache_key("wallhaven")
+        );
 
         let k_base = base.cache_key("wallhaven");
-        for other in [with_cat, with_color, with_range, with_ori, with_order, with_kc] {
+        for other in [
+            with_cat, with_color, with_range, with_ori, with_order, with_kc,
+        ] {
             assert_ne!(k_base, other.cache_key("wallhaven"));
         }
+
+        let mut delim = base.clone();
+        delim.keyword = "a|p=2".into();
+        assert_ne!(k_base, delim.cache_key("wallhaven"));
+    }
+
+    #[test]
+    fn feed_query_debug_redacts_api_key_and_infer_ext_strips_fragment() {
+        let q = FeedQuery {
+            api_key: Some("super_secret_token".into()),
+            ..FeedQuery::default()
+        };
+        let rendered = format!("{q:?}");
+        assert!(!rendered.contains("super_secret_token"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert_eq!(
+            infer_ext_from_url("https://example.com/a.webp?w=100#top"),
+            Some("webp")
+        );
+        assert_eq!(
+            infer_ext_from_url("https://example.com/a.PNG#frag"),
+            Some("png")
+        );
     }
 }

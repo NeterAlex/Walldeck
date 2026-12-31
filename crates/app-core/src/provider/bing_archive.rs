@@ -82,22 +82,31 @@ impl BingArchiveProvider {
         if trimmed_url.is_empty() && trimmed_base.is_empty() {
             return None;
         }
-        let raw_url = if trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://") {
-            trimmed_url.to_string()
-        } else if !trimmed_url.is_empty() {
-            format!("{BING_ORIGIN}{trimmed_url}")
+        let safe_base = if trimmed_base.starts_with('/') && !trimmed_base.starts_with("//") {
+            trimmed_base
         } else {
-            format!("{BING_ORIGIN}{trimmed_base}_1920x1080.jpg")
+            ""
         };
-        let has_uhd = !trimmed_base.is_empty() && img.enddate.as_str() >= UHD_START_ENDDATE;
+        let raw_url = if trimmed_url.starts_with("https://") {
+            trimmed_url.to_string()
+        } else if let Some(joined) = crate::provider::join_origin_relative(BING_ORIGIN, trimmed_url)
+        {
+            joined
+        } else if !safe_base.is_empty() {
+            format!("{BING_ORIGIN}{safe_base}_1920x1080.jpg")
+        } else {
+            return None;
+        };
+        let valid_enddate =
+            img.enddate.len() == 8 && img.enddate.bytes().all(|b| b.is_ascii_digit());
+        let has_uhd =
+            !safe_base.is_empty() && valid_enddate && img.enddate.as_str() >= UHD_START_ENDDATE;
         let (width, height, thumb_url, full_url, fallback_full_url) = if has_uhd {
             (
                 3840,
                 2160,
-                format!("{BING_ORIGIN}{trimmed_base}_UHD.jpg&pid=hp&w=640&h=360"),
-                format!(
-                    "{BING_ORIGIN}{trimmed_base}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160"
-                ),
+                format!("{BING_ORIGIN}{safe_base}_UHD.jpg&pid=hp&w=640&h=360"),
+                format!("{BING_ORIGIN}{safe_base}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160"),
                 Some(raw_url),
             )
         } else {
@@ -116,11 +125,7 @@ impl BingArchiveProvider {
         };
         let search_text = format!("{title} {}", img.copyright).to_lowercase();
 
-        let tail = trimmed_base
-            .rsplit("OHR.")
-            .next()
-            .filter(|s| !s.is_empty() && s.len() < trimmed_base.len())
-            .unwrap_or(&img.enddate);
+        let tail = extract_ohr_id(safe_base).unwrap_or(&img.enddate);
         let sanitized_tail: String = tail
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -196,10 +201,11 @@ impl BingArchiveProvider {
         entries.sort_by(|a, b| b.item.id.cmp(&a.item.id));
 
         if !entries.is_empty() {
-            self.cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(month_key, entries.clone(), Instant::now());
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                month_key,
+                entries.clone(),
+                Instant::now(),
+            );
         }
         Ok((entries, false))
     }
@@ -246,8 +252,16 @@ pub fn clamp_year_month(year: i32, month: u32, max_ym: (i32, u32)) -> (i32, u32)
     }
 }
 
-pub fn shift_year_month(year: i32, month: u32, delta_months: i32, max_ym: (i32, u32)) -> (i32, u32) {
-    let total = year * 12 + (month.clamp(1, 12) as i32 - 1) + delta_months;
+pub fn shift_year_month(
+    year: i32,
+    month: u32,
+    delta_months: i32,
+    max_ym: (i32, u32),
+) -> (i32, u32) {
+    let total = year
+        .saturating_mul(12)
+        .saturating_add(month.clamp(1, 12) as i32 - 1)
+        .saturating_add(delta_months);
     let y = total.div_euclid(12);
     let m = (total.rem_euclid(12) + 1) as u32;
     clamp_year_month(y, m, max_ym)
@@ -285,5 +299,51 @@ impl WallpaperProvider for BingArchiveProvider {
                 ext: "jpg".to_string(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_ohr_id_and_clamps_dates_safely() {
+        assert_eq!(
+            extract_ohr_id("/th?id=OHR.AlpineGlow_ZH-CN1234_UHD.jpg&rf=1"),
+            Some("AlpineGlow_ZH-CN1234")
+        );
+        assert_eq!(extract_ohr_id("/no-marker.jpg"), None);
+        assert_eq!(clamp_year_month(2015, 1, (2026, 12)), BING_ARCHIVE_MIN_YM);
+        assert_eq!(clamp_year_month(2030, 13, (2026, 12)), (2026, 12));
+        assert_eq!(shift_year_month(i32::MAX, 12, 100, (2026, 12)), (2026, 12));
+        assert_eq!(
+            shift_year_month(i32::MIN, 1, -100, (2026, 12)),
+            BING_ARCHIVE_MIN_YM
+        );
+    }
+
+    #[test]
+    fn build_entry_rejects_protocol_relative_or_non_https_urls() {
+        let bad = ArchiveImage {
+            enddate: "20240101".into(),
+            url: "http://evil.example/a.jpg".into(),
+            urlbase: "//evil.example/x".into(),
+            title: "bad".into(),
+            copyright: String::new(),
+            copyrightlink: String::new(),
+        };
+        assert!(BingArchiveProvider::build_entry(bad).is_none());
+
+        let good = ArchiveImage {
+            enddate: "20240101".into(),
+            url: "/th?id=OHR.Good_1920x1080.jpg".into(),
+            urlbase: "/th?id=OHR.Good".into(),
+            title: "Good".into(),
+            copyright: String::new(),
+            copyrightlink: String::new(),
+        };
+        let entry = BingArchiveProvider::build_entry(good).unwrap();
+        assert_eq!(entry.item.width, 3840);
+        assert!(entry.item.full_url.starts_with("https://www.bing.com/"));
     }
 }

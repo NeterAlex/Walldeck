@@ -20,6 +20,7 @@ pub struct RotationScheduler {
     pub interval: Duration,
     pub next_due: Instant,
     pub last_skip: Option<RotationSkipReason>,
+    paused_remaining: Option<Duration>,
 }
 
 impl RotationScheduler {
@@ -30,6 +31,7 @@ impl RotationScheduler {
             interval,
             next_due: now + interval,
             last_skip: None,
+            paused_remaining: None,
         }
     }
 
@@ -44,14 +46,21 @@ impl RotationScheduler {
         self.interval = interval;
         if interval_changed || newly_enabled {
             self.next_due = now + interval;
+            if self.paused {
+                self.paused_remaining = Some(interval);
+            }
         }
     }
 
     pub fn toggle_pause(&mut self) -> bool {
+        let now = Instant::now();
         self.paused = !self.paused;
         if self.paused {
+            self.paused_remaining = Some(self.next_due.saturating_duration_since(now));
             self.last_skip = Some(RotationSkipReason::Paused);
         } else {
+            let remaining = self.paused_remaining.take().unwrap_or(self.interval);
+            self.next_due = now + remaining;
             self.last_skip = None;
         }
         self.paused
@@ -65,6 +74,9 @@ impl RotationScheduler {
     pub fn mark_applied(&mut self, now: Instant) {
         self.last_skip = None;
         self.next_due = now + self.interval;
+        if self.paused {
+            self.paused_remaining = Some(self.interval);
+        }
     }
 
     pub fn mark_no_candidate(&mut self, now: Instant) {
@@ -73,7 +85,8 @@ impl RotationScheduler {
     }
 
     pub fn remaining(&self, now: Instant) -> Duration {
-        self.next_due.saturating_duration_since(now)
+        self.paused_remaining
+            .unwrap_or_else(|| self.next_due.saturating_duration_since(now))
     }
 }
 
@@ -144,7 +157,10 @@ mod tests {
 
         sched.mark_applied(t0 + Duration::from_secs(3900));
         assert_eq!(sched.last_skip, None);
-        assert_eq!(sched.remaining(t0 + Duration::from_secs(3900)), Duration::from_secs(3600));
+        assert_eq!(
+            sched.remaining(t0 + Duration::from_secs(3900)),
+            Duration::from_secs(3600)
+        );
     }
 
     #[test]
@@ -154,5 +170,19 @@ mod tests {
         bl.insert("bing:2".into());
         let picked = pick_next_candidate(&list, &bl, Some("bing:1"), 0).unwrap();
         assert_eq!(picked.id, "3");
+    }
+
+    #[test]
+    fn pause_and_resume_preserves_remaining_duration() {
+        let t0 = Instant::now();
+        let mut sched = RotationScheduler::new(true, Duration::from_secs(3600), t0);
+        assert!(sched.toggle_pause());
+        let rem_paused = sched.remaining(t0 + Duration::from_secs(100));
+        assert!(rem_paused > Duration::from_secs(3500));
+        assert!(!sched.is_due(t0 + Duration::from_secs(7200)));
+        assert!(!sched.toggle_pause());
+        let now = Instant::now();
+        assert!(!sched.is_due(now));
+        assert!(sched.remaining(now) > Duration::from_secs(3500));
     }
 }

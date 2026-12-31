@@ -1,0 +1,693 @@
+mod actions;
+mod config_actions;
+mod feeds;
+mod sidebar;
+mod state;
+mod topbar;
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use app_core::ApplicationService;
+use app_core::CacheStats;
+use app_core::GalleryStateFlags;
+use app_core::WallpaperItem;
+use app_domain::KonachanSorting;
+use app_domain::MAX_ORIGINAL_CACHE_MB;
+use app_domain::MAX_THUMB_CACHE_MB;
+use app_domain::MIN_ORIGINAL_CACHE_MB;
+use app_domain::MIN_THUMB_CACHE_MB;
+use app_domain::ProxyMode;
+use app_domain::WallhavenSorting;
+use app_domain::current_year_month;
+use gpui_kit::AnyView;
+use gpui_kit::App;
+use gpui_kit::AppContext as _;
+use gpui_kit::Context;
+use gpui_kit::Entity;
+use gpui_kit::FocusHandle;
+use gpui_kit::InteractiveElement as _;
+use gpui_kit::IntoElement;
+use gpui_kit::ParentElement as _;
+use gpui_kit::Render;
+use gpui_kit::SharedString;
+use gpui_kit::Styled as _;
+use gpui_kit::Subscription;
+use gpui_kit::Window;
+use gpui_kit::base::VirtualListScrollHandle;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::slider::SliderEvent;
+use gpui_kit::component::slider::SliderState;
+use gpui_kit::div;
+use gpui_kit::px;
+
+use crate::app_shell::AppCommand;
+use crate::event_queue::WakeSender;
+use crate::image_cache::DEFAULT_L1_LIMIT_BYTES;
+use crate::image_cache::L1ImageCache;
+use crate::theme::fluent_tokens;
+use crate::theme::panel_bg_with_backdrop;
+use crate::theme::resolve_is_dark;
+use crate::theme::root_bg_with_backdrop;
+use crate::views::filters::TabFilterState;
+use crate::views::filters::render_active_filter_chips;
+use crate::views::filters::render_filter_popover;
+use crate::views::filters::render_search_suggestions;
+use crate::views::gallery::render_gallery;
+use crate::views::monitor_picker::render_monitor_picker;
+use crate::views::preview::render_preview_overlay;
+use crate::views::settings::SettingsCategory;
+use crate::views::settings::render_settings;
+
+#[derive(Debug, Clone)]
+pub(crate) struct PreviewState {
+    pub(crate) item: WallpaperItem,
+    pub(crate) row_index: Option<usize>,
+    pub(crate) resolved_original: Option<PathBuf>,
+    pub(crate) loading_original: bool,
+    pub(crate) original_error: Option<String>,
+    pub(crate) request_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchivePickerKind {
+    Year,
+    Month,
+}
+
+pub(super) struct VisibleItemsCache {
+    pub(super) tab: NavTab,
+    pub(super) pages_rev: u64,
+    pub(super) flags_rev: u64,
+    pub(super) filter_rev: u64,
+    pub(super) query: String,
+    pub(super) items: Rc<Vec<WallpaperItem>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TabPaginationState {
+    pub(crate) loading_initial: bool,
+    pub(crate) loading_more: bool,
+    pub(crate) load_more_error: Option<String>,
+    /// Stops automatic retries after an append error, empty delta, or short-list backfill.
+    pub(crate) auto_load_halted: bool,
+    /// Allows one automatic backfill on short viewports (e.g. tall 4K screens).
+    pub(crate) auto_fill_budget: u8,
+    /// Oldest `(year, month)` loaded into Bing's continuous archive feed.
+    pub(crate) bing_oldest_ym: Option<(i32, u32)>,
+    /// Scroll offset at the previous auto-load trigger to avoid duplicate fires without scrolling.
+    pub(crate) last_trigger_offset_y: Option<f32>,
+    /// Coalesces `window.defer` triggers emitted during virtual list prepaint/measure.
+    pub(crate) auto_load_queued: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NavTab {
+    Bing,
+    Wallhaven,
+    Pexels,
+    Unsplash,
+    Konachan,
+    Local,
+    Favorites,
+    History,
+    Settings,
+}
+
+impl NavTab {
+    pub const ALL: &'static [Self] = &[
+        Self::Bing,
+        Self::Wallhaven,
+        Self::Pexels,
+        Self::Unsplash,
+        Self::Konachan,
+        Self::Local,
+        Self::Favorites,
+        Self::History,
+        Self::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bing => "Bing",
+            Self::Wallhaven => "Wallhaven",
+            Self::Pexels => "Pexels",
+            Self::Unsplash => "Unsplash",
+            Self::Konachan => "Konachan",
+            Self::Local => "本地图库",
+            Self::Favorites => "我的收藏",
+            Self::History => "历史记录",
+            Self::Settings => "设置",
+        }
+    }
+
+    pub fn id_str(self) -> &'static str {
+        match self {
+            Self::Bing => "tab-bing",
+            Self::Wallhaven => "tab-wallhaven",
+            Self::Pexels => "tab-pexels",
+            Self::Unsplash => "tab-unsplash",
+            Self::Konachan => "tab-konachan",
+            Self::Local => "tab-local",
+            Self::Favorites => "tab-favorites",
+            Self::History => "tab-history",
+            Self::Settings => "tab-settings",
+        }
+    }
+
+    pub(super) fn icon_path(self) -> &'static str {
+        match self {
+            Self::Bing => "icons/sparkles.svg",
+            Self::Wallhaven => "icons/images.svg",
+            Self::Pexels => "icons/camera.svg",
+            Self::Unsplash => "icons/compass.svg",
+            Self::Konachan => "icons/star.svg",
+            Self::Local => "icons/folder.svg",
+            Self::Favorites => "icons/heart.svg",
+            Self::History => "icons/clock.svg",
+            Self::Settings => "icons/settings.svg",
+        }
+    }
+
+    pub fn is_feed(self) -> bool {
+        matches!(
+            self,
+            Self::Bing
+                | Self::Wallhaven
+                | Self::Pexels
+                | Self::Unsplash
+                | Self::Konachan
+                | Self::Local
+        )
+    }
+
+    pub(crate) fn is_online_tag_feed(self) -> bool {
+        matches!(
+            self,
+            Self::Wallhaven | Self::Pexels | Self::Unsplash | Self::Konachan
+        )
+    }
+
+    pub(super) fn supports_search(self) -> bool {
+        self != Self::Settings
+    }
+
+    pub(super) fn supports_filter(self) -> bool {
+        self != Self::Settings
+    }
+
+    pub(super) fn search_placeholder(self) -> &'static str {
+        match self {
+            Self::Bing => "搜索 Bing 当月（支持空格多词）...",
+            Self::Wallhaven => "搜索 Wallhaven（回车搜索）...",
+            Self::Pexels => "搜索 Pexels（回车搜索）...",
+            Self::Unsplash => "搜索 Unsplash（回车搜索）...",
+            Self::Konachan => "输入英文标签（如 scenery、sky）...",
+            Self::Local => "筛选本地图库文件名...",
+            Self::Favorites => "筛选收藏标题、作者或图源...",
+            Self::History => "筛选历史标题、作者或图源...",
+            Self::Settings => "搜索壁纸...",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerKind {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone)]
+pub struct BannerMessage {
+    pub kind: BannerKind,
+    pub text: String,
+    pub show_network_actions: bool,
+}
+
+struct TooltipLabel {
+    text: SharedString,
+}
+
+impl Render for TooltipLabel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(5.0))
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .text_color(cx.theme().foreground)
+            .child(self.text.clone())
+    }
+}
+
+pub(crate) fn ui_tooltip(
+    text: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    ui_tooltip_text(SharedString::from(text))
+}
+
+pub(crate) fn ui_tooltip_text(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| TooltipLabel { text: text.clone() }).into()
+}
+
+pub struct MainWindow {
+    pub(crate) service: Arc<ApplicationService>,
+    pub(crate) command_tx: Option<WakeSender<AppCommand>>,
+    pub(crate) l1_cache: Entity<L1ImageCache>,
+    pub(crate) preview_cache: Entity<L1ImageCache>,
+    pub(crate) preview_focus: FocusHandle,
+    pub(crate) filter_focus: FocusHandle,
+    scroll_handles: HashMap<NavTab, VirtualListScrollHandle>,
+
+    pub(crate) active_tab: NavTab,
+    pub(crate) settings_category: SettingsCategory,
+    pub(crate) sidebar_collapsed: bool,
+    pub(crate) proxy_mode_selection: ProxyMode,
+    pub(crate) folder_picker_open: bool,
+    pub(crate) tab_filters: TabFilterState,
+    pub(crate) filter_popover_open: bool,
+    pub(crate) search_suggest_open: bool,
+    search_terms: HashMap<NavTab, String>,
+    pending_search_sync: Option<String>,
+    local_filter_seq: u64,
+    pub(crate) wallhaven_sorting: WallhavenSorting,
+    pub(crate) konachan_sorting: KonachanSorting,
+    pub(crate) archive_year: i32,
+    pub(crate) archive_month: u32,
+    pub(crate) archive_picker: Option<ArchivePickerKind>,
+    pub(crate) pages: HashMap<NavTab, (Vec<WallpaperItem>, u32, bool)>,
+    pub(crate) pagination: HashMap<NavTab, TabPaginationState>,
+    tab_load_seq: HashMap<NavTab, u64>,
+    pages_rev: u64,
+    filter_rev: u64,
+    cached_flags: GalleryStateFlags,
+    cached_visible: Option<VisibleItemsCache>,
+    pub(crate) thumb_paths: HashMap<String, PathBuf>,
+    pub(crate) thumb_in_flight: HashSet<String>,
+    pub(crate) thumb_failed: HashSet<String>,
+    pub(crate) downloads_in_flight: HashSet<String>,
+    pub(crate) lock_screen_applying: bool,
+    pub(crate) banner: Option<BannerMessage>,
+    pub(crate) preview: Option<PreviewState>,
+    preview_request_id: u64,
+    apply_seq: u64,
+    pub(crate) monitor_picker_item: Option<WallpaperItem>,
+    pub(crate) cache_stats: CacheStats,
+
+    // Controls
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) settings_search_input: Entity<InputState>,
+    pub(crate) wallhaven_key_input: Entity<InputState>,
+    pub(crate) pexels_key_input: Entity<InputState>,
+    pub(crate) unsplash_key_input: Entity<InputState>,
+    pub(crate) light_kw_input: Entity<InputState>,
+    pub(crate) dark_kw_input: Entity<InputState>,
+    pub(crate) local_folder_input: Entity<InputState>,
+    pub(crate) proxy_url_input: Entity<InputState>,
+    pub(crate) thumb_limit_slider: Entity<SliderState>,
+    pub(crate) original_limit_slider: Entity<SliderState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MainWindow {
+    pub fn new(
+        service: Arc<ApplicationService>,
+        l1_cache: Entity<L1ImageCache>,
+        command_tx: Option<WakeSender<AppCommand>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let snapshot = service.snapshot();
+        let cfg = snapshot.config;
+        let cache_stats = service.cache_stats();
+
+        let search_input = cx.new(|cx| InputState::new(window, cx));
+        search_input.update(cx, |state, cx| {
+            state.set_placeholder(NavTab::Bing.search_placeholder(), window, cx);
+        });
+        let settings_search_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("搜索设置", window, cx);
+            s
+        });
+        let wallhaven_key_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("留空仅浏览常规内容", window, cx);
+            s.set_value(cfg.wallhaven_api_key.clone(), window, cx);
+            s
+        });
+        let pexels_key_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("填入 Pexels API Key", window, cx);
+            s.set_value(cfg.pexels_api_key.clone(), window, cx);
+            s
+        });
+        let unsplash_key_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("填入 Unsplash Access Key", window, cx);
+            s.set_value(cfg.unsplash_access_key.clone(), window, cx);
+            s
+        });
+        let light_kw_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("例如：sky, minimal", window, cx);
+            s.set_value(cfg.light_wallpaper_keyword.clone(), window, cx);
+            s
+        });
+        let dark_kw_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("例如：night, dark", window, cx);
+            s.set_value(cfg.dark_wallpaper_keyword.clone(), window, cx);
+            s
+        });
+        let local_folder_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder(r"例如：D:\Wallpapers", window, cx);
+            s
+        });
+        let proxy_url_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder("http://127.0.0.1:7890", window, cx);
+            s.set_value(cfg.custom_proxy_url.clone(), window, cx);
+            s
+        });
+
+        let thumb_limit_slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_THUMB_CACHE_MB as f32)
+                .max(MAX_THUMB_CACHE_MB as f32)
+                .step(50.0)
+                .default_value(cfg.thumb_cache_limit_mb as f32)
+        });
+        let original_limit_slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_ORIGINAL_CACHE_MB as f32)
+                .max(MAX_ORIGINAL_CACHE_MB as f32)
+                .step(100.0)
+                .default_value(cfg.original_cache_limit_mb as f32)
+        });
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe(
+            &search_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Focus => {
+                    if this.active_tab.supports_search() {
+                        let has_recent = !this.service.snapshot().state.recent_searches.is_empty();
+                        let is_online = this.active_tab.is_online_tag_feed();
+                        if has_recent || is_online {
+                            this.filter_popover_open = false;
+                            this.archive_picker = None;
+                            this.search_suggest_open = true;
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let kw = this.search_input.read(cx).value().trim().to_string();
+                    this.search_terms.insert(this.active_tab, kw.clone());
+                    this.search_suggest_open = false;
+                    if this.active_tab.is_feed()
+                        && !kw.is_empty()
+                        && let Err(error) = this.service.push_recent_search(&kw)
+                    {
+                        tracing::warn!(%error, "failed to persist recent search");
+                    }
+                    this.reload_active_tab(cx);
+                }
+                InputEvent::Change => {
+                    let val = this.search_input.read(cx).value().to_string();
+                    let prev = this
+                        .search_terms
+                        .get(&this.active_tab)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    if val == prev {
+                        return;
+                    }
+                    let term_changed = val.trim() != prev.trim();
+                    this.search_terms.insert(this.active_tab, val);
+                    if matches!(this.active_tab, NavTab::Bing | NavTab::Local) {
+                        if term_changed {
+                            this.schedule_local_feed_filter(cx);
+                        }
+                    } else {
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        ));
+        subs.push(
+            cx.subscribe(&settings_search_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        );
+        subs.push(
+            cx.subscribe(&thumb_limit_slider, |this, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let mb =
+                        (val.start().round() as u64).clamp(MIN_THUMB_CACHE_MB, MAX_THUMB_CACHE_MB);
+                    this.update_config(|c| c.thumb_cache_limit_mb = mb, cx);
+                }
+            }),
+        );
+        subs.push(cx.subscribe(
+            &original_limit_slider,
+            |this, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let mb = (val.start().round() as u64)
+                        .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
+                    this.update_config(|c| c.original_cache_limit_mb = mb, cx);
+                }
+            },
+        ));
+
+        let preview_cache = L1ImageCache::with_limits(DEFAULT_L1_LIMIT_BYTES, 1, cx);
+        let preview_focus = cx.focus_handle();
+        let filter_focus = cx.focus_handle();
+
+        let cached_flags = service
+            .gallery_state_flags_if_changed(0)
+            .unwrap_or_default();
+        let (archive_year, archive_month) = current_year_month();
+        let mut view = Self {
+            service,
+            command_tx,
+            l1_cache,
+            preview_cache,
+            preview_focus,
+            filter_focus,
+            scroll_handles: HashMap::new(),
+            active_tab: NavTab::Bing,
+            settings_category: SettingsCategory::Appearance,
+            sidebar_collapsed: false,
+            proxy_mode_selection: cfg.proxy_mode,
+            folder_picker_open: false,
+            tab_filters: TabFilterState::default(),
+            filter_popover_open: false,
+            search_suggest_open: false,
+            search_terms: HashMap::new(),
+            pending_search_sync: None,
+            local_filter_seq: 0,
+            wallhaven_sorting: cfg.wallhaven_sorting,
+            konachan_sorting: cfg.konachan_sorting,
+            archive_year,
+            archive_month,
+            archive_picker: None,
+            pages: HashMap::new(),
+            pagination: HashMap::new(),
+            tab_load_seq: HashMap::new(),
+            pages_rev: 1,
+            filter_rev: 1,
+            cached_flags,
+            cached_visible: None,
+            thumb_paths: HashMap::new(),
+            thumb_in_flight: HashSet::new(),
+            thumb_failed: HashSet::new(),
+            downloads_in_flight: HashSet::new(),
+            lock_screen_applying: false,
+            banner: None,
+            preview: None,
+            preview_request_id: 0,
+            apply_seq: 0,
+            monitor_picker_item: None,
+            cache_stats,
+            search_input,
+            settings_search_input,
+            wallhaven_key_input,
+            pexels_key_input,
+            unsplash_key_input,
+            light_kw_input,
+            dark_kw_input,
+            local_folder_input,
+            proxy_url_input,
+            thumb_limit_slider,
+            original_limit_slider,
+            _subscriptions: subs,
+        };
+
+        view.load_tab(NavTab::Bing, 1, false, cx);
+        view
+    }
+
+    pub fn sync_from_shared(&mut self, banner: Option<BannerMessage>, cx: &mut Context<Self>) {
+        if let Some(b) = banner {
+            self.banner = Some(b);
+        }
+        self.cache_stats = self.service.cache_stats();
+        cx.notify();
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(pending) = self.pending_search_sync.take() {
+            let input = self.search_input.clone();
+            let placeholder = self.active_tab.search_placeholder();
+            window.defer(cx, move |window, cx| {
+                input.update(cx, |s, cx| {
+                    s.set_placeholder(placeholder, window, cx);
+                    if s.value().as_ref() != pending.as_str() {
+                        s.set_value(pending, window, cx);
+                    }
+                });
+            });
+        }
+        self.refresh_gallery_flags();
+        let config = self.config_snapshot();
+        let backdrop = config.backdrop_mode;
+        let is_dark = resolve_is_dark(config.theme_mode);
+        let is_maximized = window.is_maximized();
+        let tokens = fluent_tokens(config.theme_mode);
+        let frame_bg = root_bg_with_backdrop(tokens.sidebar, backdrop);
+        let panel_bg = panel_bg_with_backdrop(tokens.canvas, backdrop);
+        let fg = tokens.text;
+        let banner = self.banner.clone();
+        let preview = self.preview.clone();
+        let preview_pos = preview.as_ref().and_then(|_| self.preview_position());
+        let picker_item = self.monitor_picker_item.clone();
+        let monitors = self.monitors_snapshot();
+
+        let body = if self.active_tab == NavTab::Settings {
+            render_settings(self, tokens, cx)
+        } else {
+            render_gallery(self, window, tokens, cx)
+        };
+
+        let mut panel = div()
+            .relative()
+            .size_full()
+            .bg(panel_bg)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(!is_maximized, |d| {
+                d.rounded(px(14.0)).border_1().border_color(tokens.border)
+            })
+            .child(self.render_topbar(is_dark, is_maximized, window, tokens, cx));
+
+        if let Some(chips) = render_active_filter_chips(self, tokens, cx) {
+            panel = panel.child(chips);
+        }
+
+        if let Some(b) = banner {
+            panel = panel.child(div().mx_4().mt_1().child(self.render_banner(&b, cx)));
+        }
+
+        let body = if self.active_tab == NavTab::Settings {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(body)
+                .into_any_element()
+        } else {
+            body
+        };
+        panel = panel.child(body);
+
+        if self.active_tab == NavTab::Bing
+            && let Some(kind) = self.archive_picker
+        {
+            panel = panel.child(self.render_archive_picker(kind, tokens, cx));
+        }
+
+        if self.search_suggest_open
+            && let Some(suggest) = render_search_suggestions(self, tokens, cx)
+        {
+            panel = panel.child(suggest);
+        }
+
+        if self.filter_popover_open && self.active_tab.supports_filter() {
+            panel = panel.child(render_filter_popover(self, window, tokens, cx));
+        }
+
+        let panel_wrap = div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .when(!is_maximized, |d| {
+                d.py(px(8.0)).pr(px(8.0)).pl(if self.sidebar_collapsed {
+                    px(8.0)
+                } else {
+                    px(0.0)
+                })
+            })
+            .child(panel);
+
+        let mut root = div()
+            .relative()
+            .size_full()
+            .bg(frame_bg)
+            .text_color(fg)
+            .flex()
+            .flex_row()
+            .on_key_down(cx.listener(Self::handle_key_down));
+
+        if !self.sidebar_collapsed {
+            root = root.child(self.render_sidebar(backdrop, tokens, cx));
+        }
+
+        root = root.child(panel_wrap);
+
+        if let Some(preview_state) = preview {
+            root = root.child(render_preview_overlay(
+                self,
+                &preview_state,
+                preview_pos,
+                cx,
+            ));
+        }
+
+        if let Some(item) = picker_item {
+            root = root.child(render_monitor_picker(&item, &monitors, cx));
+        }
+
+        root
+    }
+}
+
+pub(super) trait MainWhenExt: Sized {
+    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+}
+
+impl<T> MainWhenExt for T {}

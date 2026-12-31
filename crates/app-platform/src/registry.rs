@@ -1,20 +1,23 @@
 use std::path::Path;
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_QUERY_VALUE, KEY_SET_VALUE,
     REG_DWORD, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
     RegDeleteValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::core::PCWSTR;
 
 use crate::PlatformError;
+use crate::lock_screen::strip_extended_prefix;
+use crate::util::{HandleGuard, to_wide};
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "Walldeck";
-const PERSONALIZE_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+const PERSONALIZE_KEY_PATH: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
 const LOCK_POLICY_KEY_PATH: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization";
 const NO_CHANGING_LOCK_SCREEN_VALUE: &str = "NoChangingLockScreen";
@@ -23,13 +26,31 @@ const CONTENT_DELIVERY_KEY_PATH: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager";
 const ROTATING_LOCK_SCREEN_VALUE: &str = "RotatingLockScreenEnabled";
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// Formats the quoted executable command line stored in HKCU Run.
 pub fn format_autostart_command(exe_path: &Path) -> String {
-    format!("\"{}\"", exe_path.display())
+    let clean = strip_extended_prefix(exe_path);
+    format!("\"{clean}\"")
+}
+
+fn validate_autostart_exe(exe_path: &Path) -> Result<String, PlatformError> {
+    if !exe_path.is_absolute() {
+        return Err(PlatformError::Win32 {
+            context: "set_autostart",
+            message: "autostart executable path must be absolute".to_string(),
+        });
+    }
+    let clean = strip_extended_prefix(exe_path);
+    if clean.is_empty()
+        || clean.contains('"')
+        || clean.chars().any(char::is_control)
+        || clean.ends_with('\\')
+    {
+        return Err(PlatformError::Win32 {
+            context: "set_autostart",
+            message: "autostart executable path contains invalid characters".to_string(),
+        });
+    }
+    Ok(format!("\"{clean}\""))
 }
 
 struct HkeyGuard(HKEY);
@@ -43,38 +64,16 @@ impl Drop for HkeyGuard {
 }
 
 pub fn is_autostart_enabled() -> bool {
-    let subkey = to_wide(RUN_KEY_PATH);
-    let value_name = to_wide(RUN_VALUE_NAME);
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            Some(0),
-            KEY_QUERY_VALUE,
-            &mut hkey,
-        )
-    };
-    if status.is_err() {
-        return false;
-    }
-    let _guard = HkeyGuard(hkey);
-    let mut size = 0u32;
-    unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(value_name.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut size),
-        )
-        .is_ok()
-            && size > 0
-    }
+    read_reg_non_empty_sz(HKEY_CURRENT_USER, RUN_KEY_PATH, RUN_VALUE_NAME)
 }
 
 pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError> {
+    let cmd = if enabled {
+        Some(validate_autostart_exe(exe_path)?)
+    } else {
+        None
+    };
+
     let subkey = to_wide(RUN_KEY_PATH);
     let value_name = to_wide(RUN_VALUE_NAME);
     let mut hkey = HKEY::default();
@@ -95,19 +94,16 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
     }
     let _guard = HkeyGuard(hkey);
 
-    if enabled {
-        let cmd = format_autostart_command(exe_path);
+    if let Some(cmd) = cmd {
         let cmd_w = to_wide(&cmd);
-        let bytes = unsafe {
-            std::slice::from_raw_parts(cmd_w.as_ptr().cast::<u8>(), cmd_w.len() * size_of::<u16>())
-        };
+        let bytes: Vec<u8> = cmd_w.iter().flat_map(|unit| unit.to_le_bytes()).collect();
         let status = unsafe {
             RegSetValueExW(
                 hkey,
                 PCWSTR(value_name.as_ptr()),
                 Some(0),
                 REG_SZ,
-                Some(bytes),
+                Some(&bytes),
             )
         };
         if status.is_err() {
@@ -204,7 +200,7 @@ fn read_reg_non_empty_sz(root: HKEY, subkey: &str, value_name: &str) -> bool {
             Some(&mut byte_len),
         )
     };
-    if status.is_err() {
+    if status.is_err() || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
         return false;
     }
     let len_u16 = (byte_len as usize / size_of::<u16>()).min(buf.len());
@@ -292,42 +288,49 @@ pub fn read_apps_use_light_theme() -> bool {
 
 /// Watches `AppsUseLightTheme` changes with zero polling via `RegNotifyChangeKeyValue`.
 pub struct ThemeWatcherGuard {
-    stop_event: isize,
+    stop_event: HandleGuard,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for ThemeWatcherGuard {
     fn drop(&mut self) {
-        let event = windows::Win32::Foundation::HANDLE(self.stop_event as *mut _);
         unsafe {
-            let _ = SetEvent(event);
+            let _ = SetEvent(self.stop_event.0);
         }
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        unsafe {
-            let _ = CloseHandle(event);
-        }
+        // `self.stop_event` drops automatically strictly after the thread joins.
     }
 }
 
 pub fn spawn_theme_watcher(
     on_change: impl Fn(bool) + Send + 'static,
 ) -> Result<ThemeWatcherGuard, PlatformError> {
-    let stop_event = unsafe { CreateEventW(None, true, false, None) }.map_err(|e| {
-        PlatformError::Win32 {
+    let stop_guard = HandleGuard(unsafe { CreateEventW(None, true, false, None) }.map_err(
+        |e| PlatformError::Win32 {
             context: "CreateEventW(theme stop)",
             message: e.to_string(),
-        }
-    })?;
-    let stop_raw = stop_event.0 as isize;
+        },
+    )?);
+    let stop_raw = stop_guard.0.0 as isize;
 
     let thread = thread::Builder::new()
         .name("walldeck-theme-watch".to_string())
         .spawn(move || {
+            // Create `reg_event` BEFORE `_key_guard` so `_key_guard` closes HKEY
+            // strictly before `reg_event` is closed on drop.
+            let reg_event = match unsafe { CreateEventW(None, false, false, None) } {
+                Ok(h) => HandleGuard(h),
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to create theme watcher event");
+                    return;
+                }
+            };
+
             let subkey = to_wide(PERSONALIZE_KEY_PATH);
             let mut hkey = HKEY::default();
-            if unsafe {
+            let open_status = unsafe {
                 RegOpenKeyExW(
                     HKEY_CURRENT_USER,
                     PCWSTR(subkey.as_ptr()),
@@ -335,52 +338,69 @@ pub fn spawn_theme_watcher(
                     KEY_NOTIFY | KEY_QUERY_VALUE,
                     &mut hkey,
                 )
-            }
-            .is_err()
-            {
+            };
+            if open_status.is_err() {
+                tracing::warn!(
+                    code = open_status.0,
+                    "failed to open Personalize key for theme watching"
+                );
                 return;
             }
             let _key_guard = HkeyGuard(hkey);
-
-            let Ok(reg_event) = (unsafe { CreateEventW(None, false, false, None) }) else {
-                return;
-            };
-            let stop_h = windows::Win32::Foundation::HANDLE(stop_raw as *mut _);
-            let mut last = read_apps_use_light_theme();
+            let stop_h = HANDLE(stop_raw as *mut _);
+            let mut last: Option<bool> = None;
 
             loop {
-                if unsafe {
+                let reg_status = unsafe {
                     RegNotifyChangeKeyValue(
                         hkey,
                         false,
                         REG_NOTIFY_CHANGE_LAST_SET,
-                        Some(reg_event),
+                        Some(reg_event.0),
                         true,
                     )
-                }
-                .is_err()
-                {
+                };
+                if reg_status.is_err() {
+                    tracing::warn!(
+                        code = reg_status.0,
+                        "RegNotifyChangeKeyValue failed; stopping theme watcher"
+                    );
                     break;
                 }
-                let handles = [stop_h, reg_event];
+
+                // Read initial state strictly after registering notification so no change is missed.
+                let now = read_apps_use_light_theme();
+                match last {
+                    None => last = Some(now),
+                    Some(prev) if now != prev => {
+                        last = Some(now);
+                        on_change(now);
+                    }
+                    Some(_) => {}
+                }
+
+                let handles = [stop_h, reg_event.0];
                 let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                 if wait == WAIT_OBJECT_0 {
                     break;
+                } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+                    let updated = read_apps_use_light_theme();
+                    if last != Some(updated) {
+                        last = Some(updated);
+                        on_change(updated);
+                    }
+                } else {
+                    tracing::warn!(
+                        wait = wait.0,
+                        "WaitForMultipleObjects failed in theme watcher; stopping"
+                    );
+                    break;
                 }
-                let now = read_apps_use_light_theme();
-                if now != last {
-                    last = now;
-                    on_change(now);
-                }
-            }
-
-            unsafe {
-                let _ = CloseHandle(reg_event);
             }
         })?;
 
     Ok(ThemeWatcherGuard {
-        stop_event: stop_raw,
+        stop_event: stop_guard,
         thread: Some(thread),
     })
 }
@@ -390,11 +410,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quotes_executable_path_with_spaces() {
-        let p = Path::new("C:\\Program Files\\Walldeck\\walldeck.exe");
+    fn quotes_executable_path_with_spaces_and_strips_verbatim_prefix() {
+        let p = Path::new(r"C:\Program Files\Walldeck\walldeck.exe");
         assert_eq!(
             format_autostart_command(p),
             "\"C:\\Program Files\\Walldeck\\walldeck.exe\""
         );
+        let verbatim = Path::new(r"\\?\C:\Program Files\Walldeck\walldeck.exe");
+        assert_eq!(
+            format_autostart_command(verbatim),
+            "\"C:\\Program Files\\Walldeck\\walldeck.exe\""
+        );
+        assert!(validate_autostart_exe(Path::new(r"relative\walldeck.exe")).is_err());
+        assert!(validate_autostart_exe(Path::new("C:\\bad\"path.exe")).is_err());
     }
 }

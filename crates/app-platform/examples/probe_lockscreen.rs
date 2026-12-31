@@ -1,17 +1,21 @@
-//! Read-only diagnostic CLI to verify WinRT `LockScreen` integration, Group Policy
+//! Diagnostic CLI to verify WinRT `LockScreen` integration, Group Policy
 //! locks, Spotlight status, and optional lock screen update (`--set <path>`).
 
-use std::path::PathBuf;
-
-use app_platform::{
-    is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled,
-    read_lock_screen_original_uri, set_lock_screen_image,
-};
-
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+
+    use app_platform::{
+        is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled,
+        read_lock_screen_original_uri, set_lock_screen_image,
+    };
+
     println!("=== Walldeck Lock Screen Platform Probe ===");
     println!("arch                  : {}", std::env::consts::ARCH);
-    println!("policy_blocked        : {}", is_lock_screen_policy_blocked());
+    println!(
+        "policy_blocked        : {}",
+        is_lock_screen_policy_blocked()
+    );
     println!(
         "spotlight_enabled     : {}",
         is_lock_screen_spotlight_enabled()
@@ -25,17 +29,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let args: Vec<String> = std::env::args().collect();
-    if let Some(pos) = args.iter().position(|a| a == "--set")
-        && let Some(path_str) = args.get(pos + 1)
-    {
+    if let Some(pos) = args.iter().position(|a| a == "--set") {
+        let Some(path_str) = args.get(pos + 1) else {
+            return Err("missing path argument after --set".into());
+        };
         let path = PathBuf::from(path_str);
         println!("applying lock screen  : {}", path.display());
         let outcome = set_lock_screen_image(&path)?;
-        println!(
-            "done (disabled_spotlight={}).",
-            outcome.disabled_spotlight
-        );
+        println!("done (disabled_spotlight={}).", outcome.disabled_spotlight);
     }
 
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("probe_lockscreen is only supported on Windows.");
 }

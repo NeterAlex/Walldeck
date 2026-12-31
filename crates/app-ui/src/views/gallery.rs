@@ -65,8 +65,7 @@ pub fn render_gallery(
     let show_footer = tab.is_feed() && tab != NavTab::Local;
     let total_rows = row_count + usize::from(show_footer);
     let total_item_count = items_rc.len();
-    let bing_is_searching =
-        tab == NavTab::Bing && !view.active_search_term().trim().is_empty();
+    let bing_is_searching = tab == NavTab::Bing && !view.active_search_term().trim().is_empty();
     let bing_next_ym = (tab == NavTab::Bing)
         .then(|| view.bing_next_archive_ym())
         .flatten();
@@ -109,8 +108,8 @@ pub fn render_gallery(
                 let is_scrollable = viewport_h > 0.0 && total_content_h > viewport_h + 1.0;
                 let remaining_px = total_content_h - viewport_h + offset_y;
                 let trigger_px = (row_h * 1.5).max(280.0);
-                let near_end = range.end >= row_count
-                    || (is_scrollable && remaining_px <= trigger_px);
+                let near_end =
+                    range.end >= row_count || (is_scrollable && remaining_px <= trigger_px);
                 if near_end {
                     this.queue_auto_load_more(tab, offset_y, is_scrollable, window, cx);
                 }
@@ -153,13 +152,15 @@ pub fn render_gallery(
                     .flex_row()
                     .gap(px(CARD_GAP_PX));
 
-                for item in slice {
+                for (offset, item) in slice.iter().enumerate() {
                     let is_fav = this.is_favorite(&item.key);
                     let is_current = this.is_current(&item.key);
                     let is_lock_screen = this.is_lock_screen(&item.key);
+                    let history_idx = (tab == NavTab::History).then_some(start + offset);
                     row_div = row_div.child(render_card(
                         this,
                         item,
+                        history_idx,
                         card_w,
                         img_h,
                         is_fav,
@@ -382,6 +383,7 @@ fn render_skeleton_grid(cols: usize, img_h: f32, tokens: FluentTokens) -> gpui_k
 fn render_card(
     view: &MainWindow,
     item: &WallpaperItem,
+    history_idx: Option<usize>,
     card_w: f32,
     img_h: f32,
     is_fav: bool,
@@ -395,6 +397,7 @@ fn render_card(
     let is_lock_applying = view.lock_screen_applying;
     let is_downloading = view.is_downloading(&item.key);
     let thumb_path = view.thumb_path(&item.key).cloned();
+    let thumb_failed = view.thumb_failed.contains(&item.key);
     let badge = match item.resolution_badge() {
         "5K" => "4K",
         "UWQHD" => "超宽",
@@ -403,12 +406,16 @@ fn render_card(
     };
     let dims = item.dimensions_label();
     let key = item.key.clone();
+    let id_key = match history_idx {
+        Some(idx) => format!("hist-{idx}-{key}"),
+        None => key.clone(),
+    };
     let item_for_preview = item.clone();
     let item_for_apply = item.clone();
     let item_for_lock = item.clone();
     let item_for_download = item.clone();
     let item_for_fav = item.clone();
-    let key_for_ban = item.key.clone();
+    let key_for_ban = key;
     let border_color = if is_current {
         tokens.primary_bg
     } else {
@@ -429,6 +436,29 @@ fn render_card(
                     .h_full()
                     .object_fit(ObjectFit::Cover),
             )
+    } else if thumb_failed {
+        div()
+            .relative()
+            .w_full()
+            .h(px(img_h))
+            .bg(tokens.segment_track)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(tokens.muted),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(tokens.muted)
+                    .child("缩略图加载失败"),
+            )
     } else {
         div()
             .relative()
@@ -442,10 +472,10 @@ fn render_card(
             .child(Icon::new(IconName::Loader).small().text_color(tokens.muted))
     };
 
-    let apply_id = SharedString::from(format!("apply-{key}"));
-    let fav_id = SharedString::from(format!("fav-{key}"));
-    let ban_id = SharedString::from(format!("ban-{key}"));
-    let card_id = SharedString::from(format!("card-{key}"));
+    let apply_id = SharedString::from(format!("apply-{id_key}"));
+    let fav_id = SharedString::from(format!("fav-{id_key}"));
+    let ban_id = SharedString::from(format!("ban-{id_key}"));
+    let card_id = SharedString::from(format!("card-{id_key}"));
     let mut card = div()
         .relative()
         .group("wallpaper-card")
@@ -462,7 +492,7 @@ fn render_card(
         .test_support()
         .hover(|style| style.border_color(tokens.muted))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_preview(item_for_preview.clone(), window, cx);
+            this.open_preview_at(item_for_preview.clone(), history_idx, window, cx);
         }))
         .child(preview);
 
@@ -577,7 +607,7 @@ fn render_card(
         let attribution = format!("Photo by {author} · {provider}");
         metadata = metadata.child(
             div()
-                .id(SharedString::from(format!("attr-{key}")))
+                .id(SharedString::from(format!("attr-{id_key}")))
                 .text_size(px(10.0))
                 .text_color(rgba(0xf8fafab8))
                 .truncate()
@@ -614,7 +644,7 @@ fn render_card(
         .child("应用");
 
     let download_action = div()
-        .id(SharedString::from(format!("download-{key}")))
+        .id(SharedString::from(format!("download-{id_key}")))
         .role(Role::Button)
         .test_support()
         .aria_label(if is_downloading {
@@ -708,7 +738,7 @@ fn render_card(
         );
 
     let lock_action = div()
-        .id(SharedString::from(format!("lockscreen-{key}")))
+        .id(SharedString::from(format!("lockscreen-{id_key}")))
         .role(Role::Button)
         .test_support()
         .aria_label(if is_lock_applying {
@@ -719,7 +749,9 @@ fn render_card(
         .size(px(24.0))
         .rounded(px(999.0))
         .bg(rgba(0x26303bcc))
-        .when(!is_lock_applying, |d| d.hover(|style| style.bg(rgba(0x3f4c5cf2))))
+        .when(!is_lock_applying, |d| {
+            d.hover(|style| style.bg(rgba(0x3f4c5cf2)))
+        })
         .opacity(if is_lock_applying { 0.55 } else { 1.0 })
         .flex()
         .items_center()
@@ -764,7 +796,7 @@ fn render_card(
     if let Some(url) = source_url {
         actions = actions.child(
             div()
-                .id(SharedString::from(format!("source-{key}")))
+                .id(SharedString::from(format!("source-{id_key}")))
                 .role(Role::Button)
                 .test_support()
                 .aria_label("查看出处")
@@ -810,7 +842,8 @@ fn render_empty_state(
         view.active_tab,
         view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist,
     );
-    let missing_api_key = (view.active_tab == NavTab::Pexels && cfg.pexels_api_key.trim().is_empty())
+    let missing_api_key = (view.active_tab == NavTab::Pexels
+        && cfg.pexels_api_key.trim().is_empty())
         || (view.active_tab == NavTab::Unsplash && cfg.unsplash_access_key.trim().is_empty());
     let is_filtered = (has_search || filter_count > 0) && !missing_api_key;
     let (title, desc, action_label, action_tab, clear_filters) = if is_filtered {

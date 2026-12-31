@@ -1,24 +1,23 @@
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW};
 use windows::core::PCWSTR;
 
 use crate::PlatformError;
+use crate::util::to_wide;
 
 pub const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\Walldeck_SingleInstance_Mutex";
 pub const TRAY_WINDOW_CLASS_NAME: &str = "WalldeckTrayWindowClass";
 pub const WAKE_UP_MESSAGE_NAME: &str = "Walldeck_WakeUp_Message";
-
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 pub fn registered_wake_message() -> u32 {
     let name = to_wide(WAKE_UP_MESSAGE_NAME);
     unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
 }
 
-/// Holds the process-wide named mutex enforcing single-instance execution.
+/// Holds the session-wide named mutex enforcing single-instance execution per user session.
 pub struct SingleInstanceGuard {
     handle: HANDLE,
 }

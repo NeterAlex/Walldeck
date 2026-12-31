@@ -13,9 +13,7 @@ use app_domain::{
 use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{
-    AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send>;
 
@@ -200,6 +198,8 @@ fn sample_item(provider: &str, id: &str, title: &str, width: u32, height: u32) -
     }
 }
 
+const TEST_IMAGE_BYTES: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
+
 fn make_temp_paths(label: &str) -> (PathBuf, AppPaths) {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -209,7 +209,7 @@ fn make_temp_paths(label: &str) -> (PathBuf, AppPaths) {
     let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
     paths.ensure_dirs().unwrap();
     let dummy = paths.wallpapers_dir.join("dummy.jpg");
-    std::fs::write(&dummy, b"img").unwrap();
+    std::fs::write(&dummy, TEST_IMAGE_BYTES).unwrap();
     (root, paths)
 }
 
@@ -609,7 +609,7 @@ async fn single_monitor_applies_favorites_and_blacklists(cx: &mut TestAppContext
         .unwrap()
         .unwrap()
         .path();
-    assert_eq!(std::fs::read(downloaded).unwrap(), b"img");
+    assert_eq!(std::fs::read(downloaded).unwrap(), TEST_IMAGE_BYTES);
 
     cx.wait_for(handle, Duration::from_secs(2), |_, _| {
         !backend_check.applied_calls().is_empty()
@@ -837,7 +837,9 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
 
         // Blacklist entries appear under Settings -> Rotation (and via search) and can be restored or cleared.
         window.click("tab-settings", cx);
-        view.update(cx, |v, cx| v.set_settings_search_query("黑名单", window, cx));
+        view.update(cx, |v, cx| {
+            v.set_settings_search_query("黑名单", window, cx)
+        });
         window.render_frame(cx);
         assert!(window.try_find("blacklist-restore-0").is_some());
         assert!(window.try_find("blacklist-restore-1").is_some());

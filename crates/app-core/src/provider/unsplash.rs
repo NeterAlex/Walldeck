@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Deserialize;
 
@@ -9,7 +8,7 @@ use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
-use crate::rate_limit::{RetryPolicy, TtlCache, parse_retry_after_secs};
+use crate::rate_limit::{RetryPolicy, TtlCache};
 
 const DEFAULT_UNSPLASH_BASE_URL: &str = "https://api.unsplash.com";
 const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
@@ -119,40 +118,23 @@ impl UnsplashProvider {
 
     fn auth_headers(api_key: &str) -> Result<HeaderMap, CoreError> {
         let mut headers = HeaderMap::new();
-        let val = HeaderValue::from_str(&format!("Client-ID {api_key}"))
+        let mut val = HeaderValue::from_str(&format!("Client-ID {api_key}"))
             .map_err(|_| CoreError::ApiKeyRequired("Unsplash Access Key 格式无效"))?;
+        val.set_sensitive(true);
         headers.insert(AUTHORIZATION, val);
         Ok(headers)
     }
 
     async fn get_bytes_with_backoff(&self, url: &str, api_key: &str) -> Result<Vec<u8>, CoreError> {
         let headers = Self::auth_headers(api_key)?;
-        for attempt in 0..=self.retry_policy.max_retries {
-            let raw = self.net.get_raw(url, Some(headers.clone())).await?;
-            if raw.status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = parse_retry_after_secs(&raw.headers);
-                let delay = self.retry_policy.backoff_delay(attempt, retry_after);
-                if attempt == self.retry_policy.max_retries {
-                    return Err(CoreError::RateLimited {
-                        retry_after_secs: delay.as_secs().max(1),
-                    });
-                }
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-            if !raw.status.is_success() {
-                let preview =
-                    String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
-                return Err(CoreError::HttpStatus {
-                    status: raw.status.as_u16(),
-                    message: preview,
-                });
-            }
-            return Ok(raw.body);
-        }
-        Err(CoreError::RateLimited {
-            retry_after_secs: self.retry_policy.base_delay_secs,
-        })
+        crate::provider::fetch_bytes_with_backoff(
+            &self.net,
+            url,
+            Some(headers),
+            None,
+            self.retry_policy,
+        )
+        .await
     }
 
     /// Triggers Unsplash's mandatory download-tracking endpoint (`links.download_location`)
@@ -167,16 +149,24 @@ impl UnsplashProvider {
         if url.is_empty() || key.is_empty() {
             return Ok(());
         }
+        if !crate::provider::is_same_origin(&self.base_url, url) {
+            tracing::warn!("blocked untrusted cross-origin Unsplash download_location");
+            return Err(CoreError::Decode(
+                "rejected untrusted Unsplash download_location URL".into(),
+            ));
+        }
         let headers = Self::auth_headers(key)?;
-        let raw = self.net.get_raw(url, Some(headers)).await?;
+        let raw = self
+            .net
+            .get_raw_limited(url, Some(headers), crate::http::MAX_TRACKING_BYTES)
+            .await?;
         if !raw.status.is_success() {
             tracing::warn!(
                 status = raw.status.as_u16(),
-                url = %url,
                 "Unsplash download event tracking returned non-success status"
             );
         } else {
-            tracing::debug!(url = %url, "Unsplash download event reported");
+            tracing::debug!("Unsplash download event reported");
         }
         Ok(())
     }
@@ -186,9 +176,12 @@ impl UnsplashProvider {
             .into_iter()
             .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
-                query
-                    .orientation
-                    .matches_min_dims(p.width, p.height, query.min_width, query.min_height)
+                query.orientation.matches_min_dims(
+                    p.width,
+                    p.height,
+                    query.min_width,
+                    query.min_height,
+                )
             })
             .map(|p| {
                 let title = p
@@ -232,7 +225,11 @@ impl UnsplashProvider {
             .collect()
     }
 
-    async fn fetch_inner(&self, query: &FeedQuery, force_search: bool) -> Result<FeedPage, CoreError> {
+    async fn fetch_inner(
+        &self,
+        query: &FeedQuery,
+        force_search: bool,
+    ) -> Result<FeedPage, CoreError> {
         let api_key = Self::require_key(query)?;
         let cache_key = query.cache_key("unsplash");
         if let Some(mut cached) = self
@@ -250,7 +247,7 @@ impl UnsplashProvider {
         } else {
             query
                 .theme_tone
-                .map(|t| t.effective_keyword("", "").to_string())
+                .map(|t| crate::theme_sync::effective_theme_keyword(t, "", "").to_string())
         };
 
         let page = query.page.max(1);
@@ -287,7 +284,10 @@ impl UnsplashProvider {
                 app_domain::UnsplashOrder::Latest => "latest",
                 app_domain::UnsplashOrder::Relevant => "popular",
             };
-            let url = format!("{}/photos?per_page=24&page={page}&order_by={order}", self.base_url);
+            let url = format!(
+                "{}/photos?per_page=24&page={page}&order_by={order}",
+                self.base_url
+            );
             let bytes = self.get_bytes_with_backoff(&url, api_key).await?;
             let photos: Vec<UnsplashPhoto> =
                 serde_json::from_slice(&bytes).map_err(|e| CoreError::Decode(e.to_string()))?;
@@ -301,10 +301,11 @@ impl UnsplashProvider {
             }
         };
 
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cache_key, feed.clone(), Instant::now());
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            cache_key,
+            feed.clone(),
+            Instant::now(),
+        );
         Ok(feed)
     }
 }

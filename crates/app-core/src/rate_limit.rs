@@ -50,6 +50,19 @@ impl TokenBucket {
             Duration::from_secs_f64((missing / self.refill_per_sec).max(0.01))
         }
     }
+
+    /// Atomically reserves one token slot and returns how long the caller must sleep
+    /// before issuing the request. Unlike polling `try_acquire`, concurrent callers
+    /// cannot bypass the rate limit when woken simultaneously.
+    pub fn reserve(&mut self, now: Instant) -> Duration {
+        self.refill(now);
+        self.tokens -= 1.0;
+        if self.tokens >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(((-self.tokens) / self.refill_per_sec).max(0.01))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,13 +84,12 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     pub fn backoff_delay(&self, attempt: u32, retry_after_header: Option<u64>) -> Duration {
+        let cap = self.max_delay_secs.max(1);
         if let Some(secs) = retry_after_header {
-            return Duration::from_secs(secs.clamp(1, 60));
+            return Duration::from_secs(secs.clamp(1, cap));
         }
-        let exp = self
-            .base_delay_secs
-            .saturating_mul(1u64 << attempt.min(5));
-        Duration::from_secs(exp.min(self.max_delay_secs))
+        let exp = self.base_delay_secs.saturating_mul(1u64 << attempt.min(5));
+        Duration::from_secs(exp.min(cap))
     }
 }
 
@@ -162,5 +174,23 @@ mod tests {
         cache.insert("k1".into(), 42u32, t0);
         assert_eq!(cache.get("k1", t0 + Duration::from_secs(299)), Some(42));
         assert_eq!(cache.get("k1", t0 + Duration::from_secs(301)), None);
+    }
+
+    #[test]
+    fn token_bucket_reserve_spaces_concurrent_callers_and_retry_respects_cap() {
+        let t0 = Instant::now();
+        let mut bucket = TokenBucket::new(1, 60, t0); // 1 token/sec
+        assert_eq!(bucket.reserve(t0), Duration::ZERO);
+        let d1 = bucket.reserve(t0);
+        let d2 = bucket.reserve(t0);
+        assert!(d1 >= Duration::from_millis(950) && d1 <= Duration::from_millis(1050));
+        assert!(d2 >= Duration::from_millis(1950) && d2 <= Duration::from_millis(2050));
+
+        let policy = RetryPolicy {
+            max_retries: 2,
+            base_delay_secs: 2,
+            max_delay_secs: 10,
+        };
+        assert_eq!(policy.backoff_delay(0, Some(60)), Duration::from_secs(10));
     }
 }

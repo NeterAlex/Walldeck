@@ -546,7 +546,12 @@ pub(crate) fn render_settings(
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().text_size(px(11.0)).text_color(tokens.muted).child("浅色"))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(tokens.muted)
+                                        .child("浅色"),
+                                )
                                 .child(Input::new(&view.light_kw_input).small()),
                         )
                         .child(
@@ -555,7 +560,12 @@ pub(crate) fn render_settings(
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().text_size(px(11.0)).text_color(tokens.muted).child("深色"))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(tokens.muted)
+                                        .child("深色"),
+                                )
                                 .child(Input::new(&view.dark_kw_input).small()),
                         )
                         .into_any_element(),
@@ -644,7 +654,9 @@ pub(crate) fn render_settings(
             })
             .collect();
             rot_rows.push(SettingEntry {
-                search_text: "轮换 轮换来源 图源 bing wallhaven pexels unsplash konachan 二次元 收藏 本地".into(),
+                search_text:
+                    "轮换 轮换来源 图源 bing wallhaven pexels unsplash konachan 二次元 收藏 本地"
+                        .into(),
                 element: render_stacked_row(
                     "icons/images.svg",
                     "轮换来源",
@@ -1110,9 +1122,7 @@ pub(crate) fn render_settings(
                             }))
                             .into_any_element(),
                     ),
-                    Input::new(&view.proxy_url_input)
-                        .small()
-                        .into_any_element(),
+                    Input::new(&view.proxy_url_input).small().into_any_element(),
                     tokens,
                 ),
             });
@@ -1228,8 +1238,8 @@ pub(crate) fn render_settings(
                     ),
                 },
                 SettingEntry {
-                    search_text: "系统 全局快捷键 热键 hotkey ctrl alt shift 下一张 上一张 锁屏 收藏"
-                        .into(),
+                    search_text:
+                        "系统 全局快捷键 热键 hotkey ctrl alt shift 下一张 上一张 锁屏 收藏".into(),
                     element: render_row(
                         "icons/sparkles.svg",
                         "启用全局快捷键",
@@ -1371,10 +1381,11 @@ pub(crate) fn render_settings(
         .gap(px(6.0))
         .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(&view.settings_search_input).appearance(false).xsmall()),
+            div().flex_1().min_w_0().child(
+                Input::new(&view.settings_search_input)
+                    .appearance(false)
+                    .xsmall(),
+            ),
         );
     if is_searching {
         search_bar = search_bar.child(

@@ -7,6 +7,7 @@ use std::task::{Context, Poll, Waker};
 struct QueueInner<T> {
     items: VecDeque<T>,
     waker: Option<Waker>,
+    sender_count: usize,
     closed: bool,
 }
 
@@ -18,18 +19,40 @@ pub struct WakeSender<T> {
 
 impl<T> Clone for WakeSender<T> {
     fn clone(&self) -> Self {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sender_count = guard.sender_count.saturating_add(1);
+        drop(guard);
         Self {
             inner: self.inner.clone(),
         }
     }
 }
 
+impl<T> Drop for WakeSender<T> {
+    fn drop(&mut self) {
+        let waker = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.sender_count = guard.sender_count.saturating_sub(1);
+            if guard.sender_count == 0 {
+                guard.closed = true;
+                guard.waker.take()
+            } else {
+                None
+            }
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
 impl<T> WakeSender<T> {
-    pub fn send(&self, value: T) {
+    /// Enqueues `value` and returns `false` if the receiver has already been dropped.
+    pub fn send(&self, value: T) -> bool {
         let waker = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.closed {
-                return;
+                return false;
             }
             guard.items.push_back(value);
             guard.waker.take()
@@ -37,6 +60,7 @@ impl<T> WakeSender<T> {
         if let Some(waker) = waker {
             waker.wake();
         }
+        true
     }
 }
 
@@ -45,10 +69,8 @@ pub struct WakeReceiver<T> {
 }
 
 impl<T> WakeReceiver<T> {
-    pub fn next(&self) -> NextFuture<'_, T> {
-        NextFuture {
-            inner: &self.inner,
-        }
+    pub fn recv(&mut self) -> RecvFuture<'_, T> {
+        RecvFuture { inner: &self.inner }
     }
 }
 
@@ -61,11 +83,11 @@ impl<T> Drop for WakeReceiver<T> {
     }
 }
 
-pub struct NextFuture<'a, T> {
+pub struct RecvFuture<'a, T> {
     inner: &'a Arc<Mutex<QueueInner<T>>>,
 }
 
-impl<T> Future for NextFuture<'_, T> {
+impl<T> Future for RecvFuture<'_, T> {
     type Output = Option<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -75,7 +97,13 @@ impl<T> Future for NextFuture<'_, T> {
         } else if guard.closed {
             Poll::Ready(None)
         } else {
-            guard.waker = Some(cx.waker().clone());
+            let should_store = guard
+                .waker
+                .as_ref()
+                .is_none_or(|existing| !existing.will_wake(cx.waker()));
+            if should_store {
+                guard.waker = Some(cx.waker().clone());
+            }
             Poll::Pending
         }
     }
@@ -85,6 +113,7 @@ pub fn wake_channel<T>() -> (WakeSender<T>, WakeReceiver<T>) {
     let inner = Arc::new(Mutex::new(QueueInner {
         items: VecDeque::new(),
         waker: None,
+        sender_count: 1,
         closed: false,
     }));
     (

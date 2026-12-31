@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub use config::{
     AppConfig, KonachanSorting, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
     MIN_THUMB_CACHE_MB, ProxyMode, RotationInterval, RotationSource, ThemeMode, WallhavenSorting,
-    WallpaperFitMode, WindowBackdropMode,
+    WallpaperFitMode, WindowBackdropMode, is_valid_wallhaven_bitstring,
 };
 pub use state::{AppState, HistoryRecord, WallpaperEntry};
 use thiserror::Error;
@@ -703,15 +703,16 @@ pub fn wallhaven_ratio_for(width: u32, height: u32) -> &'static str {
 }
 
 pub fn resolution_badge_for(width: u32, height: u32) -> &'static str {
-    if width >= 5120 || height >= 2880 {
+    let (long, short) = (width.max(height), width.min(height));
+    if long >= 5120 && short >= 2880 {
         "5K"
-    } else if width >= 3840 || height >= 2160 {
+    } else if long >= 3840 && short >= 2160 {
         "4K"
-    } else if width >= 3440 && height >= 1440 && (width as f64 / height as f64) >= 2.2 {
+    } else if width >= 3440 && height >= 1440 && (f64::from(width) / f64::from(height)) >= 2.2 {
         "UWQHD"
-    } else if width >= 2560 || height >= 1440 {
+    } else if long >= 2560 && short >= 1440 {
         "2K"
-    } else if width >= 1920 || height >= 1080 {
+    } else if long >= 1920 && short >= 1080 {
         "1080P"
     } else {
         "HD"
@@ -732,5 +733,61 @@ mod tests {
         assert!(OrientationFilter::Any.matches_min_dims(3840, 2160, 3840, 2160));
         assert!(!OrientationFilter::Any.matches_min_dims(2560, 1440, 3840, 2160));
         assert!(OrientationFilter::Portrait.matches_min_dims(800, 1200, 0, 0));
+    }
+
+    #[test]
+    fn resolution_badge_handles_landscape_portrait_and_ultrawide() {
+        assert_eq!(resolution_badge_for(5120, 2880), "5K");
+        assert_eq!(resolution_badge_for(2880, 5120), "5K");
+        assert_eq!(resolution_badge_for(3840, 2160), "4K");
+        assert_eq!(resolution_badge_for(2160, 3840), "4K");
+        assert_eq!(resolution_badge_for(3440, 1440), "UWQHD");
+        assert_eq!(resolution_badge_for(2560, 1440), "2K");
+        assert_eq!(resolution_badge_for(1440, 2560), "2K");
+        assert_eq!(resolution_badge_for(1920, 1080), "1080P");
+        assert_eq!(resolution_badge_for(1080, 1920), "1080P");
+        assert_eq!(resolution_badge_for(5120, 1080), "1080P");
+        assert_eq!(resolution_badge_for(1280, 720), "HD");
+    }
+
+    #[test]
+    fn aspect_and_ratio_helpers_cover_common_monitors() {
+        assert_eq!(aspect_label_for(3840, 2160), "16:9");
+        assert_eq!(wallhaven_ratio_for(3840, 2160), "16x9");
+        assert_eq!(aspect_label_for(3440, 1440), "21:9");
+        assert_eq!(wallhaven_ratio_for(3440, 1440), "21x9");
+        assert_eq!(aspect_label_for(2560, 1600), "16:10");
+        assert_eq!(aspect_label_for(1080, 1920), "9:16");
+    }
+
+    #[test]
+    fn can_step_prev_matches_step_prev_when_cursor_is_none() {
+        let mut state = AppState::default();
+        assert!(!state.can_step_prev());
+        assert!(state.step_prev().is_none());
+
+        state.history.push_front(HistoryRecord {
+            entry: WallpaperEntry {
+                key: "bing:1".into(),
+                provider_id: "bing".into(),
+                id: "1".into(),
+                title: "One".into(),
+                width: 1920,
+                height: 1080,
+                thumb_url: String::new(),
+                full_url: String::new(),
+                page_url: String::new(),
+                local_path: None,
+                added_at_epoch_secs: 1,
+                author_name: None,
+                author_url: None,
+                download_location: None,
+            },
+            local_path: PathBuf::from("a.jpg"),
+            target_desc: "all".into(),
+            applied_at_epoch_secs: 1,
+        });
+        assert!(state.can_step_prev());
+        assert!(state.step_prev().is_some());
     }
 }

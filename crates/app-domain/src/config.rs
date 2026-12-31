@@ -235,7 +235,30 @@ impl KonachanSorting {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Validates a 3-bit Wallhaven mask (`categories` or `purity`) containing only `'0'`/`'1'` and not `"000"`.
+pub fn is_valid_wallhaven_bitstring(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte == b'0' || byte == b'1') && value != "000"
+}
+
+fn redact_secret(value: &str) -> &'static str {
+    if value.trim().is_empty() {
+        ""
+    } else {
+        "[REDACTED]"
+    }
+}
+
+fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://")
+        && let Some((_userinfo, host)) = rest.rsplit_once('@')
+    {
+        return format!("{scheme}://[REDACTED]@{host}");
+    }
+    trimmed.to_string()
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub rotation_enabled: bool,
@@ -309,14 +332,81 @@ impl AppConfig {
         self.unsplash_access_key = self.unsplash_access_key.trim().to_string();
         self.light_wallpaper_keyword = self.light_wallpaper_keyword.trim().to_string();
         self.dark_wallpaper_keyword = self.dark_wallpaper_keyword.trim().to_string();
-        let valid_purity = self.wallhaven_purity.len() == 3
-            && self
-                .wallhaven_purity
-                .bytes()
-                .all(|byte| byte == b'0' || byte == b'1')
-            && self.wallhaven_purity != "000";
+        let valid_purity = is_valid_wallhaven_bitstring(&self.wallhaven_purity);
         if !valid_purity || self.wallhaven_api_key.is_empty() {
             self.wallhaven_purity = "100".to_string();
         }
+    }
+}
+
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("rotation_enabled", &self.rotation_enabled)
+            .field("rotation_interval", &self.rotation_interval)
+            .field("rotation_source", &self.rotation_source)
+            .field("skip_fullscreen", &self.skip_fullscreen)
+            .field("default_fit", &self.default_fit)
+            .field("thumb_cache_limit_mb", &self.thumb_cache_limit_mb)
+            .field("original_cache_limit_mb", &self.original_cache_limit_mb)
+            .field("proxy_mode", &self.proxy_mode)
+            .field(
+                "custom_proxy_url",
+                &redact_proxy_url(&self.custom_proxy_url),
+            )
+            .field("wallhaven_api_key", &redact_secret(&self.wallhaven_api_key))
+            .field("wallhaven_sorting", &self.wallhaven_sorting)
+            .field("wallhaven_purity", &self.wallhaven_purity)
+            .field("konachan_sorting", &self.konachan_sorting)
+            .field("pexels_api_key", &redact_secret(&self.pexels_api_key))
+            .field(
+                "unsplash_access_key",
+                &redact_secret(&self.unsplash_access_key),
+            )
+            .field("local_folder_paths", &self.local_folder_paths)
+            .field("theme_mode", &self.theme_mode)
+            .field("backdrop_mode", &self.backdrop_mode)
+            .field("sync_wallpaper_with_theme", &self.sync_wallpaper_with_theme)
+            .field(
+                "sync_lock_screen_with_rotation",
+                &self.sync_lock_screen_with_rotation,
+            )
+            .field("global_hotkeys_enabled", &self.global_hotkeys_enabled)
+            .field("light_wallpaper_keyword", &self.light_wallpaper_keyword)
+            .field("dark_wallpaper_keyword", &self.dark_wallpaper_keyword)
+            .field("autostart", &self.autostart)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_api_keys_and_proxy_credentials() {
+        let cfg = AppConfig {
+            custom_proxy_url: "http://alice:s3cr3t@127.0.0.1:7890".into(),
+            wallhaven_api_key: "wh_secret_123".into(),
+            pexels_api_key: "px_secret_456".into(),
+            unsplash_access_key: "us_secret_789".into(),
+            ..AppConfig::default()
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("s3cr3t"));
+        assert!(!rendered.contains("wh_secret_123"));
+        assert!(!rendered.contains("px_secret_456"));
+        assert!(!rendered.contains("us_secret_789"));
+        assert!(rendered.contains("http://[REDACTED]@127.0.0.1:7890"));
+        assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn validates_wallhaven_bitstring() {
+        assert!(is_valid_wallhaven_bitstring("100"));
+        assert!(is_valid_wallhaven_bitstring("111"));
+        assert!(!is_valid_wallhaven_bitstring("000"));
+        assert!(!is_valid_wallhaven_bitstring("10"));
+        assert!(!is_valid_wallhaven_bitstring("100&sorting=random"));
     }
 }

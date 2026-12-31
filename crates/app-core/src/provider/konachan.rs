@@ -3,14 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_domain::{KonachanSorting, OrientationFilter};
-use reqwest::StatusCode;
 use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
 use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
-use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
+use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache};
 
 const DEFAULT_KONACHAN_BASE_URL: &str = "https://konachan.net";
 const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
@@ -129,7 +128,10 @@ impl KonachanProvider {
     }
 
     pub fn build_posts_url(&self, query: &FeedQuery) -> String {
-        let mut tags = vec!["rating:safe".to_string(), query.konachan_sorting.as_tag().to_string()];
+        let mut tags = vec![
+            "rating:safe".to_string(),
+            query.konachan_sorting.as_tag().to_string(),
+        ];
         let user_tags = sanitize_user_tags(&query.keyword);
         if user_tags.is_empty()
             && query.min_width > 0
@@ -157,55 +159,16 @@ impl KonachanProvider {
         )
     }
 
-    async fn acquire_token(&self) {
-        let wait = self
-            .bucket
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .try_acquire(Instant::now());
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-            let _ = self
-                .bucket
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .try_acquire(Instant::now());
-        }
-    }
-
     async fn get_posts_with_backoff(&self, url: &str) -> Result<Vec<KonachanPost>, CoreError> {
-        for attempt in 0..=self.retry_policy.max_retries {
-            self.acquire_token().await;
-            let raw = self.net.get_raw(url, None).await?;
-            if raw.status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = parse_retry_after_secs(&raw.headers);
-                let delay = self.retry_policy.backoff_delay(attempt, retry_after);
-                tracing::warn!(
-                    attempt,
-                    delay_secs = delay.as_secs(),
-                    "Konachan 429 rate limited; backing off"
-                );
-                if attempt == self.retry_policy.max_retries {
-                    return Err(CoreError::RateLimited {
-                        retry_after_secs: delay.as_secs().max(1),
-                    });
-                }
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-            if !raw.status.is_success() {
-                let preview =
-                    String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
-                return Err(CoreError::HttpStatus {
-                    status: raw.status.as_u16(),
-                    message: preview,
-                });
-            }
-            return serde_json::from_slice(&raw.body).map_err(|e| CoreError::Decode(e.to_string()));
-        }
-        Err(CoreError::RateLimited {
-            retry_after_secs: self.retry_policy.base_delay_secs,
-        })
+        let body = crate::provider::fetch_bytes_with_backoff(
+            &self.net,
+            url,
+            None,
+            Some(&self.bucket),
+            self.retry_policy,
+        )
+        .await?;
+        serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
     }
 
     async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
@@ -231,15 +194,20 @@ impl KonachanProvider {
             .filter(|p| {
                 p.rating.as_deref() == Some("s")
                     && !p.is_held
-                    && p.status.as_deref().is_none_or(|s| s.is_empty() || s == "active")
+                    && p.status
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || s == "active")
                     && p.width > 0
                     && p.height > 0
             })
             .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
-                query
-                    .orientation
-                    .matches_min_dims(p.width, p.height, query.min_width, query.min_height)
+                query.orientation.matches_min_dims(
+                    p.width,
+                    p.height,
+                    query.min_width,
+                    query.min_height,
+                )
             })
             .filter_map(|p| {
                 let full_url = normalize_url(p.file_url.as_deref().unwrap_or(""));
@@ -306,10 +274,11 @@ impl KonachanProvider {
             from_cache: false,
         };
         if use_cache {
-            self.cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(cache_key, feed.clone(), Instant::now());
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                cache_key,
+                feed.clone(),
+                Instant::now(),
+            );
         }
         Ok(feed)
     }

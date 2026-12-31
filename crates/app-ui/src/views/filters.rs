@@ -27,16 +27,7 @@ const ONLINE_INSPIRATION_TAGS: &[&str] = &[
 ];
 
 const ANIME_INSPIRATION_TAGS: &[&str] = &[
-    "scenery",
-    "sky",
-    "sunset",
-    "night",
-    "city",
-    "forest",
-    "ocean",
-    "clouds",
-    "minimal",
-    "original",
+    "scenery", "sky", "sunset", "night", "city", "forest", "ocean", "clouds", "minimal", "original",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -422,7 +413,11 @@ fn filter_pill(
         .into_any_element()
 }
 
-fn render_pill_group(title: &'static str, pills: Vec<AnyElement>, tokens: FluentTokens) -> AnyElement {
+fn render_pill_group(
+    title: &'static str,
+    pills: Vec<AnyElement>,
+    tokens: FluentTokens,
+) -> AnyElement {
     let mut row = div().flex().flex_row().flex_wrap().gap(px(5.0));
     for p in pills {
         row = row.child(p);
@@ -961,12 +956,9 @@ pub(crate) fn render_filter_popover(
                 })
                 .collect();
             body = body.child(render_pill_group("方向", ori_pills, tokens));
-            body = body.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(tokens.muted)
-                    .child("来源：konachan.net（已严格锁定全年龄 rating:safe，搜索支持最多 2 个英文标签）"),
-            );
+            body = body.child(div().text_size(px(11.0)).text_color(tokens.muted).child(
+                "来源：konachan.net（已严格锁定全年龄 rating:safe，搜索支持最多 2 个英文标签）",
+            ));
         }
         NavTab::Local => {
             let res_pills = ResolutionTier::ALL
@@ -1087,7 +1079,9 @@ pub(crate) fn render_filter_popover(
                         s.label(),
                         cur_source == s,
                         tokens,
-                        cx.listener(move |this, _, _, cx| this.set_collection_source_filter(tab, s, cx)),
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_collection_source_filter(tab, s, cx)
+                        }),
                     )
                 })
                 .collect();
@@ -1117,7 +1111,9 @@ pub(crate) fn render_filter_popover(
                         m.label(),
                         cur_sort == m,
                         tokens,
-                        cx.listener(move |this, _, _, cx| this.set_collection_sort_mode(tab, m, cx)),
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_collection_sort_mode(tab, m, cx)
+                        }),
                     )
                 })
                 .collect();
