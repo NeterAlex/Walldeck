@@ -20,32 +20,13 @@ fn main() {
             .replace('\\', "/");
 
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
-        // Intentionally omit dpiAware/dpiAwareness so gpui-kit manages DPI scaling itself.
-        let manifest_path = out_dir.join("walldeck.manifest");
-        let manifest_content = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
-    <application>
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
-    </application>
-  </compatibility>
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
-    </windowsSettings>
-  </application>
-</assembly>
-"#;
-        std::fs::write(&manifest_path, manifest_content)
-            .expect("failed to write generated walldeck.manifest");
-        let manifest_rc_path = manifest_path.to_string_lossy().replace('\\', "/");
-
+        // Do not embed an RT_MANIFEST (type 24, ID 1) here: gpui.lib already embeds
+        // the Windows application manifest, and adding a second one fails linking with CVT1100.
         let rc_path = out_dir.join("walldeck.rc");
         let rc_content = format!(
             r#"#pragma code_page(65001)
 
 1 ICON "{icon_path}"
-1 24 "{manifest_rc_path}"
 
 1 VERSIONINFO
 FILEVERSION {major},{minor},{patch},0
