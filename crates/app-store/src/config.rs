@@ -76,6 +76,11 @@ impl app_domain::ConfigRepository for FileConfigRepository {
             .map_err(|error| AppError::Store(error.to_string()))?;
         Ok(())
     }
+
+    fn is_read_only_degraded(&self) -> bool {
+        self.read_only_degraded
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 impl ConfigFileExt for AppConfig {
@@ -165,5 +170,23 @@ wallhaven_sorting = "hot"
         assert_eq!(loaded.theme_mode, ThemeMode::System);
         assert_eq!(loaded.backdrop_mode, WindowBackdropMode::None);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn read_only_degraded_blocks_save_on_unreadable_config() {
+        use app_domain::ConfigRepository as _;
+
+        let dir_as_file = temp_path("dir_as_config");
+        fs::create_dir_all(&dir_as_file).unwrap();
+        let repo = FileConfigRepository::new(dir_as_file.clone());
+        assert!(!repo.is_read_only_degraded());
+
+        // Reading a directory triggers a non-NotFound I/O error -> read-only protection.
+        let loaded = repo.load();
+        assert_eq!(loaded, AppConfig::default());
+        assert!(repo.is_read_only_degraded());
+        assert!(matches!(repo.save(&loaded), Err(AppError::Store(_))));
+
+        let _ = fs::remove_dir_all(dir_as_file.parent().unwrap());
     }
 }

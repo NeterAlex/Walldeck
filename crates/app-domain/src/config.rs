@@ -319,6 +319,14 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn thumb_cache_limit_bytes(&self) -> u64 {
+        self.thumb_cache_limit_mb.saturating_mul(1024 * 1024)
+    }
+
+    pub fn original_cache_limit_bytes(&self) -> u64 {
+        self.original_cache_limit_mb.saturating_mul(1024 * 1024)
+    }
+
     pub fn sanitize(&mut self) {
         self.thumb_cache_limit_mb = self
             .thumb_cache_limit_mb

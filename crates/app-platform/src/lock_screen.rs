@@ -116,13 +116,24 @@ impl Drop for MtaGuard {
 fn run_on_mta_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PlatformError> + Send + 'static,
 ) -> Result<T, PlatformError> {
-    let handle = thread::Builder::new()
+    let (tx, rx) = mpsc::sync_channel(1);
+    let _handle = thread::Builder::new()
         .name("walldeck-lockscreen-mta".to_string())
         .spawn(move || {
-            let _mta = MtaGuard::init()?;
-            work()
+            let res = (|| {
+                let _mta = MtaGuard::init()?;
+                work()
+            })();
+            let _ = tx.send(res);
         })?;
-    handle.join().map_err(|_| PlatformError::WorkerStopped)?
+    match rx.recv_timeout(LOCK_SCREEN_TIMEOUT + Duration::from_secs(2)) {
+        Ok(res) => res,
+        Err(RecvTimeoutError::Timeout) => {
+            tracing::warn!("lock screen WinRT worker exceeded timeout; detaching worker thread");
+            Err(PlatformError::LockScreenTimeout)
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(PlatformError::WorkerStopped),
+    }
 }
 
 fn wait_completion(

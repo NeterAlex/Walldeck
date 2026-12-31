@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use app_core::WallpaperItem;
@@ -49,7 +50,7 @@ impl MainWindow {
             return;
         }
         let snapshot = self.service.snapshot();
-        let limit_bytes = snapshot.config.original_cache_limit_mb * 1024 * 1024;
+        let limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected = snapshot.state.protected_paths();
         let service = self.service.clone();
         self.lock_screen_applying = true;
@@ -62,39 +63,51 @@ impl MainWindow {
 
         cx.spawn(async move |this, cx| {
             let item_dl = item.clone();
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
-                    let outcome = service.apply_lock_screen(&path)?;
-                    // Persist before hopping back to the UI entity so closing the window
-                    // to tray mid-flight never drops the applied lock screen record.
-                    let mut entry = item_dl.to_entry();
-                    entry.local_path = Some(path.clone());
-                    if let Err(error) =
-                        service.record_lock_screen_applied(entry, path, now_epoch_secs())
-                    {
-                        tracing::error!(%error, "failed to persist lock screen state");
-                    }
-                    service.on_wallpaper_applied(&item_dl);
-                    Ok::<app_domain::LockScreenOutcome, app_core::CoreError>(outcome)
-                })
-                .await;
+            let res =
+                cx.background_executor()
+                    .spawn(async move {
+                        let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
+                        let outcome = service.apply_lock_screen(&path)?;
+                        // Persist before hopping back to the UI entity so closing the window
+                        // to tray mid-flight never drops the applied lock screen record.
+                        let mut entry = item_dl.to_entry();
+                        entry.local_path = Some(path.clone());
+                        let persist_err = service
+                            .record_lock_screen_applied(entry, path, now_epoch_secs())
+                            .err()
+                            .map(|error| {
+                                tracing::error!(%error, "failed to persist lock screen state");
+                                error.user_message()
+                            });
+                        service.on_wallpaper_applied(&item_dl);
+                        Ok::<(app_domain::LockScreenOutcome, Option<String>), app_core::CoreError>(
+                            (outcome, persist_err),
+                        )
+                    })
+                    .await;
 
             let _ = this.update(cx, |view, cx| {
                 view.lock_screen_applying = false;
                 match res {
-                    Ok(outcome) => {
+                    Ok((outcome, persist_err)) => {
                         view.cache_stats = view.service.cache_stats();
-                        let text = if outcome.disabled_spotlight {
+                        let base_text = if outcome.disabled_spotlight {
                             format!("已设为锁屏壁纸：{}（已自动关闭 Windows 聚焦）", item.title)
                         } else {
                             format!("已设为锁屏壁纸：{}", item.title)
                         };
-                        view.banner = Some(BannerMessage {
-                            kind: BannerKind::Info,
-                            text,
-                            show_network_actions: false,
+                        view.banner = Some(if let Some(err_msg) = persist_err {
+                            BannerMessage {
+                                kind: BannerKind::Warning,
+                                text: format!("{base_text}，但记录保存失败：{err_msg}"),
+                                show_network_actions: false,
+                            }
+                        } else {
+                            BannerMessage {
+                                kind: BannerKind::Info,
+                                text: base_text,
+                                show_network_actions: false,
+                            }
                         });
                     }
                     Err(err) => {
@@ -155,10 +168,7 @@ impl MainWindow {
         }
 
         let snapshot = self.service.snapshot();
-        let original_limit_bytes = snapshot
-            .config
-            .original_cache_limit_mb
-            .saturating_mul(1024 * 1024);
+        let original_limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected_paths = snapshot.state.protected_paths();
         let service = self.service.clone();
 
@@ -366,13 +376,13 @@ impl MainWindow {
         target: WallpaperTarget,
         cx: &mut Context<Self>,
     ) {
-        self.apply_seq = self.apply_seq.wrapping_add(1);
-        let seq = self.apply_seq;
+        let seq = self
+            .apply_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let latest_seq = self.apply_seq.clone();
         let snapshot = self.service.snapshot();
-        let limit_bytes = snapshot
-            .config
-            .original_cache_limit_mb
-            .saturating_mul(1024 * 1024);
+        let limit_bytes = snapshot.config.original_cache_limit_bytes();
         let fit = snapshot.config.default_fit;
         let protected = snapshot.state.protected_paths();
         let service = self.service.clone();
@@ -395,6 +405,9 @@ impl MainWindow {
                 .background_executor()
                 .spawn(async move {
                     let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
+                    if latest_seq.load(Ordering::Acquire) != seq {
+                        return Ok::<Option<Option<String>>, app_core::CoreError>(None);
+                    }
                     service.apply_wallpaper(target, &path, fit)?;
                     service.on_wallpaper_applied(&item_dl);
                     let mut entry = item_dl.to_entry();
@@ -409,15 +422,16 @@ impl MainWindow {
                     if let Some(tx) = command_tx {
                         let _ = tx.send(AppCommand::SyncTray);
                     }
-                    Ok::<Option<String>, app_core::CoreError>(persist_err)
+                    Ok::<Option<Option<String>>, app_core::CoreError>(Some(persist_err))
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
                 match res {
-                    Ok(persist_err) => {
+                    Ok(None) => return,
+                    Ok(Some(persist_err)) => {
                         view.cache_stats = view.service.cache_stats();
-                        if view.apply_seq == seq {
+                        if view.apply_seq.load(Ordering::Acquire) == seq {
                             view.banner = Some(if let Some(err_msg) = persist_err {
                                 BannerMessage {
                                     kind: BannerKind::Warning,
@@ -438,7 +452,7 @@ impl MainWindow {
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "failed to apply wallpaper");
-                        if view.apply_seq == seq {
+                        if view.apply_seq.load(Ordering::Acquire) == seq {
                             view.banner = Some(BannerMessage {
                                 kind: BannerKind::Error,
                                 text: err.user_message(),

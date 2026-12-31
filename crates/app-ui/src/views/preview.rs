@@ -292,6 +292,31 @@ pub(crate) fn render_preview_overlay(
                     .object_fit(ObjectFit::Contain),
             )
             .into_any_element()
+    } else if preview.original_error.is_some() {
+        div()
+            .id("preview-image-surface")
+            .size(px(240.0))
+            .rounded(px(8.0))
+            .bg(rgba(0x181c24cc))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(rgba(0xfca5a5ff)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(0xe2e8f0ff))
+                    .child("图片加载失败"),
+            )
+            .into_any_element()
     } else {
         div()
             .id("preview-image-surface")

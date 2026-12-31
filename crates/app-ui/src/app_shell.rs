@@ -123,10 +123,15 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
     tray.update_state(tray_menu_state(&service));
 
     let theme_tx = cmd_tx.clone();
-    let _theme_watcher = spawn_theme_watcher(move |is_light| {
+    let _theme_watcher = match spawn_theme_watcher(move |is_light| {
         let _ = theme_tx.send(AppCommand::SystemThemeChanged(is_light));
-    })
-    .ok();
+    }) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            tracing::warn!(%error, "failed to spawn system theme watcher");
+            None
+        }
+    };
 
     let service_for_app = service.clone();
     let tray_for_app = tray.clone();
@@ -307,32 +312,48 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                                 let outcome = service.apply_lock_screen(&path)?;
                                                 let mut entry = current.entry;
                                                 entry.local_path = Some(path.clone());
-                                                if let Err(error) =
-                                                    service.record_lock_screen_applied(
+                                                let persist_err = service
+                                                    .record_lock_screen_applied(
                                                         entry,
                                                         path,
                                                         app_domain::now_epoch_secs(),
                                                     )
-                                                {
-                                                    tracing::error!(%error, "failed to persist lock screen state");
-                                                }
-                                                Ok::<app_domain::LockScreenOutcome, AppError>(
-                                                    outcome,
-                                                )
+                                                    .err()
+                                                    .map(|error| {
+                                                        tracing::error!(%error, "failed to persist lock screen state");
+                                                        error.user_message()
+                                                    });
+                                                Ok::<
+                                                    (app_domain::LockScreenOutcome, Option<String>),
+                                                    AppError,
+                                                >((outcome, persist_err))
                                             })
                                             .await;
                                         let banner = match result {
-                                            Ok(outcome) => BannerMessage {
-                                                kind: BannerKind::Info,
-                                                text: if outcome.disabled_spotlight {
+                                            Ok((outcome, persist_err)) => {
+                                                let base_text = if outcome.disabled_spotlight {
                                                     format!(
                                                         "已设为锁屏壁纸：{title}（已自动关闭 Windows 聚焦）"
                                                     )
                                                 } else {
                                                     format!("已设为锁屏壁纸：{title}")
-                                                },
-                                                show_network_actions: false,
-                                            },
+                                                };
+                                                if let Some(err_msg) = persist_err {
+                                                    BannerMessage {
+                                                        kind: BannerKind::Warning,
+                                                        text: format!(
+                                                            "{base_text}，但记录保存失败：{err_msg}"
+                                                        ),
+                                                        show_network_actions: false,
+                                                    }
+                                                } else {
+                                                    BannerMessage {
+                                                        kind: BannerKind::Info,
+                                                        text: base_text,
+                                                        show_network_actions: false,
+                                                    }
+                                                }
+                                            }
                                             Err(error) => {
                                                 tracing::error!(%error, "failed to set current wallpaper as lock screen");
                                                 BannerMessage {
@@ -599,17 +620,20 @@ fn open_or_focus_window(
             (l1_cache, task)
         });
         let (l1_cache, task) = open_result;
-        if let Ok((handle, view)) = task.await {
-            *slot_store.lock().unwrap_or_else(|error| error.into_inner()) = Some(WindowSlot {
-                handle,
-                view,
-                l1_cache,
-            });
-            cx.update(|cx| {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-            });
-        } else {
-            tracing::error!("failed to open main window");
+        match task.await {
+            Ok((handle, view)) => {
+                *slot_store.lock().unwrap_or_else(|error| error.into_inner()) = Some(WindowSlot {
+                    handle,
+                    view,
+                    l1_cache,
+                });
+                cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to open main window");
+            }
         }
         opening_done.store(false, Ordering::Release);
     })

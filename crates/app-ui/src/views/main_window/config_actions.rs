@@ -467,7 +467,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_config(|c| c.theme_mode = mode, cx);
+        if !self.update_config(|c| c.theme_mode = mode, cx) {
+            return;
+        }
         apply_theme(mode, cx);
         let backdrop = self.config_snapshot().backdrop_mode;
         apply_window_backdrop(backdrop, resolve_is_dark(mode), window, cx);
@@ -477,7 +479,9 @@ impl MainWindow {
     pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
         match self.service.apply_autostart(enabled) {
             Ok(()) => {
-                self.update_config(|c| c.autostart = enabled, cx);
+                if !self.update_config(|c| c.autostart = enabled, cx) {
+                    return;
+                }
                 self.banner = Some(BannerMessage {
                     kind: BannerKind::Info,
                     text: if enabled {
@@ -511,7 +515,7 @@ impl MainWindow {
             let _ = c.clear_all(None, cx);
         });
         self.cache_stats = self.service.cache_stats();
-        let freed = thumbs_rep.freed_bytes + orig_rep.freed_bytes;
+        let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
         self.banner = Some(BannerMessage {
             kind: BannerKind::Info,
             text: format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),

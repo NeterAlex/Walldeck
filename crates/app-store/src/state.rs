@@ -68,6 +68,11 @@ impl app_domain::StateRepository for FileStateRepository {
         atomic_write(&self.path, &bytes).map_err(|error| AppError::Store(error.to_string()))?;
         Ok(())
     }
+
+    fn is_read_only_degraded(&self) -> bool {
+        self.read_only_degraded
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 impl StateFileExt for AppState {

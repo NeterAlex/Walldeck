@@ -421,9 +421,29 @@ impl ApplicationService {
         })
     }
 
+    pub fn is_storage_read_only_degraded(&self) -> bool {
+        self.config_repository.is_read_only_degraded()
+            || self.state_repository.is_read_only_degraded()
+    }
+
     pub fn update_config(
         &self,
         update: impl FnOnce(&mut AppConfig),
+    ) -> Result<AppConfig, AppError> {
+        self.mutate_config(update, false)
+    }
+
+    pub fn update_config_and_schedule(
+        &self,
+        update: impl FnOnce(&mut AppConfig),
+    ) -> Result<AppConfig, AppError> {
+        self.mutate_config(update, true)
+    }
+
+    fn mutate_config(
+        &self,
+        update: impl FnOnce(&mut AppConfig),
+        reschedule: bool,
     ) -> Result<AppConfig, AppError> {
         let _persistence = self
             .persistence
@@ -449,7 +469,15 @@ impl ApplicationService {
         let folders_changed = prev_folders != candidate.local_folder_paths;
         {
             let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let enabled = candidate.rotation_enabled;
+            let interval = candidate.rotation_interval.as_duration();
             guard.snapshot.config = candidate.clone();
+            if reschedule {
+                guard
+                    .snapshot
+                    .scheduler
+                    .update_schedule(enabled, interval, Instant::now());
+            }
         }
         if folders_changed {
             self.feeds
@@ -458,32 +486,6 @@ impl ApplicationService {
         if keys_changed {
             self.clear_feed_caches();
         }
-        Ok(candidate)
-    }
-
-    pub fn update_config_and_schedule(
-        &self,
-        update: impl FnOnce(&mut AppConfig),
-    ) -> Result<AppConfig, AppError> {
-        let _persistence = self
-            .persistence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
-            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.config.clone()
-        };
-        update(&mut candidate);
-        candidate.sanitize();
-        self.config_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let enabled = candidate.rotation_enabled;
-        let interval = candidate.rotation_interval.as_duration();
-        guard.snapshot.config = candidate.clone();
-        guard
-            .snapshot
-            .scheduler
-            .update_schedule(enabled, interval, Instant::now());
         Ok(candidate)
     }
 
@@ -1020,14 +1022,8 @@ impl ApplicationService {
             cursor: snapshot.rotation_cursor,
             skip_fullscreen: snapshot.config.skip_fullscreen,
             fit: snapshot.config.default_fit,
-            original_limit: snapshot
-                .config
-                .original_cache_limit_mb
-                .saturating_mul(1024 * 1024),
-            thumb_limit: snapshot
-                .config
-                .thumb_cache_limit_mb
-                .saturating_mul(1024 * 1024),
+            original_limit: snapshot.config.original_cache_limit_bytes(),
+            thumb_limit: snapshot.config.thumb_cache_limit_bytes(),
         }
     }
 
@@ -1271,6 +1267,8 @@ mod tests {
         calls: Mutex<Vec<(FeedSource, Option<String>, String)>>,
         items: Mutex<Vec<CoreWallpaperItem>>,
         applied_hooks: Mutex<Vec<String>>,
+        cleared: Mutex<usize>,
+        local_folders: Mutex<Vec<Vec<PathBuf>>>,
     }
 
     impl FakeFeedGateway {
@@ -1279,6 +1277,8 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 items: Mutex::new(items),
                 applied_hooks: Mutex::new(Vec::new()),
+                cleared: Mutex::new(0),
+                local_folders: Mutex::new(Vec::new()),
             }
         }
     }
@@ -1296,8 +1296,12 @@ mod tests {
                 from_cache: false,
             })
         }
-        fn set_local_folders(&self, _folders: Vec<PathBuf>) {}
-        fn clear_caches(&self) {}
+        fn set_local_folders(&self, folders: Vec<PathBuf>) {
+            self.local_folders.lock().unwrap().push(folders);
+        }
+        fn clear_caches(&self) {
+            *self.cleared.lock().unwrap() += 1;
+        }
         fn reload_proxy(&self, _proxy: &ProxyConfig) -> Result<(), AppError> {
             Ok(())
         }
@@ -1525,6 +1529,30 @@ mod tests {
         assert_eq!(restored.entry.key, "bing:old");
         assert_eq!(service.snapshot().state.history_cursor, Some(1));
         assert_eq!(*state_repo.saves.lock().unwrap(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_config_and_schedule_syncs_api_keys_and_folders() {
+        let (root, paths, _img) = temp_fixture("schedule_sync");
+        let (service, _cfg_repo, _state_repo, _platform, feeds) = build_service(
+            &paths,
+            AppConfig::default(),
+            AppState::default(),
+            Vec::new(),
+        );
+
+        let folder = root.join("custom_wallpapers");
+        service
+            .update_config_and_schedule(|cfg| {
+                cfg.wallhaven_api_key = "new-key".into();
+                cfg.local_folder_paths = vec![folder.clone()];
+            })
+            .unwrap();
+
+        assert_eq!(*feeds.cleared.lock().unwrap(), 1);
+        assert_eq!(*feeds.local_folders.lock().unwrap(), vec![vec![folder]]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

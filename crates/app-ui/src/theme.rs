@@ -66,22 +66,17 @@ pub fn apply_window_backdrop(
     };
     if let RawWindowHandle::Win32(win32) = handle.as_raw() {
         let hwnd = win32.hwnd.get();
-        let _ = set_immersive_dark_mode(hwnd, is_dark);
-        match mode {
-            WindowBackdropMode::Acrylic => {
-                if let Err(err) = apply_system_backdrop(hwnd, BackdropKind::Acrylic) {
-                    tracing::warn!(error = %err, "failed to enable Acrylic backdrop");
-                }
-            }
-            WindowBackdropMode::None => {
-                let _ = apply_system_backdrop(hwnd, BackdropKind::None);
-            }
-            WindowBackdropMode::Mica => {
-                let _ = apply_system_backdrop(hwnd, BackdropKind::Mica);
-            }
-            WindowBackdropMode::MicaAlt => {
-                let _ = apply_system_backdrop(hwnd, BackdropKind::Tabbed);
-            }
+        if let Err(err) = set_immersive_dark_mode(hwnd, is_dark) {
+            tracing::warn!(error = %err, is_dark, "failed to set immersive dark mode");
+        }
+        let backdrop_kind = match mode {
+            WindowBackdropMode::Acrylic => BackdropKind::Acrylic,
+            WindowBackdropMode::None => BackdropKind::None,
+            WindowBackdropMode::Mica => BackdropKind::Mica,
+            WindowBackdropMode::MicaAlt => BackdropKind::Tabbed,
+        };
+        if let Err(err) = apply_system_backdrop(hwnd, backdrop_kind) {
+            tracing::warn!(error = %err, ?mode, "failed to apply system backdrop");
         }
     }
 }

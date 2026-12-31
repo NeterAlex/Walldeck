@@ -280,10 +280,7 @@ impl MainWindow {
         let key = item.key.clone();
         let item_clone = item.clone();
         let service = self.service.clone();
-        let limit_bytes = self
-            .config_snapshot()
-            .thumb_cache_limit_mb
-            .saturating_mul(1024 * 1024);
+        let limit_bytes = self.config_snapshot().thumb_cache_limit_bytes();
         self.thumb_in_flight.insert(key.clone());
 
         cx.spawn(async move |this, cx| {
@@ -316,10 +313,7 @@ impl MainWindow {
 
         let snapshot = self.service.snapshot();
         let downloads_dir = snapshot.paths.downloads_dir;
-        let original_limit_bytes = snapshot
-            .config
-            .original_cache_limit_mb
-            .saturating_mul(1024 * 1024);
+        let original_limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected_paths = snapshot.state.protected_paths();
         let service = self.service.clone();
         self.banner = Some(BannerMessage {
@@ -354,7 +348,7 @@ impl MainWindow {
                     Err(error) => BannerMessage {
                         kind: BannerKind::Error,
                         text: format!("图片下载失败：{}", error.user_message()),
-                        show_network_actions: false,
+                        show_network_actions: error.is_network_or_proxy(),
                     },
                 });
                 cx.notify();

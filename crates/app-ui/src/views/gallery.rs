@@ -399,7 +399,6 @@ fn render_card(
     let thumb_path = view.thumb_path(&item.key).cloned();
     let thumb_failed = view.thumb_failed.contains(&item.key);
     let badge = match item.resolution_badge() {
-        "5K" => "4K",
         "UWQHD" => "超宽",
         "HD" => "",
         resolution => resolution,
@@ -668,7 +667,9 @@ fn render_card(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
-            this.download_wallpaper(item_for_download.clone(), cx);
+            if !is_downloading {
+                this.download_wallpaper(item_for_download.clone(), cx);
+            }
         }))
         .child(
             Icon::default()

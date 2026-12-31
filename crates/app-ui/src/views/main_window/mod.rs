@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use app_core::ApplicationService;
 use app_core::CacheStats;
@@ -302,7 +303,7 @@ pub struct MainWindow {
     pub(crate) banner: Option<BannerMessage>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
-    apply_seq: u64,
+    apply_seq: Arc<AtomicU64>,
     pub(crate) monitor_picker_item: Option<WallpaperItem>,
     pub(crate) cache_stats: CacheStats,
 
@@ -343,19 +344,19 @@ impl MainWindow {
             s
         });
         let wallhaven_key_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
+            let mut s = InputState::new(window, cx).masked(true);
             s.set_placeholder("留空仅浏览常规内容", window, cx);
             s.set_value(cfg.wallhaven_api_key.clone(), window, cx);
             s
         });
         let pexels_key_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
+            let mut s = InputState::new(window, cx).masked(true);
             s.set_placeholder("填入 Pexels API Key", window, cx);
             s.set_value(cfg.pexels_api_key.clone(), window, cx);
             s
         });
         let unsplash_key_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
+            let mut s = InputState::new(window, cx).masked(true);
             s.set_placeholder("填入 Unsplash Access Key", window, cx);
             s.set_value(cfg.unsplash_access_key.clone(), window, cx);
             s
@@ -524,7 +525,7 @@ impl MainWindow {
             banner: None,
             preview: None,
             preview_request_id: 0,
-            apply_seq: 0,
+            apply_seq: Arc::new(AtomicU64::new(0)),
             monitor_picker_item: None,
             cache_stats,
             search_input,
@@ -542,6 +543,14 @@ impl MainWindow {
         };
 
         view.load_tab(NavTab::Bing, 1, false, cx);
+        if view.service.is_storage_read_only_degraded() {
+            view.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: "配置或状态文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查文件权限后重启"
+                    .to_string(),
+                show_network_actions: false,
+            });
+        }
         view
     }
 

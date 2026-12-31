@@ -196,11 +196,17 @@ impl AppPaths {
 pub trait ConfigRepository: Send + Sync + 'static {
     fn load(&self) -> AppConfig;
     fn save(&self, config: &AppConfig) -> Result<(), AppError>;
+    fn is_read_only_degraded(&self) -> bool {
+        false
+    }
 }
 
 pub trait StateRepository: Send + Sync + 'static {
     fn load(&self) -> AppState;
     fn save(&self, state: &AppState) -> Result<(), AppError>;
+    fn is_read_only_degraded(&self) -> bool {
+        false
+    }
 }
 
 pub trait WallpaperPlatform: Send + Sync + 'static {
