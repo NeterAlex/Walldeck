@@ -49,6 +49,8 @@ pub(crate) fn popover_card(tokens: FluentTokens) -> Div {
         .shadow_md()
 }
 
+pub(crate) type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
+
 pub(crate) struct OverlayButtonProps {
     pub(crate) id: ElementId,
     pub(crate) aria_label: SharedString,
@@ -56,7 +58,7 @@ pub(crate) struct OverlayButtonProps {
     pub(crate) radius_px: f32,
     pub(crate) disabled: bool,
     pub(crate) danger: bool,
-    pub(crate) tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
+    pub(crate) tooltip: Option<TooltipBuilder>,
     pub(crate) stop_mouse_down: bool,
 }
 

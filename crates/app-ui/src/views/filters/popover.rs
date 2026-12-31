@@ -120,7 +120,7 @@ fn render_color_palette(
                 .border_color(if active {
                     tokens.primary_bg
                 } else {
-                    gpui_kit::transparent_black().into()
+                    gpui_kit::transparent_black()
                 })
                 .tooltip(ui_tooltip(s.label()))
                 .on_click(cx.listener(move |this, _, _, cx| {

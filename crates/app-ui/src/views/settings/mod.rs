@@ -191,13 +191,13 @@ pub(crate) fn render_settings(
                 .bg(if active {
                     tokens.segment_active
                 } else {
-                    gpui_kit::transparent_black().into()
+                    gpui_kit::transparent_black()
                 })
                 .border_1()
                 .border_color(if active {
                     tokens.border
                 } else {
-                    gpui_kit::transparent_black().into()
+                    gpui_kit::transparent_black()
                 })
                 .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
                 .flex()
