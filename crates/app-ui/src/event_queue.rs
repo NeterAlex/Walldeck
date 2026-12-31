@@ -146,19 +146,21 @@ mod tests {
         let waker = Waker::from(wakes.clone());
         let mut cx = Context::from_waker(&waker);
 
-        let mut fut = rx.recv();
-        assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+        {
+            let mut fut = rx.recv();
+            assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
+            assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
 
-        assert!(tx1.send(10));
-        assert!(tx2.send(20));
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
-        assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Ready(Some(10)));
-        drop(fut);
+            assert!(tx1.send(10));
+            assert!(tx2.send(20));
+            assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+            assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Ready(Some(10)));
+        }
 
-        let mut fut2 = rx.recv();
-        assert_eq!(Pin::new(&mut fut2).poll(&mut cx), Poll::Ready(Some(20)));
-        drop(fut2);
+        {
+            let mut fut2 = rx.recv();
+            assert_eq!(Pin::new(&mut fut2).poll(&mut cx), Poll::Ready(Some(20)));
+        }
 
         let mut fut3 = rx.recv();
         assert_eq!(Pin::new(&mut fut3).poll(&mut cx), Poll::Pending);
