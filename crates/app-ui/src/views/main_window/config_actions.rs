@@ -1,0 +1,554 @@
+use std::path::PathBuf;
+
+use app_core::CacheStats;
+use app_domain::AppConfig;
+use app_domain::KonachanSorting;
+use app_domain::ProxyMode;
+use app_domain::RotationInterval;
+use app_domain::RotationSource;
+use app_domain::ThemeMode;
+use app_domain::WallhavenSorting;
+use app_domain::WallpaperFitMode;
+use app_domain::WindowBackdropMode;
+use gpui_kit::AppContext as _;
+use gpui_kit::Context;
+use gpui_kit::Window;
+use raw_window_handle::HasWindowHandle as _;
+use raw_window_handle::RawWindowHandle;
+
+use crate::app_shell::AppCommand;
+use crate::theme::apply_theme;
+use crate::theme::apply_window_backdrop;
+use crate::theme::resolve_is_dark;
+
+use super::BannerKind;
+use super::BannerMessage;
+use super::MainWindow;
+use super::NavTab;
+
+impl MainWindow {
+    pub(crate) fn update_config(
+        &mut self,
+        f: impl FnOnce(&mut AppConfig),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Err(error) = self.service.update_config_and_schedule(f) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+            return false;
+        }
+        self.notify_controller(AppCommand::ConfigChanged);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn set_rotation_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.rotation_enabled = enabled, cx);
+    }
+
+    pub(crate) fn set_skip_fullscreen(&mut self, skip: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.skip_fullscreen = skip, cx);
+    }
+
+    pub(crate) fn set_rotation_interval(
+        &mut self,
+        interval: RotationInterval,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(|c| c.rotation_interval = interval, cx);
+    }
+
+    pub(crate) fn set_rotation_source(&mut self, source: RotationSource, cx: &mut Context<Self>) {
+        self.update_config(|c| c.rotation_source = source, cx);
+    }
+
+    pub(crate) fn set_default_fit(&mut self, fit: WallpaperFitMode, cx: &mut Context<Self>) {
+        self.update_config(|c| c.default_fit = fit, cx);
+    }
+
+    pub(crate) fn set_wallhaven_sorting(
+        &mut self,
+        sorting: WallhavenSorting,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.update_config(|c| c.wallhaven_sorting = sorting, cx) {
+            return;
+        }
+        self.wallhaven_sorting = sorting;
+        if self.active_tab == NavTab::Wallhaven {
+            self.load_tab(NavTab::Wallhaven, 1, false, cx);
+        }
+    }
+
+    pub(crate) fn set_konachan_sorting(
+        &mut self,
+        sorting: KonachanSorting,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.update_config(|c| c.konachan_sorting = sorting, cx) {
+            return;
+        }
+        self.konachan_sorting = sorting;
+        if self.active_tab == NavTab::Konachan {
+            self.load_tab(NavTab::Konachan, 1, false, cx);
+        }
+    }
+
+    pub(crate) fn save_wallhaven_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.wallhaven_key_input.read(cx).value().trim().to_string();
+        if !self.update_config(|c| c.wallhaven_api_key = key, cx) {
+            return;
+        }
+        self.service.clear_feed_caches();
+        self.invalidate_tab_pages(NavTab::Wallhaven);
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "Wallhaven API Key 已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn save_pexels_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.pexels_key_input.read(cx).value().trim().to_string();
+        if !self.update_config(|c| c.pexels_api_key = key, cx) {
+            return;
+        }
+        self.service.clear_feed_caches();
+        self.invalidate_tab_pages(NavTab::Pexels);
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "Pexels API Key 已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn save_unsplash_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.unsplash_key_input.read(cx).value().trim().to_string();
+        if !self.update_config(|c| c.unsplash_access_key = key, cx) {
+            return;
+        }
+        self.service.clear_feed_caches();
+        self.invalidate_tab_pages(NavTab::Unsplash);
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "Unsplash Access Key 已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_backdrop_mode(
+        &mut self,
+        mode: WindowBackdropMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.update_config(|c| c.backdrop_mode = mode, cx) {
+            return;
+        }
+        let is_dark = resolve_is_dark(self.config_snapshot().theme_mode);
+        apply_window_backdrop(mode, is_dark, window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_sync_wallpaper_with_theme(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.sync_wallpaper_with_theme = enabled, cx);
+    }
+
+    pub(crate) fn set_sync_lock_screen_with_rotation(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(|c| c.sync_lock_screen_with_rotation = enabled, cx);
+    }
+
+    pub(crate) fn set_global_hotkeys_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.global_hotkeys_enabled = enabled, cx);
+    }
+
+    pub(crate) fn toggle_wallhaven_purity_bit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let cfg = self.config_snapshot();
+        if cfg.wallhaven_api_key.is_empty() || index >= 3 {
+            return;
+        }
+        let mut bytes = cfg.wallhaven_purity.into_bytes();
+        if bytes.len() != 3 {
+            bytes = b"100".to_vec();
+        }
+        bytes[index] = if bytes[index] == b'1' { b'0' } else { b'1' };
+        if bytes == b"000" {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: "Wallhaven 分级至少需要保留 1 项".to_string(),
+                show_network_actions: false,
+            });
+            cx.notify();
+            return;
+        }
+        let next = String::from_utf8(bytes).unwrap_or_else(|_| "100".to_string());
+        if !self.update_config(|c| c.wallhaven_purity = next, cx) {
+            return;
+        }
+        self.service.clear_feed_caches();
+        self.invalidate_tab_pages(NavTab::Wallhaven);
+        if self.active_tab == NavTab::Wallhaven {
+            self.load_tab(NavTab::Wallhaven, 1, false, cx);
+        }
+    }
+
+    pub(crate) fn remove_blacklist_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.remove_blacklist(key) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+        } else {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Info,
+                text: "已从黑名单恢复该壁纸".to_string(),
+                show_network_actions: false,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_blacklist(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.clear_blacklist() {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+        } else {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Info,
+                text: "已清空黑名单".to_string(),
+                show_network_actions: false,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_dir(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.open_dir(path) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reveal_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.reveal_file(path) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: error.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn save_theme_keywords(&mut self, cx: &mut Context<Self>) {
+        let light_kw = self.light_kw_input.read(cx).value().trim().to_string();
+        let dark_kw = self.dark_kw_input.read(cx).value().trim().to_string();
+        if !self.update_config(
+            |c| {
+                c.light_wallpaper_keyword = light_kw;
+                c.dark_wallpaper_keyword = dark_kw;
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: "深浅色壁纸搜索偏好已保存".to_string(),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_attribution_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Err(err) = self.service.open_external_url(url) {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: err.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn add_local_folder_from_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.local_folder_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        self.add_local_folder_path(PathBuf::from(&raw), &raw, cx);
+    }
+
+    pub(crate) fn browse_local_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_picker_open {
+            return;
+        }
+        let owner_hwnd = window
+            .window_handle()
+            .ok()
+            .and_then(|handle| match handle.as_raw() {
+                RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+                _ => None,
+            });
+        let service = self.service.clone();
+        self.folder_picker_open = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.pick_folder(owner_hwnd) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.folder_picker_open = false;
+                match result {
+                    Ok(Some(path)) => {
+                        let raw = path.display().to_string();
+                        view.add_local_folder_path(path, &raw, cx);
+                    }
+                    Ok(None) => cx.notify(),
+                    Err(error) => {
+                        view.banner = Some(BannerMessage {
+                            kind: BannerKind::Warning,
+                            text: error.user_message(),
+                            show_network_actions: false,
+                        });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn add_local_folder_path(
+        &mut self,
+        path: PathBuf,
+        raw: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !path.is_dir() {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Warning,
+                text: format!("目录不存在或无法访问：{raw}"),
+                show_network_actions: false,
+            });
+            cx.notify();
+            return;
+        }
+        match self.service.update_config(|config| {
+            if !config.local_folder_paths.contains(&path) {
+                config.local_folder_paths.push(path.clone());
+            }
+        }) {
+            Ok(config) => self.service.set_local_folders(config.local_folder_paths),
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+                cx.notify();
+                return;
+            }
+        }
+        self.invalidate_tab_pages(NavTab::Local);
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: format!("已添加本地图库目录：{raw}"),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        match self.service.update_config(|config| {
+            config.local_folder_paths.retain(|folder| folder != path);
+        }) {
+            Ok(config) => self.service.set_local_folders(config.local_folder_paths),
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+                cx.notify();
+                return;
+            }
+        }
+        if self.tab_filters.local_folder.as_ref() == Some(path) {
+            self.tab_filters.local_folder = None;
+        }
+        self.invalidate_tab_pages(NavTab::Local);
+        cx.notify();
+    }
+
+    pub(crate) fn set_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
+        if mode == ProxyMode::Custom {
+            self.proxy_mode_selection = ProxyMode::Custom;
+            let has_saved_url = !self.config_snapshot().custom_proxy_url.trim().is_empty();
+            if has_saved_url {
+                if let Err(error) = self.service.apply_proxy_settings(ProxyMode::Custom, None) {
+                    self.banner = Some(BannerMessage {
+                        kind: BannerKind::Error,
+                        text: error.user_message(),
+                        show_network_actions: false,
+                    });
+                } else {
+                    self.notify_controller(AppCommand::ConfigChanged);
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        match self.service.apply_proxy_settings(mode, None) {
+            Ok(_) => {
+                self.proxy_mode_selection = mode;
+                self.notify_controller(AppCommand::ConfigChanged);
+            }
+            Err(error) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: error.user_message(),
+                    show_network_actions: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_proxy_settings(&mut self, cx: &mut Context<Self>) {
+        let url = self.proxy_url_input.read(cx).value().trim().to_string();
+        match self
+            .service
+            .apply_proxy_settings(ProxyMode::Custom, Some(url))
+        {
+            Ok(_) => {
+                self.proxy_mode_selection = ProxyMode::Custom;
+                self.notify_controller(AppCommand::ConfigChanged);
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Info,
+                    text: "代理设置已保存并立即生效".to_string(),
+                    show_network_actions: false,
+                });
+            }
+            Err(err) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: err.user_message(),
+                    show_network_actions: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_theme_mode(
+        &mut self,
+        mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(|c| c.theme_mode = mode, cx);
+        apply_theme(mode, cx);
+        let backdrop = self.config_snapshot().backdrop_mode;
+        apply_window_backdrop(backdrop, resolve_is_dark(mode), window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        match self.service.apply_autostart(enabled) {
+            Ok(()) => {
+                self.update_config(|c| c.autostart = enabled, cx);
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Info,
+                    text: if enabled {
+                        "已开启开机自启"
+                    } else {
+                        "已关闭开机自启"
+                    }
+                    .to_string(),
+                    show_network_actions: false,
+                });
+            }
+            Err(err) => {
+                self.banner = Some(BannerMessage {
+                    kind: BannerKind::Error,
+                    text: err.user_message(),
+                    show_network_actions: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_disk_cache(&mut self, cx: &mut Context<Self>) {
+        let (thumbs_rep, orig_rep) = self.service.clear_cache();
+        self.thumb_paths.clear();
+        self.thumb_failed.clear();
+        self.l1_cache.update(cx, |c, cx| {
+            let _ = c.clear_all(None, cx);
+        });
+        self.preview_cache.update(cx, |c, cx| {
+            let _ = c.clear_all(None, cx);
+        });
+        self.cache_stats = self.service.cache_stats();
+        let freed = thumbs_rep.freed_bytes + orig_rep.freed_bytes;
+        self.banner = Some(BannerMessage {
+            kind: BannerKind::Info,
+            text: format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),
+            show_network_actions: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_logs_dir(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.service.open_logs_dir() {
+            self.banner = Some(BannerMessage {
+                kind: BannerKind::Error,
+                text: err.user_message(),
+                show_network_actions: false,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn notify_controller(&self, cmd: AppCommand) {
+        if let Some(tx) = &self.command_tx {
+            tx.send(cmd);
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_light_dark_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if resolve_is_dark(self.config_snapshot().theme_mode) {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.set_theme_mode(next, window, cx);
+    }
+}

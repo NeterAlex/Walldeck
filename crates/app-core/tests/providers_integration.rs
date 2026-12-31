@@ -516,10 +516,22 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
             assert!(png.len() > 180 * 1024);
             return ("200 OK", "image/png", "", png);
         }
-        assert!(path.starts_with("/post.json?limit=40&page=1&tags="), "bad path: {path}");
-        assert!(path.contains("rating%3Asafe"), "missing rating:safe: {path}");
-        assert!(!path.contains("explicit"), "user must not override rating: {path}");
-        assert!(!path.contains("-rating"), "user must not negate rating:safe: {path}");
+        assert!(
+            path.starts_with("/post.json?limit=40&page=1&tags="),
+            "bad path: {path}"
+        );
+        assert!(
+            path.contains("rating%3Asafe"),
+            "missing rating:safe: {path}"
+        );
+        assert!(
+            !path.contains("explicit"),
+            "user must not override rating: {path}"
+        );
+        assert!(
+            !path.contains("-rating"),
+            "user must not negate rating:safe: {path}"
+        );
 
         let mut posts = vec![
             r#"{"id":101,"tags":"highres scenery sunset_sky","file_ext":"png","file_url":"//konachan.net/image/101.png","sample_url":"https://konachan.net/sample/101.jpg","jpeg_url":"https://konachan.net/jpeg/101.jpg","rating":"s","status":"active","is_held":false,"width":3840,"height":2160}"#.to_string(),
@@ -561,7 +573,11 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(server.hit_count.load(Ordering::SeqCst), 2, "must retry after 429");
+    assert_eq!(
+        server.hit_count.load(Ordering::SeqCst),
+        2,
+        "must retry after 429"
+    );
     assert!(page.has_more, "has_more must reflect raw server count");
     assert_eq!(page.items.len(), 1);
     let item = &page.items[0];
@@ -582,9 +598,140 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
         .ensure_thumbnail(&net, &dl_item, 10 * 1024 * 1024)
         .unwrap();
     let (tw, th) = image::image_dimensions(&thumb_path).unwrap();
-    assert_eq!(tw, 640, "large remote thumbnail must be downscaled to 640px");
+    assert_eq!(
+        tw, 640,
+        "large remote thumbnail must be downscaled to 640px"
+    );
     assert!(th > 0 && th < 400);
     let _ = std::fs::remove_dir_all(&dir);
+
+    net.shutdown();
+}
+
+#[test]
+fn bing_handles_multibyte_utf8_hsh_and_rejects_protocol_relative_urls() {
+    let server = spawn_mock_server(move |_path, _raw, _hit| {
+        let body = r#"{
+            "images": [
+                {
+                    "startdate": "20261228",
+                    "hsh": "中文测试哈希值超过八字节",
+                    "url": "/th?id=OHR.Utf8Test_1920x1080.jpg",
+                    "urlbase": "/th?id=OHR.Utf8Test",
+                    "title": "UTF-8 测试",
+                    "copyright": "Test (© Bing)"
+                },
+                {
+                    "startdate": "20261227",
+                    "hsh": "deadbeef12345678",
+                    "url": "//evil.example/a.jpg",
+                    "urlbase": "//evil.example/a",
+                    "title": "Evil",
+                    "copyright": "Evil"
+                }
+            ]
+        }"#;
+        ("200 OK", "application/json", "", body.as_bytes().to_vec())
+    });
+
+    let net = direct_net();
+    let provider = BingProvider::with_base_url(net.clone(), &server.base_url, "zh-CN");
+    let page = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&FeedQuery::default()).await }
+        })
+        .unwrap()
+        .unwrap();
+
+    assert!(page.items.iter().any(|item| {
+        item.id == "20261228_中文测试哈希值超" && item.full_url.starts_with(&server.base_url)
+    }));
+    assert!(
+        page.items
+            .iter()
+            .filter(|item| item.title == "Evil")
+            .all(|item| item.full_url.is_empty()),
+        "protocol-relative URLs must be rejected"
+    );
+
+    net.shutdown();
+}
+
+#[test]
+fn unsplash_rejects_cross_origin_download_location() {
+    let api_server =
+        spawn_mock_server(|_path, _raw, _hit| ("200 OK", "application/json", "", b"{}".to_vec()));
+    let evil_server =
+        spawn_mock_server(|_path, _raw, _hit| ("200 OK", "application/json", "", b"{}".to_vec()));
+    let evil_url = format!("{}/steal?token=1", evil_server.base_url);
+
+    let net = direct_net();
+    let provider =
+        UnsplashProvider::with_base_url(net.clone(), &api_server.base_url, RetryPolicy::default());
+    let res = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.trigger_download_event(&evil_url, "secret-un-key").await }
+        })
+        .unwrap();
+
+    assert!(
+        res.is_err(),
+        "cross-origin download_location must be rejected"
+    );
+    assert_eq!(evil_server.hit_count.load(Ordering::SeqCst), 0);
+
+    net.shutdown();
+}
+
+#[test]
+fn wallhaven_sanitizes_invalid_purity_and_rejects_crlf_api_key() {
+    let server = spawn_mock_server(move |path, _raw, _hit| {
+        assert!(
+            path.contains("purity=100"),
+            "invalid purity must fall back to 100: {path}"
+        );
+        assert!(
+            path.contains("categories=111"),
+            "invalid categories must fall back to 111: {path}"
+        );
+        let body = r#"{"data":[],"meta":{"current_page":1,"last_page":1}}"#;
+        ("200 OK", "application/json", "", body.as_bytes().to_vec())
+    });
+
+    let net = direct_net();
+    let provider =
+        WallhavenProvider::with_base_url(net.clone(), &server.base_url, RetryPolicy::default());
+
+    let bad_key_query = FeedQuery {
+        api_key: Some("bad\r\nkey".to_string()),
+        ..FeedQuery::default()
+    };
+    let bad_res = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&bad_key_query).await }
+        })
+        .unwrap();
+    assert!(matches!(bad_res, Err(CoreError::ApiKeyRequired(_))));
+    assert_eq!(server.hit_count.load(Ordering::SeqCst), 0);
+
+    let bad_bits_query = FeedQuery {
+        api_key: Some("valid-key".to_string()),
+        purity: "abc".to_string(),
+        categories: "999".to_string(),
+        ..FeedQuery::default()
+    };
+    let page = net
+        .block_on({
+            let p = provider.clone();
+            async move { p.fetch_featured(&bad_bits_query).await }
+        })
+        .unwrap()
+        .unwrap();
+    assert!(page.items.is_empty());
+    assert_eq!(server.hit_count.load(Ordering::SeqCst), 1);
 
     net.shutdown();
 }

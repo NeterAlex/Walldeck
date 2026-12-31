@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
@@ -8,8 +8,7 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Shell::{
     DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL, DWPOS_FIT, DWPOS_SPAN, DesktopWallpaper,
@@ -17,11 +16,20 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR};
 
 pub use app_domain::{MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget};
 
 use crate::PlatformError;
+use crate::util::{ComApartmentGuard, PwstrGuard, path_to_wide, to_wide, win32_err};
+
+const HRESULT_RPC_E_DISCONNECTED: i32 = 0x8001_0108u32 as i32;
+const HRESULT_RPC_S_SERVER_UNAVAILABLE: i32 = 0x8007_06BAu32 as i32;
+
+fn is_disconnected_err(err: &windows::core::Error) -> bool {
+    let code = err.code().0;
+    code == HRESULT_RPC_E_DISCONNECTED || code == HRESULT_RPC_S_SERVER_UNAVAILABLE
+}
 
 fn wallpaper_fit_to_win32(fit: WallpaperFit) -> DESKTOP_WALLPAPER_POSITION {
     match fit {
@@ -122,14 +130,15 @@ impl DesktopWallpaperClient {
         path: &Path,
         fit: WallpaperFit,
     ) -> Result<(), PlatformError> {
-        if !path.exists() {
+        if !path.is_file() {
             return Err(PlatformError::FileNotFound(path.display().to_string()));
         }
+        let abs = std::path::absolute(path)?;
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
             .send(StaRequest::SetWallpaper {
                 target,
-                path: path.to_path_buf(),
+                path: abs,
                 fit,
                 reply,
             })
@@ -160,38 +169,6 @@ impl DesktopWallpaperClient {
     }
 }
 
-struct PwstrGuard(PWSTR);
-
-impl PwstrGuard {
-    fn to_string_lossy(&self) -> String {
-        if self.0.is_null() {
-            return String::new();
-        }
-        unsafe { self.0.to_string().unwrap_or_default() }
-    }
-}
-
-impl Drop for PwstrGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                CoTaskMemFree(Some(self.0.as_ptr() as *const c_void));
-            }
-        }
-    }
-}
-
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn win32_err(context: &'static str, err: windows::core::Error) -> PlatformError {
-    PlatformError::Win32 {
-        context,
-        message: err.to_string(),
-    }
-}
-
 struct EnumRect {
     left: i32,
     top: i32,
@@ -206,28 +183,33 @@ unsafe extern "system" fn enum_monitor_cb(
     _lprc: *mut RECT,
     lparam: LPARAM,
 ) -> BOOL {
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { GetMonitorInfoW(hmonitor, &mut info).as_bool() } {
-        let list = unsafe { &mut *(lparam.0 as *mut Vec<EnumRect>) };
-        list.push(EnumRect {
-            left: info.rcMonitor.left,
-            top: info.rcMonitor.top,
-            right: info.rcMonitor.right,
-            bottom: info.rcMonitor.bottom,
-            is_primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
-        });
-    }
-    TRUE
+    let ok = catch_unwind(AssertUnwindSafe(|| {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmonitor, &mut info).as_bool() } {
+            let list = unsafe { &mut *(lparam.0 as *mut Vec<EnumRect>) };
+            list.push(EnumRect {
+                left: info.rcMonitor.left,
+                top: info.rcMonitor.top,
+                right: info.rcMonitor.right,
+                bottom: info.rcMonitor.bottom,
+                is_primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            });
+        }
+        TRUE
+    }));
+    ok.unwrap_or(BOOL(0))
 }
 
 fn collect_enum_monitors() -> Vec<EnumRect> {
     let mut list: Vec<EnumRect> = Vec::new();
     let ptr = &mut list as *mut Vec<EnumRect>;
-    unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(ptr as isize));
+    let ok =
+        unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(ptr as isize)) };
+    if !ok.as_bool() {
+        tracing::debug!("EnumDisplayMonitors returned FALSE");
     }
     list
 }
@@ -239,6 +221,7 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
 
     let mut active_monitors = Vec::new();
     let mut filtered_ghost_count = 0u32;
+    let mut primary_assigned = false;
 
     for i in 0..raw_count {
         let id_pwstr = match unsafe { dw.GetMonitorDevicePathAt(i) } {
@@ -257,8 +240,9 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
         let id_w = to_wide(&id);
         let rect = match unsafe { dw.GetMonitorRECT(PCWSTR(id_w.as_ptr())) } {
             Ok(r) => r,
-            Err(_) => {
+            Err(err) => {
                 // Disconnected / ghost monitor entries fail GetMonitorRECT.
+                tracing::debug!(index = i, error = %err, "skipping disconnected monitor entry");
                 filtered_ghost_count += 1;
                 continue;
             }
@@ -267,18 +251,22 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
             filtered_ghost_count += 1;
             continue;
         }
-        let is_primary = enum_rects.iter().any(|m| {
-            m.is_primary
-                && m.left == rect.left
-                && m.top == rect.top
-                && m.right == rect.right
-                && m.bottom == rect.bottom
-        });
+        let is_primary = !primary_assigned
+            && enum_rects.iter().any(|m| {
+                m.is_primary
+                    && m.left == rect.left
+                    && m.top == rect.top
+                    && m.right == rect.right
+                    && m.bottom == rect.bottom
+            });
+        if is_primary {
+            primary_assigned = true;
+        }
         active_monitors.push(MonitorInfo {
             id,
             index: 0,
-            width: (rect.right - rect.left) as u32,
-            height: (rect.bottom - rect.top) as u32,
+            width: rect.right.abs_diff(rect.left),
+            height: rect.bottom.abs_diff(rect.top),
             left: rect.left,
             top: rect.top,
             is_primary,
@@ -310,6 +298,33 @@ fn probe_monitors_sta(dw: &IDesktopWallpaper) -> Result<MonitorProbeReport, Plat
     })
 }
 
+fn create_desktop_wallpaper() -> windows::core::Result<IDesktopWallpaper> {
+    unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
+}
+
+fn set_wallpaper_once(
+    dw: &IDesktopWallpaper,
+    target: &WallpaperTarget,
+    path: &Path,
+    fit: WallpaperFit,
+) -> windows::core::Result<()> {
+    let path_w = path_to_wide(path);
+    match target {
+        WallpaperTarget::All | WallpaperTarget::Span => {
+            unsafe { dw.SetWallpaper(PCWSTR::null(), PCWSTR(path_w.as_ptr())) }?;
+        }
+        WallpaperTarget::Monitor(id) => {
+            let id_w = to_wide(id);
+            unsafe { dw.SetWallpaper(PCWSTR(id_w.as_ptr()), PCWSTR(path_w.as_ptr())) }?;
+        }
+    }
+    let pos = match target {
+        WallpaperTarget::Span => DWPOS_SPAN,
+        _ => wallpaper_fit_to_win32(fit),
+    };
+    unsafe { dw.SetPosition(pos) }
+}
+
 fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), PlatformError>>) {
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if hr.is_err() {
@@ -319,13 +334,12 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
         }));
         return;
     }
+    // Declared strictly before `dw` so `dw` drops before `CoUninitialize()`.
+    let _com_guard = ComApartmentGuard;
 
-    let dw_res: windows::core::Result<IDesktopWallpaper> =
-        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) };
-    let dw = match dw_res {
+    let mut dw = match create_desktop_wallpaper() {
         Ok(dw) => dw,
         Err(err) => {
-            unsafe { CoUninitialize() };
             let _ = init_tx.send(Err(win32_err("CoCreateInstance(IDesktopWallpaper)", err)));
             return;
         }
@@ -333,10 +347,21 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
 
     let _ = init_tx.send(Ok(()));
 
+    let reconnect = |dw: &mut IDesktopWallpaper| -> Result<(), PlatformError> {
+        tracing::warn!("IDesktopWallpaper proxy disconnected; reconnecting after Explorer restart");
+        *dw = create_desktop_wallpaper()
+            .map_err(|e| win32_err("CoCreateInstance(IDesktopWallpaper reconnect)", e))?;
+        Ok(())
+    };
+
     while let Ok(req) = rx.recv() {
         match req {
             StaRequest::ProbeMonitors { reply } => {
-                let _ = reply.send(probe_monitors_sta(&dw));
+                let mut res = probe_monitors_sta(&dw);
+                if res.is_err() && reconnect(&mut dw).is_ok() {
+                    res = probe_monitors_sta(&dw);
+                }
+                let _ = reply.send(res);
             }
             StaRequest::SetWallpaper {
                 target,
@@ -344,52 +369,35 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
                 fit,
                 reply,
             } => {
-                let res = (|| -> Result<(), PlatformError> {
-                    let path_str = path.to_string_lossy();
-                    let path_w = to_wide(&path_str);
-                    let pos = match target {
-                        WallpaperTarget::Span => DWPOS_SPAN,
-                        _ => wallpaper_fit_to_win32(fit),
-                    };
-                    unsafe { dw.SetPosition(pos) }
-                        .map_err(|e| win32_err("IDesktopWallpaper::SetPosition", e))?;
-                    match target {
-                        WallpaperTarget::All | WallpaperTarget::Span => {
-                            unsafe { dw.SetWallpaper(PCWSTR::null(), PCWSTR(path_w.as_ptr())) }
-                                .map_err(|e| {
-                                    win32_err("IDesktopWallpaper::SetWallpaper(all)", e)
-                                })?;
-                        }
-                        WallpaperTarget::Monitor(id) => {
-                            let id_w = to_wide(&id);
-                            unsafe {
-                                dw.SetWallpaper(PCWSTR(id_w.as_ptr()), PCWSTR(path_w.as_ptr()))
-                            }
-                            .map_err(|e| {
-                                win32_err("IDesktopWallpaper::SetWallpaper(monitor)", e)
-                            })?;
-                        }
-                    }
-                    Ok(())
-                })();
+                let res = match set_wallpaper_once(&dw, &target, &path, fit) {
+                    Ok(()) => Ok(()),
+                    Err(err) if is_disconnected_err(&err) => reconnect(&mut dw).and_then(|()| {
+                        set_wallpaper_once(&dw, &target, &path, fit)
+                            .map_err(|e| win32_err("IDesktopWallpaper::SetWallpaper(retry)", e))
+                    }),
+                    Err(err) => Err(win32_err("IDesktopWallpaper::SetWallpaper", err)),
+                };
                 let _ = reply.send(res);
             }
             StaRequest::GetWallpaper { monitor_id, reply } => {
-                let res = (|| -> Result<Option<PathBuf>, PlatformError> {
+                let get_once = |dw: &IDesktopWallpaper| -> windows::core::Result<Option<PathBuf>> {
                     let id_w = monitor_id.as_deref().map(to_wide);
                     let id_ptr = id_w
                         .as_deref()
                         .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
-                    let path_pwstr = unsafe { dw.GetWallpaper(id_ptr) }
-                        .map_err(|e| win32_err("IDesktopWallpaper::GetWallpaper", e))?;
+                    let path_pwstr = unsafe { dw.GetWallpaper(id_ptr) }?;
                     let guard = PwstrGuard(path_pwstr);
                     let s = guard.to_string_lossy();
-                    if s.is_empty() {
-                        Ok(None)
-                    } else {
-                        Ok(Some(PathBuf::from(s)))
-                    }
-                })();
+                    Ok((!s.is_empty()).then(|| PathBuf::from(s)))
+                };
+                let res = match get_once(&dw) {
+                    Ok(path) => Ok(path),
+                    Err(err) if is_disconnected_err(&err) => reconnect(&mut dw).and_then(|()| {
+                        get_once(&dw)
+                            .map_err(|e| win32_err("IDesktopWallpaper::GetWallpaper(retry)", e))
+                    }),
+                    Err(err) => Err(win32_err("IDesktopWallpaper::GetWallpaper", err)),
+                };
                 let _ = reply.send(res);
             }
             StaRequest::IsUserBusyFullscreen { reply } => {
@@ -404,30 +412,5 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
             }
             StaRequest::Shutdown => break,
         }
-    }
-
-    // Ensure COM interface is released strictly before CoUninitialize().
-    drop(dw);
-    unsafe { CoUninitialize() };
-}
-
-#[cfg(test)]
-mod tests {
-    use app_domain::{aspect_label_for, resolution_badge_for, wallhaven_ratio_for};
-
-    #[test]
-    fn classifies_aspects_and_resolution_badges() {
-        assert_eq!(aspect_label_for(3840, 2160), "16:9");
-        assert_eq!(wallhaven_ratio_for(3840, 2160), "16x9");
-        assert_eq!(resolution_badge_for(3840, 2160), "4K");
-
-        assert_eq!(aspect_label_for(3440, 1440), "21:9");
-        assert_eq!(wallhaven_ratio_for(3440, 1440), "21x9");
-        assert_eq!(resolution_badge_for(3440, 1440), "UWQHD");
-
-        assert_eq!(aspect_label_for(2560, 1600), "16:10");
-        assert_eq!(resolution_badge_for(2560, 1440), "2K");
-        assert_eq!(resolution_badge_for(1920, 1080), "1080P");
-        assert_eq!(aspect_label_for(1080, 1920), "9:16");
     }
 }

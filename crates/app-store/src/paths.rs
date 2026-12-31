@@ -8,27 +8,29 @@ mod tests {
 
     #[test]
     fn isolates_roaming_and_local_paths() {
-        let paths = AppPaths::from_roots(PathBuf::from(r"R:\Roaming"), PathBuf::from(r"L:\Local"));
+        let roaming = PathBuf::from(r"R:\Roaming");
+        let local = PathBuf::from(r"L:\Local");
+        let paths = AppPaths::from_roots(roaming.clone(), local.clone());
         assert_eq!(
             paths.config_file,
-            PathBuf::from(r"R:\Roaming\Walldeck\config.toml")
+            roaming.join("Walldeck").join("config.toml")
         );
         assert_eq!(
             paths.state_file,
-            PathBuf::from(r"R:\Roaming\Walldeck\state.json")
+            roaming.join("Walldeck").join("state.json")
         );
         assert_eq!(
             paths.thumbs_dir,
-            PathBuf::from(r"L:\Local\Walldeck\cache\thumbs")
+            local.join("Walldeck").join("cache").join("thumbs")
         );
         assert_eq!(
             paths.wallpapers_dir,
-            PathBuf::from(r"L:\Local\Walldeck\wallpapers")
+            local.join("Walldeck").join("wallpapers")
         );
         assert_eq!(
             paths.downloads_dir,
-            PathBuf::from(r"L:\Local\Walldeck\downloads")
+            local.join("Walldeck").join("downloads")
         );
-        assert_eq!(paths.logs_dir, PathBuf::from(r"L:\Local\Walldeck\logs"));
+        assert_eq!(paths.logs_dir, local.join("Walldeck").join("logs"));
     }
 }

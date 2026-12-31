@@ -15,7 +15,7 @@ pub enum PlatformError {
         context: &'static str,
         message: String,
     },
-    #[error("STA worker thread stopped unexpectedly")]
+    #[error("platform worker thread stopped unexpectedly")]
     WorkerStopped,
     #[error("wallpaper file does not exist: {0}")]
     FileNotFound(String),
@@ -30,6 +30,9 @@ pub enum PlatformError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+#[cfg(windows)]
+mod util;
 
 #[cfg(windows)]
 pub mod dialog;
@@ -71,26 +74,64 @@ pub use tray::{TrayEvent, TrayHandle, TrayMenuState, hotkey_conflict_labels};
 #[cfg(windows)]
 pub use wallpaper::{DesktopWallpaperClient, DesktopWallpaperHost};
 
-/// Opens a file or folder in Windows File Explorer.
+#[cfg(windows)]
+fn system32_executable(name: &str) -> std::path::PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join(name)
+}
+
+#[cfg(windows)]
+fn explorer_executable() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe")
+}
+
+/// Validates an external URL before passing it to the OS handler.
+pub fn validate_external_url(url: &str) -> Result<&str, PlatformError> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let has_http_scheme = lower.starts_with("https://") || lower.starts_with("http://");
+    let has_unsafe_chars = trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>'));
+    if !has_http_scheme || has_unsafe_chars || trimmed.len() <= 8 {
+        return Err(PlatformError::Win32 {
+            context: "validate_external_url",
+            message: "only well-formed http/https URLs are allowed".to_string(),
+        });
+    }
+    Ok(trimmed)
+}
+
+/// Opens a folder in Windows File Explorer. If `path` is a file, reveals it instead
+/// so executables/scripts are never accidentally launched.
 pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
     if !path.exists() {
         return Err(PlatformError::FileNotFound(path.display().to_string()));
+    }
+    if path.is_file() {
+        return reveal_file_in_explorer(path);
     }
     #[cfg(windows)]
     {
         let abs = std::path::absolute(path)?;
         let clean = strip_extended_prefix(&abs);
-        std::process::Command::new("explorer.exe")
+        std::process::Command::new(explorer_executable())
             .arg(clean)
             .spawn()?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("explorer.exe")
-            .arg(path)
-            .spawn()?;
-        Ok(())
+        Err(PlatformError::Win32 {
+            context: "open_path_in_explorer",
+            message: "explorer integration is only supported on Windows".to_string(),
+        })
     }
 }
 
@@ -104,36 +145,66 @@ pub fn reveal_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
         use std::os::windows::process::CommandExt as _;
         let abs = std::path::absolute(path)?;
         let clean = strip_extended_prefix(&abs);
-        if clean.contains('"') {
+        if clean.contains('"') || clean.chars().any(char::is_control) || clean.ends_with('\\') {
             return Err(PlatformError::Win32 {
                 context: "reveal_file_in_explorer",
-                message: "path contains invalid quote character".to_string(),
+                message: "path contains invalid characters for explorer /select".to_string(),
             });
         }
         // `explorer.exe /select,"path"` requires raw_arg so spaces are preserved properly.
-        std::process::Command::new("explorer.exe")
+        std::process::Command::new(explorer_executable())
             .raw_arg(format!("/select,\"{clean}\""))
             .spawn()?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
-        open_path_in_explorer(path.parent().unwrap_or(path))
+        let _ = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(path);
+        Err(PlatformError::Win32 {
+            context: "reveal_file_in_explorer",
+            message: "explorer integration is only supported on Windows".to_string(),
+        })
     }
 }
 
 /// Opens an `http://` or `https://` URL in the user's default browser.
-/// Rejects any other URI scheme for safety.
+/// Rejects any other URI scheme, whitespace, quotes, or control characters.
 pub fn open_url_in_browser(url: &str) -> Result<(), PlatformError> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err(PlatformError::Win32 {
-            context: "open_url_in_browser",
-            message: "only http/https URLs are allowed".to_string(),
-        });
+    let trimmed = validate_external_url(url)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new(system32_executable("rundll32.exe"))
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn()?;
+        Ok(())
     }
-    std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", trimmed])
-        .spawn()?;
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let _ = trimmed;
+        Err(PlatformError::Win32 {
+            context: "open_url_in_browser",
+            message: "browser launch helper is only supported on Windows".to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validates_external_urls_strictly() {
+        assert_eq!(
+            validate_external_url(" HTTPS://example.com/a ").unwrap(),
+            "HTTPS://example.com/a"
+        );
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///C:/Windows").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
+        assert!(validate_external_url("https://example.com/\"evil\"").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+    }
 }

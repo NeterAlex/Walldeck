@@ -70,11 +70,27 @@ impl L1ImageCache {
         self.drain_and_drop(window, cx)
     }
 
-    fn drain_and_drop(
+    /// Removes and drops a single cached entry if present.
+    pub fn invalidate(
         &mut self,
-        mut window: Option<&mut Window>,
+        resource: &Resource,
+        window: Option<&mut Window>,
         cx: &mut App,
-    ) -> (usize, usize) {
+    ) -> bool {
+        let Some(idx) = self.items.iter().position(|e| &e.resource == resource) else {
+            return false;
+        };
+        if let Some(entry) = self.items.remove(idx) {
+            self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+            if let Some(Ok(image)) = entry.item.get() {
+                cx.drop_image(image, window);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn drain_and_drop(&mut self, mut window: Option<&mut Window>, cx: &mut App) -> (usize, usize) {
         let dropped = self.items.len();
         let freed = self.total_bytes;
         self.total_bytes = 0;
@@ -120,8 +136,13 @@ impl ImageCache for L1ImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        let entry = match self.items.iter().position(|e| &e.resource == resource) {
-            Some(idx) => self.items.remove(idx).expect("valid index"),
+        let entry = match self
+            .items
+            .iter()
+            .position(|e| &e.resource == resource)
+            .and_then(|idx| self.items.remove(idx))
+        {
+            Some(existing) => existing,
             None => CacheEntry {
                 resource: resource.clone(),
                 item: ImageCacheItem::new(resource, cx),

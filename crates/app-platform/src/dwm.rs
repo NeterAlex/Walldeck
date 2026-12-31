@@ -44,7 +44,23 @@ pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), 
         return Err(PlatformError::InvalidWindowHandle);
     }
     let hwnd = HWND(hwnd_raw as *mut c_void);
-    hide_native_caption_buttons(hwnd);
+    let value = kind.to_win32();
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&value as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+    }
+    .map_err(|e| PlatformError::Win32 {
+        context: "DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)",
+        message: e.to_string(),
+    })?;
+
+    if kind != BackdropKind::None {
+        hide_native_caption_buttons(hwnd);
+    }
     let margins = if kind == BackdropKind::None {
         // Keep a 1px top inset so frameless Win11 windows retain native shadow/rounding.
         MARGINS {
@@ -63,20 +79,6 @@ pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), 
     };
     unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.map_err(|e| PlatformError::Win32 {
         context: "DwmExtendFrameIntoClientArea",
-        message: e.to_string(),
-    })?;
-
-    let value = kind.to_win32();
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&value as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
-        )
-    }
-    .map_err(|e| PlatformError::Win32 {
-        context: "DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)",
         message: e.to_string(),
     })
 }

@@ -95,12 +95,11 @@ pub fn render_monitor_picker(
                 .flex_col()
                 .gap_3()
                 .child(div().text_base().text_color(fg).child("选择应用屏幕"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child(format!("{} · {}", item.title, item.dimensions_label())),
-                )
+                .child(div().text_sm().text_color(muted_fg).child(format!(
+                    "{} · {}",
+                    item.title,
+                    item.dimensions_label()
+                )))
                 .child(target_buttons)
                 .child(
                     div().pt_1().flex().justify_end().child(

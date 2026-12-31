@@ -42,7 +42,10 @@ pub(crate) fn render_preview_overlay(
     };
     let aspect = aspect_label_for(item.width, item.height);
     let badge = item.resolution_badge();
-    let mut meta = format!("{} · {badge} · {aspect} · {provider_label}", item.dimensions_label());
+    let mut meta = format!(
+        "{} · {badge} · {aspect} · {provider_label}",
+        item.dimensions_label()
+    );
     if let Some(author) = &item.author_name {
         meta.push_str(&format!(" · Photo by {author}"));
     }
@@ -393,7 +396,9 @@ pub(crate) fn render_preview_overlay(
                 .px_3()
                 .rounded(px(6.0))
                 .bg(rgba(0x26303bd9))
-                .when(!is_lock_applying, |d| d.hover(|style| style.bg(rgba(0x394653f2))))
+                .when(!is_lock_applying, |d| {
+                    d.hover(|style| style.bg(rgba(0x394653f2)))
+                })
                 .opacity(if is_lock_applying { 0.55 } else { 1.0 })
                 .flex()
                 .flex_row()
@@ -418,14 +423,22 @@ pub(crate) fn render_preview_overlay(
                         .xsmall()
                         .text_color(rgba(0xf8fafcff)),
                 )
-                .child(if is_lock_applying { "设置中…" } else { "设为锁屏" }),
+                .child(if is_lock_applying {
+                    "设置中…"
+                } else {
+                    "设为锁屏"
+                }),
         )
         .child(
             div()
                 .id("preview-download-btn")
                 .role(Role::Button)
                 .test_support()
-                .aria_label(if is_downloading { "正在下载图片" } else { "下载原图" })
+                .aria_label(if is_downloading {
+                    "正在下载图片"
+                } else {
+                    "下载原图"
+                })
                 .h(px(30.0))
                 .px_3()
                 .rounded(px(6.0))
@@ -455,7 +468,11 @@ pub(crate) fn render_preview_overlay(
                         .xsmall()
                         .text_color(rgba(0xf8fafcff)),
                 )
-                .child(if is_downloading { "下载中…" } else { "下载原图" }),
+                .child(if is_downloading {
+                    "下载中…"
+                } else {
+                    "下载原图"
+                }),
         )
         .child(
             div()

@@ -1,15 +1,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::Deserialize;
 
+use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
 use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
-use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
-use crate::CoreError;
+use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache};
 
 const DEFAULT_WALLHAVEN_BASE_URL: &str = "https://wallhaven.cc";
 const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
@@ -96,20 +95,17 @@ impl WallhavenProvider {
     }
 
     pub fn build_search_url(&self, query: &FeedQuery) -> String {
-        let has_key = query.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
-        let purity = if has_key {
+        let has_key = query
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
+        let purity = if has_key && app_domain::is_valid_wallhaven_bitstring(&query.purity) {
             query.purity.as_str()
         } else {
-            // Strictly SFW when browsing without a BYOK API key.
+            // Strictly SFW when browsing without a BYOK API key or on invalid purity input.
             "100"
         };
-        let categories = if query.categories.len() == 3
-            && query
-                .categories
-                .bytes()
-                .all(|byte| byte == b'0' || byte == b'1')
-            && query.categories != "000"
-        {
+        let categories = if app_domain::is_valid_wallhaven_bitstring(&query.categories) {
             query.categories.as_str()
         } else {
             "111"
@@ -121,7 +117,10 @@ impl WallhavenProvider {
             query.page.max(1)
         );
         if query.min_width > 0 && query.min_height > 0 {
-            url.push_str(&format!("&atleast={}x{}", query.min_width, query.min_height));
+            url.push_str(&format!(
+                "&atleast={}x{}",
+                query.min_width, query.min_height
+            ));
         }
         if let Some(ratio) = &query.ratio
             && !ratio.trim().is_empty()
@@ -133,7 +132,9 @@ impl WallhavenProvider {
         }
         let kw = query.keyword.trim();
         let tone_kw = if kw.is_empty() {
-            query.theme_tone.map(|t| t.effective_keyword("", ""))
+            query
+                .theme_tone
+                .map(|t| crate::theme_sync::effective_theme_keyword(t, "", ""))
         } else {
             None
         };
@@ -148,22 +149,6 @@ impl WallhavenProvider {
         url
     }
 
-    async fn acquire_token(&self) {
-        let wait = self
-            .bucket
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .try_acquire(Instant::now());
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-            let _ = self
-                .bucket
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .try_acquire(Instant::now());
-        }
-    }
-
     async fn get_json_with_backoff<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -172,44 +157,22 @@ impl WallhavenProvider {
         let mut headers = HeaderMap::new();
         if let Some(key) = api_key
             && !key.trim().is_empty()
-            && let Ok(val) = HeaderValue::from_str(key.trim())
         {
+            let mut val = HeaderValue::from_str(key.trim())
+                .map_err(|_| CoreError::ApiKeyRequired("Wallhaven API Key 格式无效"))?;
+            val.set_sensitive(true);
             headers.insert("X-API-Key", val);
         }
         let extra = (!headers.is_empty()).then_some(headers);
-
-        for attempt in 0..=self.retry_policy.max_retries {
-            self.acquire_token().await;
-            let raw = self.net.get_raw(url, extra.clone()).await?;
-            if raw.status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = parse_retry_after_secs(&raw.headers);
-                let delay = self.retry_policy.backoff_delay(attempt, retry_after);
-                tracing::warn!(
-                    attempt,
-                    delay_secs = delay.as_secs(),
-                    "Wallhaven 429 rate limited; backing off"
-                );
-                if attempt == self.retry_policy.max_retries {
-                    return Err(CoreError::RateLimited {
-                        retry_after_secs: delay.as_secs().max(1),
-                    });
-                }
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-            if !raw.status.is_success() {
-                let preview =
-                    String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
-                return Err(CoreError::HttpStatus {
-                    status: raw.status.as_u16(),
-                    message: preview,
-                });
-            }
-            return serde_json::from_slice(&raw.body).map_err(|e| CoreError::Decode(e.to_string()));
-        }
-        Err(CoreError::RateLimited {
-            retry_after_secs: self.retry_policy.base_delay_secs,
-        })
+        let body = crate::provider::fetch_bytes_with_backoff(
+            &self.net,
+            url,
+            extra,
+            Some(&self.bucket),
+            self.retry_policy,
+        )
+        .await?;
+        serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
     }
 
     async fn fetch_collections(
@@ -217,18 +180,13 @@ impl WallhavenProvider {
         query: &FeedQuery,
         api_key: &str,
     ) -> Result<FeedPage, CoreError> {
-        let username = query.keyword.trim();
-        if username.is_empty() {
+        let Some(encoded_user) = crate::provider::encode_path_segment(&query.keyword) else {
             return Err(CoreError::Decode(
-                "Wallhaven 收藏夹接口需要用户名（/api/v1/collections/{username}/{id}），请在搜索框输入用户名后重试"
+                "Wallhaven 收藏夹接口需要有效的用户名（/api/v1/collections/{username}/{id}），请在搜索框输入用户名后重试"
                     .to_string(),
             ));
-        }
-        let col_url = format!(
-            "{}/api/v1/collections/{}",
-            self.base_url,
-            encode_query_component(username)
-        );
+        };
+        let col_url = format!("{}/api/v1/collections/{encoded_user}", self.base_url);
         let cols: CollectionsResponse = self.get_json_with_backoff(&col_url, Some(api_key)).await?;
         let Some(first) = cols.data.into_iter().find(|c| c.count > 0) else {
             return Ok(FeedPage {
@@ -239,9 +197,8 @@ impl WallhavenProvider {
             });
         };
         let list_url = format!(
-            "{}/api/v1/collections/{}/{}?page={}",
+            "{}/api/v1/collections/{encoded_user}/{}?page={}",
             self.base_url,
-            encode_query_component(username),
             first.id,
             query.page.max(1)
         );
@@ -313,7 +270,9 @@ impl WallhavenProvider {
                 .as_deref()
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
-                .ok_or(CoreError::ApiKeyRequired("请先在设置中填写 Wallhaven API Key"))?;
+                .ok_or(CoreError::ApiKeyRequired(
+                    "请先在设置中填写 Wallhaven API Key",
+                ))?;
             self.fetch_collections(query, key).await?
         } else {
             let url = self.build_search_url(query);
@@ -323,10 +282,11 @@ impl WallhavenProvider {
             self.map_response(resp, false)
         };
 
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cache_key, feed.clone(), Instant::now());
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            cache_key,
+            feed.clone(),
+            Instant::now(),
+        );
         Ok(feed)
     }
 }

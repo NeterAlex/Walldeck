@@ -13,7 +13,7 @@ use app_domain::{
 use crate::cache::{
     CacheStats, DiskCache, EvictionReport, cleanup_old_lock_screen_files, stage_lock_screen_image,
 };
-use crate::http::{NetRuntime, ProxyConfig, build_reqwest_client};
+use crate::http::{NetRuntime, ProxyConfig};
 use crate::model::{FeedPage, FeedQuery, WallpaperItem as CoreWallpaperItem};
 use crate::provider::bing_archive::extract_ohr_id;
 use crate::provider::{
@@ -21,8 +21,7 @@ use crate::provider::{
     UnsplashProvider, WallhavenProvider, WallpaperProvider,
 };
 use crate::{
-    RotationScheduler, ThemeTone as CoreThemeTone, mean_luminance_from_file,
-    pick_candidate_for_tone, pick_next_candidate,
+    RotationScheduler, mean_luminance_from_file, pick_candidate_for_tone, pick_next_candidate,
 };
 
 #[derive(Debug, Clone)]
@@ -64,8 +63,9 @@ struct ProviderGateway {
     wallhaven: WallhavenProvider,
     pexels: PexelsProvider,
     unsplash: UnsplashProvider,
-    konachan: KonachanProvider,
     local: LocalFolderProvider,
+    konachan: KonachanProvider,
+    tracking_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl ProviderGateway {
@@ -78,6 +78,7 @@ impl ProviderGateway {
             unsplash: UnsplashProvider::new(net.clone()),
             konachan: KonachanProvider::new(net.clone()),
             local: LocalFolderProvider::new(config.local_folder_paths.clone()),
+            tracking_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             net,
         }
     }
@@ -237,7 +238,11 @@ impl FeedGateway for ProviderGateway {
         {
             let provider = self.unsplash.clone();
             let key = config.unsplash_access_key.trim().to_string();
+            let permits = self.tracking_permits.clone();
             self.net.handle().spawn(async move {
+                let Ok(_permit) = permits.acquire_owned().await else {
+                    return;
+                };
                 if let Err(error) = provider.trigger_download_event(&url, &key).await {
                     tracing::warn!(%error, "failed to report Unsplash download event");
                 }
@@ -264,6 +269,7 @@ pub struct ApplicationService {
     state: Mutex<ServiceState>,
     persistence: Mutex<()>,
     lock_screen_mu: Mutex<()>,
+    rotation_mu: Mutex<()>,
     config_repository: Arc<dyn ConfigRepository>,
     state_repository: Arc<dyn StateRepository>,
     platform: Arc<dyn WallpaperPlatform>,
@@ -381,6 +387,7 @@ impl ApplicationService {
             }),
             persistence: Mutex::new(()),
             lock_screen_mu: Mutex::new(()),
+            rotation_mu: Mutex::new(()),
             config_repository,
             state_repository,
             platform,
@@ -422,15 +429,35 @@ impl ApplicationService {
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = {
+        let (prev_keys, prev_folders, mut candidate) = {
             let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            guard.snapshot.config.clone()
+            let cfg = guard.snapshot.config.clone();
+            let keys = (
+                cfg.wallhaven_api_key.clone(),
+                cfg.pexels_api_key.clone(),
+                cfg.unsplash_access_key.clone(),
+            );
+            let folders = cfg.local_folder_paths.clone();
+            (keys, folders, cfg)
         };
         update(&mut candidate);
         candidate.sanitize();
         self.config_repository.save(&candidate)?;
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.snapshot.config = candidate.clone();
+        let keys_changed = prev_keys.0 != candidate.wallhaven_api_key
+            || prev_keys.1 != candidate.pexels_api_key
+            || prev_keys.2 != candidate.unsplash_access_key;
+        let folders_changed = prev_folders != candidate.local_folder_paths;
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.config = candidate.clone();
+        }
+        if folders_changed {
+            self.feeds
+                .set_local_folders(candidate.local_folder_paths.clone());
+        }
+        if keys_changed {
+            self.clear_feed_caches();
+        }
         Ok(candidate)
     }
 
@@ -688,6 +715,55 @@ impl ApplicationService {
         Ok(record)
     }
 
+    pub fn apply_prev_history(&self) -> Result<Option<HistoryRecord>, AppError> {
+        let _rot_guard = self
+            .rotation_mu
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (target_index, record, fit) = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let state = &guard.snapshot.state;
+            let next_index = match state.history_cursor {
+                Some(index) if index + 1 < state.history.len() => index + 1,
+                None if !state.history.is_empty() => 0,
+                _ => return Ok(None),
+            };
+            let Some(record) = state.history.get(next_index).cloned() else {
+                return Ok(None);
+            };
+            (next_index, record, guard.snapshot.config.default_fit)
+        };
+        if !record.local_path.is_file() {
+            return Err(AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "上一张壁纸原图已不存在",
+            )));
+        }
+        self.apply_wallpaper(WallpaperTarget::All, &record.local_path, fit)?;
+        let _persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut candidate = {
+            let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state.clone()
+        };
+        let actual_index = if candidate.history.get(target_index) == Some(&record) {
+            Some(target_index)
+        } else {
+            candidate.history.iter().position(|entry| entry == &record)
+        };
+        if let Some(index) = actual_index {
+            candidate.history_cursor = Some(index);
+            candidate.current = Some(record.clone());
+            self.state_repository.save(&candidate)?;
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.snapshot.state = candidate;
+            guard.state_rev = guard.state_rev.wrapping_add(1);
+        }
+        Ok(Some(record))
+    }
+
     pub fn fetch(&self, source: FeedSource, query: &FeedQuery) -> Result<FeedPage, AppError> {
         self.feeds.fetch(source, query)
     }
@@ -701,7 +777,8 @@ impl ApplicationService {
         item: &CoreWallpaperItem,
         limit_bytes: u64,
     ) -> Result<PathBuf, AppError> {
-        self.disk_cache.ensure_thumbnail(&self.net, item, limit_bytes)
+        self.disk_cache
+            .ensure_thumbnail(&self.net, item, limit_bytes)
     }
 
     pub fn existing_original_path(&self, item: &CoreWallpaperItem) -> Option<PathBuf> {
@@ -802,13 +879,13 @@ impl ApplicationService {
         }
         candidate.sanitize();
         let proxy = ProxyConfig::from_store(candidate.proxy_mode, &candidate.custom_proxy_url);
-        build_reqwest_client(&proxy, std::time::Duration::from_secs(10))?;
+        let prepared = NetRuntime::prepare_proxy(&proxy)?;
         self.config_repository.save(&candidate)?;
+        self.net.install_prepared_proxy(prepared, proxy.mode);
         {
             let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
             guard.snapshot.config = candidate.clone();
         }
-        self.feeds.reload_proxy(&proxy)?;
         self.clear_feed_caches();
         Ok(candidate)
     }
@@ -895,10 +972,7 @@ impl ApplicationService {
         query.sorting = snapshot.config.wallhaven_sorting;
         query.konachan_sorting = snapshot.config.konachan_sorting;
         query.purity = snapshot.config.wallhaven_purity.clone();
-        query.theme_tone = tone.map(|tone| match tone {
-            ThemeTone::Light => CoreThemeTone::Light,
-            ThemeTone::Dark => CoreThemeTone::Dark,
-        });
+        query.theme_tone = tone;
         if let Some(tone) = tone
             && !matches!(
                 source,
@@ -908,27 +982,35 @@ impl ApplicationService {
                     | RotationSource::Konachan
             )
         {
-            query.keyword = tone
-                .effective_keyword(
-                    &snapshot.config.light_wallpaper_keyword,
-                    &snapshot.config.dark_wallpaper_keyword,
-                )
-                .to_string();
+            query.keyword = crate::theme_sync::effective_theme_keyword(
+                tone,
+                &snapshot.config.light_wallpaper_keyword,
+                &snapshot.config.dark_wallpaper_keyword,
+            )
+            .to_string();
         }
         query.api_key = match source {
+            RotationSource::Wallhaven => (!snapshot.config.wallhaven_api_key.is_empty())
+                .then(|| snapshot.config.wallhaven_api_key.clone()),
             RotationSource::Pexels => (!snapshot.config.pexels_api_key.is_empty())
                 .then(|| snapshot.config.pexels_api_key.clone()),
             RotationSource::Unsplash => (!snapshot.config.unsplash_access_key.is_empty())
                 .then(|| snapshot.config.unsplash_access_key.clone()),
-            _ => (!snapshot.config.wallhaven_api_key.is_empty())
-                .then(|| snapshot.config.wallhaven_api_key.clone()),
+            RotationSource::Bing
+            | RotationSource::Konachan
+            | RotationSource::Favorites
+            | RotationSource::Local => None,
         };
-        let favorites = snapshot
-            .state
-            .favorites
-            .iter()
-            .map(CoreWallpaperItem::from_entry)
-            .collect();
+        let favorites = if source == RotationSource::Favorites {
+            snapshot
+                .state
+                .favorites
+                .iter()
+                .map(CoreWallpaperItem::from_entry)
+                .collect()
+        } else {
+            Vec::new()
+        };
         RotationRequest {
             source,
             query,
@@ -938,8 +1020,14 @@ impl ApplicationService {
             cursor: snapshot.rotation_cursor,
             skip_fullscreen: snapshot.config.skip_fullscreen,
             fit: snapshot.config.default_fit,
-            original_limit: snapshot.config.original_cache_limit_mb * 1024 * 1024,
-            thumb_limit: snapshot.config.thumb_cache_limit_mb * 1024 * 1024,
+            original_limit: snapshot
+                .config
+                .original_cache_limit_mb
+                .saturating_mul(1024 * 1024),
+            thumb_limit: snapshot
+                .config
+                .thumb_cache_limit_mb
+                .saturating_mul(1024 * 1024),
         }
     }
 
@@ -948,6 +1036,10 @@ impl ApplicationService {
         tone: Option<ThemeTone>,
         scheduled: bool,
     ) -> Result<WallpaperEntry, AppError> {
+        let _rot_guard = self
+            .rotation_mu
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let request = self.rotation_query(tone);
         if scheduled && request.skip_fullscreen && self.platform.is_user_busy_fullscreen()? {
             self.defer_rotation_for_fullscreen(Instant::now());
@@ -973,10 +1065,7 @@ impl ApplicationService {
                 &candidates,
                 &request.blacklist,
                 request.current_key.as_deref(),
-                match tone {
-                    ThemeTone::Light => CoreThemeTone::Light,
-                    ThemeTone::Dark => CoreThemeTone::Dark,
-                },
+                tone,
                 request.cursor,
                 |item| self.probe_luminance(item, request.thumb_limit),
             )
@@ -991,11 +1080,14 @@ impl ApplicationService {
         .cloned()
         .ok_or(AppError::EmptyFeed)?;
 
-        let path = self.ensure_original(
-            &picked,
-            request.original_limit,
-            &self.snapshot().state.protected_paths(),
-        )?;
+        let protected = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .state
+            .protected_paths();
+        let path = self.ensure_original(&picked, request.original_limit, &protected)?;
         self.apply_wallpaper(WallpaperTarget::All, &path, request.fit)?;
         self.on_wallpaper_applied(&picked);
         let mut entry = picked.to_entry();
@@ -1007,7 +1099,14 @@ impl ApplicationService {
             now_epoch_secs(),
             scheduled,
         )?;
-        if self.snapshot().config.sync_lock_screen_with_rotation {
+        let sync_lock = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .config
+            .sync_lock_screen_with_rotation;
+        if sync_lock {
             match self.apply_lock_screen(&path) {
                 Ok(_) => {
                     if let Err(error) =
@@ -1286,8 +1385,12 @@ mod tests {
             dark_wallpaper_keyword: "night".into(),
             ..AppConfig::default()
         };
-        let (service, _cfg_repo, state_repo, platform, feeds) =
-            build_service(&paths, config, state, vec![sample_item("pexels", "p1", img.clone())]);
+        let (service, _cfg_repo, state_repo, platform, feeds) = build_service(
+            &paths,
+            config,
+            state,
+            vec![sample_item("pexels", "p1", img.clone())],
+        );
 
         let applied = service.rotate_once(Some(ThemeTone::Dark), false).unwrap();
         assert_eq!(applied.key, "pexels:p1");
@@ -1321,8 +1424,12 @@ mod tests {
             skip_fullscreen: true,
             ..AppConfig::default()
         };
-        let (service, _cfg_repo, state_repo, platform, feeds) =
-            build_service(&paths, config, AppState::default(), vec![sample_item("bing", "b1", img)]);
+        let (service, _cfg_repo, state_repo, platform, feeds) = build_service(
+            &paths,
+            config,
+            AppState::default(),
+            vec![sample_item("bing", "b1", img)],
+        );
 
         *platform.fullscreen.lock().unwrap() = true;
         assert!(matches!(
@@ -1366,7 +1473,10 @@ mod tests {
             service.apply_proxy_settings(app_domain::ProxyMode::Custom, Some(String::new())),
             Err(AppError::InvalidProxy(_))
         ));
-        assert_eq!(service.snapshot().config.proxy_mode, app_domain::ProxyMode::Direct);
+        assert_eq!(
+            service.snapshot().config.proxy_mode,
+            app_domain::ProxyMode::Direct
+        );
         assert_eq!(*cfg_repo.saves.lock().unwrap(), 0);
 
         *cfg_repo.fail_save.lock().unwrap() = true;
@@ -1374,7 +1484,47 @@ mod tests {
             service.update_config(|cfg| cfg.proxy_mode = app_domain::ProxyMode::System),
             Err(AppError::Store(_))
         ));
-        assert_eq!(service.snapshot().config.proxy_mode, app_domain::ProxyMode::Direct);
+        assert_eq!(
+            service.snapshot().config.proxy_mode,
+            app_domain::ProxyMode::Direct
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_prev_history_preserves_state_when_missing_or_apply_fails() {
+        let (root, paths, img) = temp_fixture("prev_history");
+        let missing_img = paths.wallpapers_dir.join("deleted.jpg");
+        let mut state = AppState::default();
+        let entry_old = sample_item("bing", "old", missing_img.clone()).to_entry();
+        let entry_new = sample_item("bing", "new", img.clone()).to_entry();
+        state.record_applied(entry_old, missing_img.clone(), "全部屏幕", 100);
+        state.record_applied(entry_new, img.clone(), "全部屏幕", 200);
+        let (service, _cfg_repo, state_repo, platform, _feeds) =
+            build_service(&paths, AppConfig::default(), state, Vec::new());
+
+        // Missing file must error without advancing cursor or saving.
+        assert!(matches!(service.apply_prev_history(), Err(AppError::Io(_))));
+        assert_eq!(service.snapshot().state.history_cursor, Some(0));
+        assert_eq!(*state_repo.saves.lock().unwrap(), 0);
+
+        // Recreate file, fail platform apply -> cursor still unchanged.
+        std::fs::write(&missing_img, b"img").unwrap();
+        *platform.fail_apply.lock().unwrap() = true;
+        assert!(matches!(
+            service.apply_prev_history(),
+            Err(AppError::Platform(_))
+        ));
+        assert_eq!(service.snapshot().state.history_cursor, Some(0));
+        assert_eq!(*state_repo.saves.lock().unwrap(), 0);
+
+        // Succeed -> cursor moves and state persists.
+        *platform.fail_apply.lock().unwrap() = false;
+        let restored = service.apply_prev_history().unwrap().unwrap();
+        assert_eq!(restored.entry.key, "bing:old");
+        assert_eq!(service.snapshot().state.history_cursor, Some(1));
+        assert_eq!(*state_repo.saves.lock().unwrap(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

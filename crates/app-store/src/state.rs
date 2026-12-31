@@ -15,11 +15,15 @@ pub trait StateFileExt {
 #[derive(Debug, Clone)]
 pub struct FileStateRepository {
     path: PathBuf,
+    read_only_degraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FileStateRepository {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            read_only_degraded: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
 }
 
@@ -28,6 +32,8 @@ impl app_domain::StateRepository for FileStateRepository {
         match fs::read_to_string(&self.path) {
             Ok(raw) => match serde_json::from_str::<AppState>(&raw) {
                 Ok(mut state) => {
+                    self.read_only_degraded
+                        .store(false, std::sync::atomic::Ordering::Release);
                     state.sanitize();
                     state
                 }
@@ -39,13 +45,24 @@ impl app_domain::StateRepository for FileStateRepository {
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppState::default(),
             Err(error) => {
-                tracing::warn!(path = %self.path.display(), %error, "failed to read state.json; starting empty");
+                self.read_only_degraded
+                    .store(true, std::sync::atomic::Ordering::Release);
+                tracing::error!(path = %self.path.display(), %error, "failed to read state.json; entering read-only protection mode");
                 AppState::default()
             }
         }
     }
 
     fn save(&self, state: &AppState) -> Result<(), AppError> {
+        if self
+            .read_only_degraded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(AppError::Store(
+                "状态文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查权限后重启"
+                    .to_string(),
+            ));
+        }
         let bytes =
             serde_json::to_vec_pretty(state).map_err(|error| AppError::Store(error.to_string()))?;
         atomic_write(&self.path, &bytes).map_err(|error| AppError::Store(error.to_string()))?;

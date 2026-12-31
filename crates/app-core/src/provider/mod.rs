@@ -8,6 +8,11 @@ pub mod wallhaven;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use reqwest::header::HeaderMap;
+use reqwest::{StatusCode, Url};
 
 pub use bing::BingProvider;
 pub use bing_archive::{
@@ -19,6 +24,8 @@ pub use pexels::PexelsProvider;
 pub use unsplash::UnsplashProvider;
 pub use wallhaven::WallhavenProvider;
 
+use crate::http::NetRuntime;
+use crate::rate_limit::{RetryPolicy, TokenBucket, parse_retry_after_secs};
 use crate::{CoreError, DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -38,15 +45,28 @@ pub trait WallpaperProvider: Send + Sync {
     fn on_applied(&self, _item: &WallpaperItem) {}
 }
 
-/// Minimal RFC 3986 percent-encoder for query parameter values.
+/// Percent-encoder for query parameter values (form-style `+` for spaces).
 pub(crate) fn encode_query_component(input: &str) -> String {
+    encode_percent(input, true)
+}
+
+/// Strict RFC 3986 path-segment encoder (`%20` for spaces). Rejects `.` / `..`.
+pub(crate) fn encode_path_segment(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    Some(encode_percent(trimmed, false))
+}
+
+fn encode_percent(input: &str, space_as_plus: bool) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(byte as char);
             }
-            b' ' => out.push('+'),
+            b' ' if space_as_plus => out.push('+'),
             _ => {
                 out.push('%');
                 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -56,4 +76,74 @@ pub(crate) fn encode_query_component(input: &str) -> String {
         }
     }
     out
+}
+
+/// Verifies `candidate` shares the exact scheme, host, and port with `base_url`.
+pub(crate) fn is_same_origin(base_url: &str, candidate: &str) -> bool {
+    let (Ok(base), Ok(cand)) = (Url::parse(base_url), Url::parse(candidate)) else {
+        return false;
+    };
+    matches!(cand.scheme(), "http" | "https")
+        && base.scheme() == cand.scheme()
+        && base.host_str().is_some()
+        && base.host_str() == cand.host_str()
+        && base.port_or_known_default() == cand.port_or_known_default()
+}
+
+/// Joins a relative Bing path onto `origin`, rejecting non-leading-slash or protocol-relative values.
+pub(crate) fn join_origin_relative(origin: &str, relative: &str) -> Option<String> {
+    if !relative.starts_with('/') || relative.starts_with("//") {
+        return None;
+    }
+    Some(format!("{}{relative}", origin.trim_end_matches('/')))
+}
+
+/// Atomically reserves a slot in `bucket` and waits until the slot becomes ready.
+pub(crate) async fn acquire_bucket_token(bucket: &Mutex<TokenBucket>) {
+    let wait = bucket
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reserve(Instant::now());
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Shared HTTP GET helper with optional token-bucket pacing and `429` retry/backoff.
+pub(crate) async fn fetch_bytes_with_backoff(
+    net: &NetRuntime,
+    url: &str,
+    headers: Option<HeaderMap>,
+    bucket: Option<&Mutex<TokenBucket>>,
+    retry_policy: RetryPolicy,
+) -> Result<Vec<u8>, CoreError> {
+    for attempt in 0..=retry_policy.max_retries {
+        if let Some(bucket) = bucket {
+            acquire_bucket_token(bucket).await;
+        }
+        let raw = net.get_raw(url, headers.clone()).await?;
+        if raw.status == StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = parse_retry_after_secs(&raw.headers);
+            let delay = retry_policy.backoff_delay(attempt, retry_after);
+            if attempt == retry_policy.max_retries {
+                return Err(CoreError::RateLimited {
+                    retry_after_secs: delay.as_secs().max(1),
+                });
+            }
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        if !raw.status.is_success() {
+            let preview =
+                String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
+            return Err(CoreError::HttpStatus {
+                status: raw.status.as_u16(),
+                message: preview,
+            });
+        }
+        return Ok(raw.body);
+    }
+    Err(CoreError::RateLimited {
+        retry_after_secs: retry_policy.base_delay_secs,
+    })
 }

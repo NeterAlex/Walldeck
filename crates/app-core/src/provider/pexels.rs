@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Deserialize;
 
@@ -9,7 +8,7 @@ use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
 use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
-use crate::rate_limit::{RetryPolicy, TtlCache, parse_retry_after_secs};
+use crate::rate_limit::{RetryPolicy, TtlCache};
 
 const DEFAULT_PEXELS_BASE_URL: &str = "https://api.pexels.com";
 const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
@@ -84,9 +83,7 @@ impl PexelsProvider {
             .as_deref()
             .map(str::trim)
             .filter(|k| !k.is_empty())
-            .ok_or(CoreError::ApiKeyRequired(
-                "请先在设置中填写 Pexels API Key",
-            ))
+            .ok_or(CoreError::ApiKeyRequired("请先在设置中填写 Pexels API Key"))
     }
 
     async fn get_json_with_backoff(
@@ -95,39 +92,26 @@ impl PexelsProvider {
         api_key: &str,
     ) -> Result<PexelsResponse, CoreError> {
         let mut headers = HeaderMap::new();
-        let val = HeaderValue::from_str(api_key)
+        let mut val = HeaderValue::from_str(api_key)
             .map_err(|_| CoreError::ApiKeyRequired("Pexels API Key 格式无效"))?;
+        val.set_sensitive(true);
         headers.insert(AUTHORIZATION, val);
-
-        for attempt in 0..=self.retry_policy.max_retries {
-            let raw = self.net.get_raw(url, Some(headers.clone())).await?;
-            if raw.status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = parse_retry_after_secs(&raw.headers);
-                let delay = self.retry_policy.backoff_delay(attempt, retry_after);
-                if attempt == self.retry_policy.max_retries {
-                    return Err(CoreError::RateLimited {
-                        retry_after_secs: delay.as_secs().max(1),
-                    });
-                }
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-            if !raw.status.is_success() {
-                let preview =
-                    String::from_utf8_lossy(&raw.body[..raw.body.len().min(200)]).into_owned();
-                return Err(CoreError::HttpStatus {
-                    status: raw.status.as_u16(),
-                    message: preview,
-                });
-            }
-            return serde_json::from_slice(&raw.body).map_err(|e| CoreError::Decode(e.to_string()));
-        }
-        Err(CoreError::RateLimited {
-            retry_after_secs: self.retry_policy.base_delay_secs,
-        })
+        let body = crate::provider::fetch_bytes_with_backoff(
+            &self.net,
+            url,
+            Some(headers),
+            None,
+            self.retry_policy,
+        )
+        .await?;
+        serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
     }
 
-    async fn fetch_inner(&self, query: &FeedQuery, force_search: bool) -> Result<FeedPage, CoreError> {
+    async fn fetch_inner(
+        &self,
+        query: &FeedQuery,
+        force_search: bool,
+    ) -> Result<FeedPage, CoreError> {
         let api_key = Self::require_key(query)?;
         let cache_key = query.cache_key("pexels");
         if let Some(mut cached) = self
@@ -145,7 +129,7 @@ impl PexelsProvider {
         } else {
             query
                 .theme_tone
-                .map(|t| t.effective_keyword("", "").to_string())
+                .map(|t| crate::theme_sync::effective_theme_keyword(t, "", "").to_string())
         };
 
         let needs_search = force_search
@@ -181,9 +165,12 @@ impl PexelsProvider {
             .into_iter()
             .filter(|p| query.orientation.matches_dims(p.width, p.height))
             .filter(|p| {
-                query
-                    .orientation
-                    .matches_min_dims(p.width, p.height, query.min_width, query.min_height)
+                query.orientation.matches_min_dims(
+                    p.width,
+                    p.height,
+                    query.min_width,
+                    query.min_height,
+                )
             })
             .map(|p| {
                 let thumb = if !p.src.large.is_empty() {
@@ -235,10 +222,11 @@ impl PexelsProvider {
             has_more: resp.next_page.is_some(),
             from_cache: false,
         };
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cache_key, feed.clone(), Instant::now());
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            cache_key,
+            feed.clone(),
+            Instant::now(),
+        );
         Ok(feed)
     }
 }

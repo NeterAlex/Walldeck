@@ -19,31 +19,20 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         source,
     })?;
 
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
     let tmp_path = parent.join(tmp_name);
 
+    let map_tmp_err = |source| StoreError::Io {
+        path: tmp_path.display().to_string(),
+        source,
+    };
     let write_res = (|| -> Result<(), StoreError> {
-        let mut file = File::create(&tmp_path).map_err(|source| StoreError::Io {
-            path: tmp_path.display().to_string(),
-            source,
-        })?;
-        file.write_all(bytes).map_err(|source| StoreError::Io {
-            path: tmp_path.display().to_string(),
-            source,
-        })?;
-        file.flush().map_err(|source| StoreError::Io {
-            path: tmp_path.display().to_string(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| StoreError::Io {
-            path: tmp_path.display().to_string(),
-            source,
-        })?;
+        let mut file = File::create(&tmp_path).map_err(map_tmp_err)?;
+        file.write_all(bytes).map_err(map_tmp_err)?;
+        file.flush().map_err(map_tmp_err)?;
+        file.sync_all().map_err(map_tmp_err)?;
         Ok(())
     })();
 
@@ -52,27 +41,45 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         return Err(err);
     }
 
-    if let Err(source) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(StoreError::Io {
-            path: path.display().to_string(),
-            source,
-        });
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(source)
+                if attempt < 2 && matches!(source.kind(), std::io::ErrorKind::PermissionDenied) =>
+            {
+                last_err = Some(source);
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt as u64 + 1)));
+            }
+            Err(source) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(StoreError::Io {
+                    path: path.display().to_string(),
+                    source,
+                });
+            }
+        }
     }
-
-    Ok(())
+    let _ = fs::remove_file(&tmp_path);
+    Err(StoreError::Io {
+        path: path.display().to_string(),
+        source: last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")),
+    })
 }
 
-/// Copies a corrupted file aside as `<filename>.bak` so the user can inspect it later.
+/// Copies a corrupted file aside as `<filename>.bak` (or `<filename>.<epoch>.bak`
+/// if a `.bak` already exists) so previous corrupted backups are never lost.
 pub fn backup_corrupted_file(path: &Path) {
     let Some(parent) = path.parent() else {
         return;
     };
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
-    let backup = parent.join(format!("{file_name}.bak"));
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let default_backup = parent.join(format!("{file_name}.bak"));
+    let backup = if default_backup.exists() {
+        parent.join(format!("{file_name}.{}.bak", app_domain::now_epoch_secs()))
+    } else {
+        default_backup
+    };
     if let Err(err) = fs::rename(path, &backup) {
         tracing::warn!(
             path = %path.display(),

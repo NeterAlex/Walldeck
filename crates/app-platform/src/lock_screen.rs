@@ -5,6 +5,7 @@
 //! idle threads or resident memory when unused.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -23,18 +24,30 @@ use crate::PlatformError;
 use crate::registry::{
     is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled, set_lock_screen_spotlight,
 };
+use crate::util::win32_err;
 
 const LOCK_SCREEN_TIMEOUT: Duration = Duration::from_secs(15);
+static LOCK_SCREEN_SERIAL: Mutex<()> = Mutex::new(());
 
-/// Strips Windows extended-length verbatim prefixes (`\\?\` and `\\?\UNC\`)
-/// rejected by `StorageFile::GetFileFromPathAsync`.
+/// Strips Windows extended-length verbatim prefixes (`\\?\X:\` and case-insensitive
+/// `\\?\UNC\`) rejected by `StorageFile::GetFileFromPathAsync`, leaving device/volume
+/// paths untouched.
 pub fn strip_extended_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else {
-        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        return format!(r"\\{}", &raw[8..]);
     }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return rest.to_string();
+        }
+    }
+    raw.into_owned()
 }
 
 /// Applies `path` as the current user's Windows lock screen image.
@@ -44,13 +57,14 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
     }
     if cfg!(target_arch = "x86") {
         return Err(PlatformError::LockScreenUnsupported(
-            "x86 process on x64 Windows is unsupported by WinRT LockScreen API",
+            "x86 process is unsupported by WinRT LockScreen API",
         ));
     }
     if is_lock_screen_policy_blocked() {
         return Err(PlatformError::LockScreenPolicyBlocked);
     }
 
+    let _serial = LOCK_SCREEN_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let abs_path = std::path::absolute(path)?;
     let clean_path = strip_extended_prefix(&abs_path);
 
@@ -62,8 +76,8 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
     };
 
     if let Err(err) = run_on_mta_thread(move || set_lock_screen_on_mta(&clean_path)) {
-        if disabled_spotlight {
-            let _ = set_lock_screen_spotlight(true);
+        if disabled_spotlight && let Err(restore_err) = set_lock_screen_spotlight(true) {
+            tracing::warn!(error = %restore_err, "failed to restore Windows Spotlight after lock screen error");
         }
         return Err(err);
     }
@@ -81,13 +95,6 @@ pub fn read_lock_screen_original_uri() -> Result<Option<String>, PlatformError> 
         let s = raw.to_string_lossy();
         Ok((!s.is_empty()).then_some(s))
     })
-}
-
-fn win32_err(context: &'static str, err: windows::core::Error) -> PlatformError {
-    PlatformError::Win32 {
-        context,
-        message: err.to_string(),
-    }
 }
 
 struct MtaGuard;
@@ -118,35 +125,40 @@ fn run_on_mta_thread<T: Send + 'static>(
     handle.join().map_err(|_| PlatformError::WorkerStopped)?
 }
 
+fn wait_completion(
+    rx: &mpsc::Receiver<()>,
+    on_timeout: impl FnOnce(),
+) -> Result<(), PlatformError> {
+    match rx.recv_timeout(LOCK_SCREEN_TIMEOUT) {
+        Ok(()) => Ok(()),
+        Err(RecvTimeoutError::Timeout) => {
+            on_timeout();
+            Err(PlatformError::LockScreenTimeout)
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(PlatformError::WorkerStopped),
+    }
+}
+
 fn await_op<T: RuntimeType>(
     op: &IAsyncOperation<T>,
     context: &'static str,
 ) -> Result<T, PlatformError> {
-    if op
-        .Status()
-        .map_err(|e| win32_err(context, e))?
-        == AsyncStatus::Started
-    {
+    if op.Status().map_err(|e| win32_err(context, e))? == AsyncStatus::Started {
         let (tx, rx) = mpsc::sync_channel::<()>(1);
         op.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
             let _ = tx.try_send(());
             Ok(())
         }))
         .map_err(|e| win32_err(context, e))?;
-        if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(LOCK_SCREEN_TIMEOUT) {
+        wait_completion(&rx, || {
             let _ = op.Cancel();
-            return Err(PlatformError::LockScreenTimeout);
-        }
+        })?;
     }
     op.GetResults().map_err(|e| win32_err(context, e))
 }
 
 fn await_action(action: &IAsyncAction, context: &'static str) -> Result<(), PlatformError> {
-    if action
-        .Status()
-        .map_err(|e| win32_err(context, e))?
-        == AsyncStatus::Started
-    {
+    if action.Status().map_err(|e| win32_err(context, e))? == AsyncStatus::Started {
         let (tx, rx) = mpsc::sync_channel::<()>(1);
         action
             .SetCompleted(&AsyncActionCompletedHandler::new(move |_, _| {
@@ -154,10 +166,9 @@ fn await_action(action: &IAsyncAction, context: &'static str) -> Result<(), Plat
                 Ok(())
             }))
             .map_err(|e| win32_err(context, e))?;
-        if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(LOCK_SCREEN_TIMEOUT) {
+        wait_completion(&rx, || {
             let _ = action.Cancel();
-            return Err(PlatformError::LockScreenTimeout);
-        }
+        })?;
     }
     action.GetResults().map_err(|e| win32_err(context, e))
 }
@@ -186,6 +197,14 @@ mod tests {
         assert_eq!(
             strip_extended_prefix(Path::new(r"\\?\UNC\server\share\lock.jpg")),
             r"\\server\share\lock.jpg"
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\unc\server\share\lock.jpg")),
+            r"\\server\share\lock.jpg"
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\Volume{abc}\lock.jpg")),
+            r"\\?\Volume{abc}\lock.jpg"
         );
         assert_eq!(
             strip_extended_prefix(Path::new(r"C:\Users\demo\lock.jpg")),

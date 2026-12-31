@@ -20,11 +20,15 @@ pub trait ConfigFileExt {
 #[derive(Debug, Clone)]
 pub struct FileConfigRepository {
     path: PathBuf,
+    read_only_degraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FileConfigRepository {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            read_only_degraded: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
 }
 
@@ -33,6 +37,8 @@ impl app_domain::ConfigRepository for FileConfigRepository {
         match fs::read_to_string(&self.path) {
             Ok(raw) => match toml::from_str::<AppConfig>(&raw) {
                 Ok(mut config) => {
+                    self.read_only_degraded
+                        .store(false, std::sync::atomic::Ordering::Release);
                     config.sanitize();
                     config
                 }
@@ -44,13 +50,24 @@ impl app_domain::ConfigRepository for FileConfigRepository {
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
             Err(error) => {
-                tracing::warn!(path = %self.path.display(), %error, "failed to read config.toml; using defaults");
+                self.read_only_degraded
+                    .store(true, std::sync::atomic::Ordering::Release);
+                tracing::error!(path = %self.path.display(), %error, "failed to read config.toml; entering read-only protection mode");
                 AppConfig::default()
             }
         }
     }
 
     fn save(&self, config: &AppConfig) -> Result<(), AppError> {
+        if self
+            .read_only_degraded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(AppError::Store(
+                "配置文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查权限后重启"
+                    .to_string(),
+            ));
+        }
         let mut sanitized = config.clone();
         sanitized.sanitize();
         let text = toml::to_string_pretty(&sanitized)
