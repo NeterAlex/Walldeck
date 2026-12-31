@@ -1,7 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
@@ -357,6 +357,8 @@ impl NetRuntime {
 
         let (chunk_tx, mut chunk_rx) = mpsc::channel::<Vec<u8>>(DOWNLOAD_CHANNEL_DEPTH);
         let (done_tx, done_rx) = oneshot::channel::<Result<u64, CoreError>>();
+        let should_commit = Arc::new(AtomicBool::new(false));
+        let commit_for_writer = should_commit.clone();
 
         let tmp_writer = tmp.clone();
         thread::Builder::new()
@@ -376,6 +378,9 @@ impl NetRuntime {
                         }
                         file.write_all(&chunk)?;
                     }
+                    if !commit_for_writer.load(Ordering::Acquire) {
+                        return Err(CoreError::Network("下载未完整结束".to_string()));
+                    }
                     if written == 0 {
                         return Err(CoreError::Decode("empty image body".into()));
                     }
@@ -392,7 +397,15 @@ impl NetRuntime {
             })?;
 
         let mut received = 0u64;
-        while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
+        let mut send_failed = false;
+        while let Some(chunk) = match resp.chunk().await {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                drop(chunk_tx);
+                let _ = done_rx.await;
+                return Err(map_reqwest_err(err));
+            }
+        } {
             received = received.saturating_add(chunk.len() as u64);
             if received > MAX_DOWNLOAD_BYTES {
                 drop(chunk_tx);
@@ -400,8 +413,12 @@ impl NetRuntime {
                 return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
             }
             if chunk_tx.send(chunk.to_vec()).await.is_err() {
+                send_failed = true;
                 break;
             }
+        }
+        if !send_failed {
+            should_commit.store(true, Ordering::Release);
         }
         drop(chunk_tx);
 
@@ -450,5 +467,53 @@ mod tests {
             custom_url: String::new(),
         };
         assert!(build_reqwest_client(&direct, Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn download_to_file_does_not_commit_truncated_stream() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 1000\r\nConnection: close\r\n\r\npartial123",
+                );
+                let _ = stream.flush();
+            }
+        });
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("walldeck_http_trunc_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("image.jpg");
+        let url = format!("http://{addr}/image.jpg");
+
+        let net = NetRuntime::spawn(&ProxyConfig {
+            mode: ProxyMode::Direct,
+            custom_url: String::new(),
+        })
+        .unwrap();
+        let dest_for_dl = dest.clone();
+        let net_dl = net.clone();
+        let result = net
+            .block_on(async move { net_dl.download_to_file(&url, &dest_for_dl).await })
+            .unwrap();
+        let _ = server.join();
+        net.shutdown();
+
+        assert!(result.is_err(), "truncated stream must return an error");
+        assert!(!dest.exists(), "partial download must not be committed");
+        let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(Result::ok).collect();
+        assert!(leftovers.is_empty(), "temp file must be cleaned up");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

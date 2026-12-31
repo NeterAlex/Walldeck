@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use tracing::Level;
 use tracing_subscriber::fmt::MakeWriter;
@@ -12,7 +12,7 @@ pub const DEFAULT_MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 pub const DEFAULT_MAX_LOG_FILES: usize = 5;
 const LOG_BASE_NAME: &str = "walldeck";
 
-static LOGGER_INIT: OnceLock<()> = OnceLock::new();
+static LOGGER_INIT: Mutex<bool> = Mutex::new(false);
 
 #[derive(Clone)]
 pub struct SizeRotatingWriter {
@@ -114,13 +114,17 @@ impl Write for SizeRotatingWriter {
                 let active = log_file_path(&guard.dir, 0);
                 guard.reopen_append(&active);
             }
-            let _ = err;
+            if guard.file.is_none() {
+                return Err(err);
+            }
         }
         if let Some(file) = guard.file.as_mut() {
             file.write_all(buf)?;
             guard.current_len = guard.current_len.saturating_add(incoming);
+            Ok(buf.len())
+        } else {
+            Err(io::Error::other("log file handle unavailable"))
         }
-        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -141,47 +145,39 @@ impl<'a> MakeWriter<'a> for SizeRotatingWriter {
 }
 
 /// Initializes process-wide tracing to a size- and count-capped rolling log file.
-/// Safe to call multiple times concurrently; subsequent calls are no-ops.
+/// Safe to call multiple times concurrently; retries if a previous attempt failed.
 pub fn init_logging(logs_dir: &Path) -> Result<(), StoreError> {
-    let mut init_err: Option<StoreError> = None;
-    LOGGER_INIT.get_or_init(|| {
-        let writer = match SizeRotatingWriter::new(
-            logs_dir.to_path_buf(),
-            DEFAULT_MAX_LOG_BYTES,
-            DEFAULT_MAX_LOG_FILES,
-        ) {
-            Ok(w) => w,
-            Err(source) => {
-                init_err = Some(StoreError::Io {
-                    path: logs_dir.display().to_string(),
-                    source,
-                });
-                return;
-            }
-        };
-
-        let max_level = if cfg!(debug_assertions) {
-            Level::DEBUG
-        } else {
-            Level::INFO
-        };
-
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(writer)
-            .with_ansi(false)
-            .with_target(true)
-            .with_max_level(max_level)
-            .finish();
-
-        if let Err(e) = tracing::subscriber::set_global_default(subscriber) {
-            // Another caller may have installed a subscriber in tests.
-            init_err = Some(StoreError::LoggerInit(e.to_string()));
-        }
-    });
-    match init_err {
-        Some(err) => Err(err),
-        None => Ok(()),
+    let mut initialized = LOGGER_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if *initialized {
+        return Ok(());
     }
+    let writer = SizeRotatingWriter::new(
+        logs_dir.to_path_buf(),
+        DEFAULT_MAX_LOG_BYTES,
+        DEFAULT_MAX_LOG_FILES,
+    )
+    .map_err(|source| StoreError::Io {
+        path: logs_dir.display().to_string(),
+        source,
+    })?;
+
+    let max_level = if cfg!(debug_assertions) {
+        Level::DEBUG
+    } else {
+        Level::INFO
+    };
+
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_target(true)
+        .with_max_level(max_level)
+        .finish();
+
+    tracing::subscriber::set_global_default(subscriber)
+        .map_err(|e| StoreError::LoggerInit(e.to_string()))?;
+    *initialized = true;
+    Ok(())
 }
 
 /// Opens the log directory in Windows File Explorer.
@@ -227,5 +223,34 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_logging_failure_does_not_latch_and_missing_handle_errors() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let file_not_dir = std::env::temp_dir().join(format!("walldeck_log_file_{nanos}"));
+        fs::write(&file_not_dir, b"not a directory").unwrap();
+
+        assert!(init_logging(&file_not_dir).is_err());
+        assert!(
+            !*LOGGER_INIT.lock().unwrap_or_else(|e| e.into_inner()),
+            "failed init_logging must not latch initialized=true"
+        );
+
+        let mut writer = SizeRotatingWriter {
+            inner: Arc::new(Mutex::new(RotatingInner {
+                dir: file_not_dir.clone(),
+                max_bytes: 1024,
+                max_files: 3,
+                file: None,
+                current_len: 0,
+            })),
+        };
+        assert!(writer.write_all(b"dropped").is_err());
+
+        let _ = fs::remove_file(&file_not_dir);
     }
 }
