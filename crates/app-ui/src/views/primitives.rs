@@ -1,9 +1,9 @@
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Div, ElementId, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Rems, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
+    AnyElement, AnyView, App, ClickEvent, Div, ElementId, InteractiveElement as _, MouseButton,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, rems,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};

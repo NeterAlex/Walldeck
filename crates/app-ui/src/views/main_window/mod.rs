@@ -19,13 +19,11 @@ use app_core::ApplicationService;
 use app_core::CacheStats;
 use app_core::GalleryStateFlags;
 use app_core::WallpaperItem;
-use app_domain::AppConfig;
 use app_domain::KonachanSorting;
 use app_domain::MAX_ORIGINAL_CACHE_MB;
 use app_domain::MAX_THUMB_CACHE_MB;
 use app_domain::MIN_ORIGINAL_CACHE_MB;
 use app_domain::MIN_THUMB_CACHE_MB;
-use app_domain::MonitorInfo;
 use app_domain::ProxyMode;
 use app_domain::WallhavenSorting;
 use app_domain::current_year_month;
@@ -56,7 +54,6 @@ use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::div;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::px;
 
 use crate::app_shell::AppCommand;
 use crate::event_queue::WakeSender;
@@ -803,7 +800,7 @@ impl Render for MainWindow {
                     .pl(if self.sidebar_collapsed {
                         crate::views::primitives::rem_px(8.0)
                     } else {
-                        px(0.0)
+                        crate::views::primitives::rem_px(0.0)
                     })
             })
             .child(panel);
@@ -862,7 +859,7 @@ mod tests {
         MonitorInfo, StateRepository, SystemActions, WallpaperFit, WallpaperPlatform,
         WallpaperTarget,
     };
-    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     use super::*;
 
