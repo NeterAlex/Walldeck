@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/NeterAlex/Walldeck/compare/v0.8.2...v0.9.0) (2027-01-01)
+
+
+### ✨ 新功能
+
+* **ui:** add interactive animations, motion mode, and toast notifications ([#31](https://github.com/NeterAlex/Walldeck/issues/31)) ([116b8b9](https://github.com/NeterAlex/Walldeck/commit/116b8b967bb03ff17f47f87b901f5efc91f38ee0))
+
 ## [0.8.2](https://github.com/NeterAlex/Walldeck/compare/v0.8.1...v0.8.2) (2027-01-01)
 
 
