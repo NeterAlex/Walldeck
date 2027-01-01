@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab};
-use crate::views::primitives::focus_ring_visible;
+use crate::views::primitives::{FONT_CAPTION_PX, RADIUS_FULL_PX, focus_ring_visible, rem_px};
 
 use super::state::{CollectionSourceFilter, FilterChipKind};
 
@@ -236,29 +236,29 @@ pub(crate) fn render_active_filter_chips(
         .w_full()
         .px_4()
         .pt_1()
-        .pb(crate::views::primitives::rem_px(2.0))
+        .pb(rem_px(2.0))
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(crate::views::primitives::rem_px(6.0));
+        .gap(rem_px(6.0));
 
     for (kind, label, dot_rgba) in chips {
         let mut chip = focus_ring_visible(
             BaseButton::new(SharedString::from(format!("active-chip-{kind:?}")))
                 .accessibility_label(format!("移除筛选 {label}"))
-                .h(crate::views::primitives::rem_px(24.0))
-                .px(crate::views::primitives::rem_px(9.0))
-                .rounded(px(999.0))
+                .h(rem_px(24.0))
+                .px(rem_px(9.0))
+                .rounded(px(RADIUS_FULL_PX))
                 .bg(tokens.segment_track)
                 .border_1()
-                .border_color(tokens.border)
+                .border_color(tokens.control_border)
                 .hover(|style| style.bg(tokens.hover))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(crate::views::primitives::rem_px(5.0))
-                .text_size(crate::views::primitives::rem_px(11.0))
+                .gap(rem_px(5.0))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(tokens.text)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.remove_filter_chip(tab, kind, cx);
@@ -268,11 +268,11 @@ pub(crate) fn render_active_filter_chips(
         if let Some(hex) = dot_rgba {
             chip = chip.child(
                 div()
-                    .size(crate::views::primitives::rem_px(10.0))
-                    .rounded(px(999.0))
+                    .size(rem_px(10.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(rgba(hex))
                     .border_1()
-                    .border_color(tokens.border),
+                    .border_color(tokens.control_border),
             );
         }
         chip = chip
@@ -284,13 +284,13 @@ pub(crate) fn render_active_filter_chips(
     strip = strip.child(focus_ring_visible(
         BaseButton::new("active-chips-reset-btn")
             .accessibility_label("重置筛选")
-            .h(crate::views::primitives::rem_px(24.0))
-            .px(crate::views::primitives::rem_px(8.0))
-            .rounded(px(999.0))
+            .h(rem_px(24.0))
+            .px(rem_px(8.0))
+            .rounded(px(RADIUS_FULL_PX))
             .border_1()
             .border_color(transparent_black())
             .hover(|style| style.bg(tokens.hover))
-            .text_size(crate::views::primitives::rem_px(11.0))
+            .text_size(rem_px(FONT_CAPTION_PX))
             .text_color(tokens.muted)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.reset_tab_filters(tab, cx);

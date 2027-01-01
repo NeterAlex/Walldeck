@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::rem_px;
+use crate::views::primitives::{FONT_BODY_SM_PX, FONT_TITLE_PX, RADIUS_LG_PX, rem_px, rem_scale};
 
 pub fn render_monitor_picker(
     item: &WallpaperItem,
@@ -21,7 +21,7 @@ pub fn render_monitor_picker(
     use gpui_kit::IntoElement as _;
 
     let bg = cx.theme().background;
-    let border = cx.theme().border;
+    let border = cx.theme().input;
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
 
@@ -69,7 +69,7 @@ pub fn render_monitor_picker(
         Button::new("picker-target-span")
             .outline()
             .w_full()
-            .label("跨屏拼接 (Span)")
+            .label("跨屏拼接")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.confirm_monitor_target(item_span.clone(), WallpaperTarget::Span, cx);
             })),
@@ -88,33 +88,41 @@ pub fn render_monitor_picker(
         .flex()
         .items_center()
         .justify_center()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.cancel_monitor_picker(cx);
+        }))
         .child(
             gpui_kit::base::animation::EffectTransition::new(
                 crate::views::primitives::MOTION_OVERLAY_ENTER,
             )
             .fade(0.2, 1.0)
-            .slide_y(
-                gpui_kit::px(8.0 * crate::views::primitives::rem_scale(window)),
-                gpui_kit::px(0.0),
-            )
+            .slide_y(gpui_kit::px(8.0 * rem_scale(window)), gpui_kit::px(0.0))
             .apply(
                 div()
+                    .id("monitor-picker-card")
                     .relative()
                     .w(rem_px(380.0))
                     .p_5()
-                    .rounded(rem_px(12.0))
+                    .rounded(rem_px(RADIUS_LG_PX))
                     .bg(bg)
                     .border_1()
                     .border_color(border)
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().text_base().text_color(fg).child("选择应用屏幕"))
-                    .child(div().text_sm().text_color(muted_fg).child(format!(
-                        "{} · {}",
-                        item.title,
-                        item.dimensions_label()
-                    )))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(rem_px(FONT_TITLE_PX))
+                            .text_color(fg)
+                            .child("选择应用屏幕"),
+                    )
+                    .child(
+                        div()
+                            .text_size(rem_px(FONT_BODY_SM_PX))
+                            .text_color(muted_fg)
+                            .child(format!("{} · {}", item.title, item.dimensions_label())),
+                    )
                     .child(target_buttons)
                     .child(
                         div().pt_1().flex().justify_end().child(

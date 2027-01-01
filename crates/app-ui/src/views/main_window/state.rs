@@ -21,6 +21,7 @@ use app_domain::WallhavenTopRange;
 use app_domain::current_year_month;
 use gpui_kit::App;
 use gpui_kit::Context;
+use gpui_kit::SharedString;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;
 
@@ -40,7 +41,34 @@ const MAX_THUMB_FAILED: usize = 256;
 
 impl MainWindow {
     pub(crate) fn config_snapshot(&self) -> AppConfig {
-        self.service.config()
+        self.cached_config.clone()
+    }
+
+    pub(crate) fn refresh_cached_config(&mut self) {
+        if let Some((rev, cfg)) = self.service.config_if_changed(self.cached_config_rev) {
+            self.cached_config_rev = rev;
+            self.cached_config = cfg;
+        }
+    }
+
+    pub(crate) fn refresh_sidebar_summary(&mut self) {
+        if let Some((rev, summary)) = self
+            .service
+            .sidebar_summary_if_changed(self.cached_sidebar_rev)
+        {
+            self.cached_sidebar_rev = rev;
+            self.cached_sidebar_summary = summary;
+        }
+    }
+
+    pub(crate) fn refresh_blacklist_cache(&mut self) {
+        if let Some((rev, keys)) = self
+            .service
+            .sorted_blacklist_if_changed(self.cached_blacklist_rev)
+        {
+            self.cached_blacklist_rev = rev;
+            self.cached_blacklist = keys;
+        }
     }
 
     pub(crate) fn paths_snapshot(&self) -> AppPaths {
@@ -306,8 +334,20 @@ impl MainWindow {
         };
         items
             .into_iter()
-            .map(|item| {
-                let key = item.key.clone().into();
+            .enumerate()
+            .map(|(idx, item)| {
+                let key: SharedString = item.key.clone().into();
+                let id_key: SharedString = if tab == NavTab::History {
+                    format!("hist-{idx}-{key}").into()
+                } else {
+                    key.clone()
+                };
+                let card_id = SharedString::from(format!("card-{id_key}"));
+                let apply_id = SharedString::from(format!("apply-{id_key}"));
+                let menu_id = SharedString::from(format!("menu-{id_key}"));
+                let thumb_fade_id = SharedString::from(format!("thumb-fade-{id_key}"));
+                let thumb_failed_id = SharedString::from(format!("thumb-failed-{id_key}"));
+                let attr_id = SharedString::from(format!("attr-{id_key}"));
                 let title = item.title.clone().into();
                 let dims = item.dimensions_label().into();
                 let badge = match item.resolution_badge() {
@@ -317,11 +357,18 @@ impl MainWindow {
                 };
                 let attribution = item.author_name.as_deref().map(|author| {
                     let provider = provider_label(&item.provider_id);
-                    format!("Photo by {author} · {provider}").into()
+                    format!("{author} · {provider}").into()
                 });
                 DisplayWallpaper {
                     item: Rc::new(item),
                     key,
+                    id_key,
+                    card_id,
+                    apply_id,
+                    menu_id,
+                    thumb_fade_id,
+                    thumb_failed_id,
+                    attr_id,
                     title,
                     dims,
                     badge,

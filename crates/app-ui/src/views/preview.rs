@@ -13,8 +13,10 @@ use gpui_kit::{
 use crate::theme::overlay_palette;
 use crate::views::main_window::{MainWindow, PreviewState, ui_tooltip};
 use crate::views::primitives::{
-    MOTION_MEDIA_FADE, MOTION_OVERLAY_ENTER, OverlayButtonProps, overlay_icon_button,
-    overlay_pill_button, provider_label, rem_scale,
+    FONT_BODY_PX, FONT_CAPTION_PX, MOTION_MEDIA_FADE, MOTION_OVERLAY_ENTER, OverlayButtonProps,
+    RADIUS_FULL_PX, RADIUS_LG_PX, RADIUS_MD_PX, RADIUS_SM_PX, external_link_button,
+    focus_ring_visible, numeric_text, overlay_icon_button, overlay_pill_button, provider_label,
+    rem_px, rem_scale,
 };
 
 pub(crate) fn render_preview_overlay(
@@ -50,7 +52,7 @@ pub(crate) fn render_preview_overlay(
         item.dimensions_label()
     );
     if let Some(author) = &item.author_name {
-        meta.push_str(&format!(" · Photo by {author}"));
+        meta.push_str(&format!(" · {author}"));
     }
 
     let mut title_row = div()
@@ -64,7 +66,7 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-title")
                 .test_support()
                 .aria_label(item.title.clone())
-                .text_size(crate::views::primitives::rem_px(14.0))
+                .text_size(rem_px(FONT_BODY_PX))
                 .text_color(overlay.text_bright)
                 .truncate()
                 .child(item.title.clone()),
@@ -72,13 +74,13 @@ pub(crate) fn render_preview_overlay(
     if is_current {
         title_row = title_row.child(
             div()
-                .px(crate::views::primitives::rem_px(6.0))
-                .py(crate::views::primitives::rem_px(2.0))
-                .rounded(crate::views::primitives::rem_px(4.0))
+                .px(rem_px(6.0))
+                .py(rem_px(2.0))
+                .rounded(rem_px(RADIUS_SM_PX))
                 .bg(overlay.current_bg)
                 .border_1()
                 .border_color(overlay.current_border)
-                .text_size(crate::views::primitives::rem_px(11.0))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(overlay.current_fg)
                 .child("当前壁纸"),
         );
@@ -89,13 +91,13 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-lockscreen-badge")
                 .test_support()
                 .aria_label("当前锁屏")
-                .px(crate::views::primitives::rem_px(6.0))
-                .py(crate::views::primitives::rem_px(2.0))
-                .rounded(crate::views::primitives::rem_px(4.0))
+                .px(rem_px(6.0))
+                .py(rem_px(2.0))
+                .rounded(rem_px(RADIUS_SM_PX))
                 .bg(overlay.lock_bg)
                 .border_1()
                 .border_color(overlay.lock_border)
-                .text_size(crate::views::primitives::rem_px(11.0))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(overlay.lock_fg)
                 .child("当前锁屏"),
         );
@@ -106,17 +108,17 @@ pub(crate) fn render_preview_overlay(
         status_group = status_group.child(
             div()
                 .id("preview-loading-badge")
-                .px(crate::views::primitives::rem_px(8.0))
-                .py(crate::views::primitives::rem_px(3.0))
-                .rounded(crate::views::primitives::rem_px(6.0))
+                .px(rem_px(8.0))
+                .py(rem_px(3.0))
+                .rounded(rem_px(RADIUS_SM_PX))
                 .bg(overlay.loading_bg)
                 .border_1()
                 .border_color(overlay.border_faint)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(crate::views::primitives::rem_px(5.0))
-                .text_size(crate::views::primitives::rem_px(11.0))
+                .gap(rem_px(5.0))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(overlay.text_soft)
                 .child(Spinner::new().xsmall().color(overlay.text_soft))
                 .child("正在加载原图…"),
@@ -127,26 +129,26 @@ pub(crate) fn render_preview_overlay(
                 .id("preview-error-badge")
                 .test_support()
                 .aria_label(err.clone())
-                .px(crate::views::primitives::rem_px(8.0))
-                .py(crate::views::primitives::rem_px(3.0))
-                .rounded(crate::views::primitives::rem_px(6.0))
+                .px(rem_px(8.0))
+                .py(rem_px(3.0))
+                .rounded(rem_px(RADIUS_SM_PX))
                 .bg(overlay.error_bg)
                 .border_1()
                 .border_color(overlay.error_border)
-                .text_size(crate::views::primitives::rem_px(11.0))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(overlay.error_fg)
                 .child(err.clone()),
         );
     }
     if total > 1 {
+        let counter_label = format!("{} / {}", index + 1, total);
         status_group = status_group.child(
-            div()
+            numeric_text(counter_label.clone(), cx)
                 .id("preview-counter")
                 .test_support()
-                .aria_label(format!("{} / {}", index + 1, total))
-                .text_size(crate::views::primitives::rem_px(12.0))
-                .text_color(overlay.text_muted)
-                .child(format!("{} / {}", index + 1, total)),
+                .aria_label(counter_label)
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .text_color(overlay.text_muted),
         );
     }
 
@@ -155,7 +157,7 @@ pub(crate) fn render_preview_overlay(
             id: "preview-close-btn".into(),
             aria_label: "关闭预览".into(),
             size_px: 30.0,
-            radius_px: 6.0,
+            radius_px: RADIUS_SM_PX,
             disabled: false,
             danger: false,
             tooltip: Some(Box::new(ui_tooltip("关闭 (Esc)"))),
@@ -178,7 +180,7 @@ pub(crate) fn render_preview_overlay(
         .w_full()
         .px_4()
         .py_3()
-        .rounded(crate::views::primitives::rem_px(10.0))
+        .rounded(rem_px(RADIUS_LG_PX))
         .bg(overlay.surface)
         .border_1()
         .border_color(overlay.border_subtle)
@@ -193,13 +195,13 @@ pub(crate) fn render_preview_overlay(
             div()
                 .flex()
                 .flex_col()
-                .gap(crate::views::primitives::rem_px(2.0))
+                .gap(rem_px(2.0))
                 .flex_1()
                 .min_w_0()
                 .child(title_row)
                 .child(
                     div()
-                        .text_size(crate::views::primitives::rem_px(11.0))
+                        .text_size(rem_px(FONT_CAPTION_PX))
                         .text_color(overlay.text_muted_dim)
                         .truncate()
                         .child(meta),
@@ -215,53 +217,59 @@ pub(crate) fn render_preview_overlay(
                 .child(close_btn),
         );
 
-    let prev_btn = BaseButton::new("preview-prev-btn")
-        .accessibility_label("上一张")
-        .disabled(!can_prev)
-        .size(crate::views::primitives::rem_px(36.0))
-        .rounded(crate::views::primitives::rem_px(18.0))
-        .bg(overlay.stage_panel)
-        .border_1()
-        .border_color(overlay.border)
-        .opacity(if can_prev { 1.0 } else { 0.3 })
-        .when(can_prev, |d| {
-            d.hover(move |style| style.bg(overlay.nav_hover))
-        })
-        .tooltip(ui_tooltip("上一张 (←)"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.step_preview(-1, window, cx);
-        }))
-        .child(
-            Icon::new(IconName::ChevronLeft)
-                .small()
-                .text_color(overlay.text_bright),
-        );
+    let prev_btn = focus_ring_visible(
+        BaseButton::new("preview-prev-btn")
+            .accessibility_label("上一张")
+            .disabled(!can_prev)
+            .size(rem_px(36.0))
+            .rounded(px(RADIUS_FULL_PX))
+            .bg(overlay.stage_panel)
+            .border_1()
+            .border_color(overlay.border)
+            .opacity(if can_prev { 1.0 } else { 0.3 })
+            .when(can_prev, |d| {
+                d.hover(move |style| style.bg(overlay.nav_hover))
+            })
+            .tooltip(ui_tooltip("上一张 (←)"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.step_preview(-1, window, cx);
+            }))
+            .child(
+                Icon::new(IconName::ChevronLeft)
+                    .small()
+                    .text_color(overlay.text_bright),
+            ),
+        overlay.text_bright,
+    );
 
-    let next_btn = BaseButton::new("preview-next-btn")
-        .accessibility_label("下一张")
-        .disabled(!can_next)
-        .size(crate::views::primitives::rem_px(36.0))
-        .rounded(crate::views::primitives::rem_px(18.0))
-        .bg(overlay.stage_panel)
-        .border_1()
-        .border_color(overlay.border)
-        .opacity(if can_next { 1.0 } else { 0.3 })
-        .when(can_next, |d| {
-            d.hover(move |style| style.bg(overlay.nav_hover))
-        })
-        .tooltip(ui_tooltip("下一张 (→)"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.step_preview(1, window, cx);
-        }))
-        .child(
-            Icon::new(IconName::ChevronRight)
-                .small()
-                .text_color(overlay.text_bright),
-        );
+    let next_btn = focus_ring_visible(
+        BaseButton::new("preview-next-btn")
+            .accessibility_label("下一张")
+            .disabled(!can_next)
+            .size(rem_px(36.0))
+            .rounded(px(RADIUS_FULL_PX))
+            .bg(overlay.stage_panel)
+            .border_1()
+            .border_color(overlay.border)
+            .opacity(if can_next { 1.0 } else { 0.3 })
+            .when(can_next, |d| {
+                d.hover(move |style| style.bg(overlay.nav_hover))
+            })
+            .tooltip(ui_tooltip("下一张 (→)"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.step_preview(1, window, cx);
+            }))
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .small()
+                    .text_color(overlay.text_bright),
+            ),
+        overlay.text_bright,
+    );
 
     let image_surface = if let Some(path) = display_path {
         div()
@@ -286,7 +294,7 @@ pub(crate) fn render_preview_overlay(
                             .image_cache(&view.preview_cache)
                             .max_w_full()
                             .max_h_full()
-                            .rounded(crate::views::primitives::rem_px(8.0))
+                            .rounded(rem_px(RADIUS_MD_PX))
                             .object_fit(ObjectFit::Contain),
                     )
                     .with_animation(
@@ -305,14 +313,14 @@ pub(crate) fn render_preview_overlay(
             .id("preview-image-surface")
             .test_support()
             .aria_label("图片加载失败")
-            .size(crate::views::primitives::rem_px(240.0))
-            .rounded(crate::views::primitives::rem_px(8.0))
+            .size(rem_px(240.0))
+            .rounded(rem_px(RADIUS_MD_PX))
             .bg(overlay.stage_panel)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(crate::views::primitives::rem_px(8.0))
+            .gap(rem_px(8.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
@@ -322,7 +330,7 @@ pub(crate) fn render_preview_overlay(
             )
             .child(
                 div()
-                    .text_size(crate::views::primitives::rem_px(12.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .text_color(overlay.text_soft)
                     .child("图片加载失败"),
             )
@@ -330,8 +338,8 @@ pub(crate) fn render_preview_overlay(
     } else {
         div()
             .id("preview-image-surface")
-            .size(crate::views::primitives::rem_px(240.0))
-            .rounded(crate::views::primitives::rem_px(8.0))
+            .size(rem_px(240.0))
+            .rounded(rem_px(RADIUS_MD_PX))
             .bg(overlay.stage_panel)
             .flex()
             .items_center()
@@ -379,7 +387,7 @@ pub(crate) fn render_preview_overlay(
         .relative()
         .px_3()
         .py_2()
-        .rounded(crate::views::primitives::rem_px(10.0))
+        .rounded(rem_px(RADIUS_LG_PX))
         .bg(overlay.surface_strong)
         .border_1()
         .border_color(overlay.border)
@@ -499,6 +507,7 @@ pub(crate) fn render_preview_overlay(
             )
             .child(if is_fav { "已收藏" } else { "收藏" }),
         )
+        .child(div().w(px(1.0)).h(rem_px(16.0)).bg(overlay.border))
         .child(
             overlay_pill_button(
                 "preview-ban-btn",
@@ -543,18 +552,32 @@ pub(crate) fn render_preview_overlay(
     }
 
     if let Some(url) = source_url {
+        let main_window = cx.entity().downgrade();
         action_bar = action_bar.child(
-            overlay_pill_button(
+            external_link_button(
                 "preview-source-btn",
                 "查看出处",
-                false,
-                false,
-                false,
-                cx.listener(move |this, _, _, cx| {
+                url,
+                overlay.text_bright,
+                move |target, _, _, cx| {
                     cx.stop_propagation();
-                    this.open_attribution_url(&url, cx);
-                }),
+                    let _ = main_window.update(cx, |this, cx| {
+                        this.open_attribution_url(target, cx);
+                    });
+                },
             )
+            .h(rem_px(30.0))
+            .px_3()
+            .rounded(rem_px(RADIUS_SM_PX))
+            .bg(overlay.action_bg_alt)
+            .text_size(rem_px(FONT_CAPTION_PX))
+            .text_color(overlay.text_bright)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(6.0))
+            .hover(move |s| s.bg(overlay.action_hover_alt))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child("出处")
             .child(
                 Icon::default()

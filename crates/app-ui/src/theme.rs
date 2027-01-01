@@ -53,6 +53,7 @@ pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.colors.popover = palette.surface;
         theme.colors.popover_foreground = palette.text;
         theme.colors.border = palette.border;
+        theme.colors.input = palette.control_border;
         theme.colors.list_hover = palette.hover;
         theme.colors.muted = palette.segment_track;
         theme.colors.list_active = palette.segment_active;
@@ -149,24 +150,26 @@ pub fn apply_window_backdrop(
 pub fn root_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.08),
-        WindowBackdropMode::Acrylic => base.alpha(0.08),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.18),
+        WindowBackdropMode::Acrylic => base.alpha(0.24),
     }
 }
 
 pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.0),
-        WindowBackdropMode::Acrylic => base.alpha(0.0),
+        // Keep sufficient tint over DWM backdrops so muted sidebar labels retain AA contrast
+        // even against pure black or pure white desktop wallpaper behind the window.
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.84),
+        WindowBackdropMode::Acrylic => base.alpha(0.84),
     }
 }
 
 pub fn panel_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.72),
-        WindowBackdropMode::Acrylic => base.alpha(0.60),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.90),
+        WindowBackdropMode::Acrylic => base.alpha(0.86),
     }
 }
 
@@ -177,6 +180,7 @@ pub struct FluentTokens {
     pub canvas: Hsla,
     pub surface: Hsla,
     pub border: Hsla,
+    pub control_border: Hsla,
     pub hover: Hsla,
     pub segment_track: Hsla,
     pub segment_active: Hsla,
@@ -249,22 +253,22 @@ pub fn overlay_palette() -> OverlayPalette {
         surface: gpui_kit::rgba(0x141820cc).into(),
         surface_strong: gpui_kit::rgba(0x141820e6).into(),
         stage_panel: gpui_kit::rgba(0x181c24cc).into(),
-        pill_dark: gpui_kit::rgba(0x10121699).into(),
-        pill_current: gpui_kit::rgba(0x18181bcc).into(),
-        pill_lock: gpui_kit::rgba(0x065f46cc).into(),
+        pill_dark: gpui_kit::rgba(0x101216cc).into(),
+        pill_current: gpui_kit::rgba(0x18181bd9).into(),
+        pill_lock: gpui_kit::rgba(0x065f46eb).into(),
         current_bg: gpui_kit::rgba(0x3b82f644).into(),
         current_border: gpui_kit::rgba(0x60a5fa88).into(),
         current_fg: gpui_kit::rgba(0xeff6ffff).into(),
         lock_bg: gpui_kit::rgba(0x10b98133).into(),
         lock_border: gpui_kit::rgba(0x34d39977).into(),
-        lock_fg: gpui_kit::rgba(0xd1fae5ff).into(),
+        lock_fg: gpui_kit::rgba(0xecfdf5ff).into(),
         loading_bg: gpui_kit::rgba(0x1e2430d9).into(),
         error_bg: gpui_kit::rgba(0x7f1d1dcc).into(),
         error_border: gpui_kit::rgba(0xf8717166).into(),
         error_fg: gpui_kit::rgba(0xfee2e2ff).into(),
         error_icon: gpui_kit::rgba(0xfca5a5ff).into(),
-        border_subtle: gpui_kit::rgba(0xffffff1a).into(),
-        border: gpui_kit::rgba(0xffffff22).into(),
+        border_subtle: gpui_kit::rgba(0xffffff24).into(),
+        border: gpui_kit::rgba(0xffffff2c).into(),
         border_faint: gpui_kit::rgba(0xffffff1f).into(),
         action_bg: gpui_kit::rgba(0x26303bd9).into(),
         action_bg_alt: gpui_kit::rgba(0x26303bd9).into(),
@@ -285,7 +289,7 @@ pub fn overlay_palette() -> OverlayPalette {
         text_muted_dim: gpui_kit::rgba(0xcbd5e1e0).into(),
         text_soft: gpui_kit::rgba(0xe2e8f0ff).into(),
         nav_hover: gpui_kit::rgba(0x334155e6).into(),
-        star_active: gpui_kit::rgba(0xf59e0bff).into(),
+        star_active: gpui_kit::rgba(0xfbbf24ff).into(),
     }
 }
 
@@ -296,6 +300,7 @@ pub fn fluent_tokens_from_theme(theme: &Theme) -> FluentTokens {
         canvas: theme.colors.background,
         surface: theme.colors.popover,
         border: theme.colors.border,
+        control_border: theme.colors.input,
         hover: theme.colors.list_hover,
         segment_track: theme.colors.muted,
         segment_active: theme.colors.list_active,
@@ -317,6 +322,7 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             canvas: gpui_kit::rgba(0x1c1c1fff).into(),
             surface: gpui_kit::rgba(0x252529ff).into(),
             border: gpui_kit::rgba(0xffffff14).into(),
+            control_border: gpui_kit::rgba(0x7c8594ff).into(),
             hover: gpui_kit::rgba(0xffffff0e).into(),
             segment_track: gpui_kit::rgba(0xffffff10).into(),
             segment_active: gpui_kit::rgba(0x34343aff).into(),
@@ -325,7 +331,7 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             accent: gpui_kit::rgba(0x60cdffff).into(),
             ring: gpui_kit::rgba(0x60cdffff).into(),
             text: gpui_kit::rgba(0xf4f4f5ff).into(),
-            muted: gpui_kit::rgba(0x9ca3afff).into(),
+            muted: gpui_kit::rgba(0xb0b7c3ff).into(),
             window_close_hover_bg: gpui_kit::rgba(0xe81123ff).into(),
             window_close_hover_fg: gpui_kit::rgba(0xffffffff).into(),
         }
@@ -335,6 +341,7 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             canvas: gpui_kit::rgba(0xfafbfcff).into(),
             surface: gpui_kit::rgba(0xffffffff).into(),
             border: gpui_kit::rgba(0x00000012).into(),
+            control_border: gpui_kit::rgba(0x767f8eff).into(),
             hover: gpui_kit::rgba(0x0000000b).into(),
             segment_track: gpui_kit::rgba(0x0000000e).into(),
             segment_active: gpui_kit::rgba(0xffffffff).into(),
@@ -343,7 +350,7 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             accent: gpui_kit::rgba(0x0067c0ff).into(),
             ring: gpui_kit::rgba(0x0067c0ff).into(),
             text: gpui_kit::rgba(0x18181bff).into(),
-            muted: gpui_kit::rgba(0x555c69ff).into(),
+            muted: gpui_kit::rgba(0x4b5563ff).into(),
             window_close_hover_bg: gpui_kit::rgba(0xe81123ff).into(),
             window_close_hover_fg: gpui_kit::rgba(0xffffffff).into(),
         }
@@ -432,6 +439,17 @@ mod tests {
                 ring_ratio >= 4.5,
                 "is_dark={is_dark} ring on surface: {ring_ratio:.2}"
             );
+            // WCAG 1.4.11 non-text contrast for interactive control boundaries.
+            let ctrl_surface = contrast(t.control_border, blend(t.surface, t.surface));
+            assert!(
+                ctrl_surface >= 3.0,
+                "is_dark={is_dark} control_border on surface: {ctrl_surface:.2}"
+            );
+            let ctrl_seg = contrast(t.control_border, blend(t.segment_track, t.surface));
+            assert!(
+                ctrl_seg >= 3.0,
+                "is_dark={is_dark} control_border on seg_track@surface: {ctrl_seg:.2}"
+            );
         }
 
         let ov = overlay_palette();
@@ -446,6 +464,16 @@ mod tests {
             muted_on_white >= 4.5,
             "overlay text_muted_dim/loading_bg on white: {muted_on_white:.2}"
         );
+        let lock_on_white = contrast(ov.lock_fg, blend(ov.pill_lock, white));
+        assert!(
+            lock_on_white >= 4.5,
+            "overlay lock_fg/pill_lock on white: {lock_on_white:.2}"
+        );
+        let star_on_white = contrast(ov.star_active, blend(ov.pill_dark, white));
+        assert!(
+            star_on_white >= 3.0,
+            "overlay star_active/pill_dark on white: {star_on_white:.2}"
+        );
         let win_close = contrast(
             fluent_tokens_for_dark(false).window_close_hover_fg,
             blend(
@@ -454,5 +482,43 @@ mod tests {
             ),
         );
         assert!(win_close >= 4.5, "window close hover: {win_close:.2}");
+    }
+
+    #[test]
+    fn wcag_contrast_meets_aa_for_translucent_backdrops() {
+        let white: Hsla = gpui_kit::rgba(0xffffffff).into();
+        let black: Hsla = gpui_kit::rgba(0x000000ff).into();
+        for is_dark in [false, true] {
+            let t = fluent_tokens_for_dark(is_dark);
+            let extreme = if is_dark { white } else { black };
+            for mode in [
+                WindowBackdropMode::Mica,
+                WindowBackdropMode::MicaAlt,
+                WindowBackdropMode::Acrylic,
+            ] {
+                let panel_rgb = blend(panel_bg_with_backdrop(t.canvas, mode), extreme);
+                let panel_text = contrast(t.text, panel_rgb);
+                let panel_muted = contrast(t.muted, panel_rgb);
+                assert!(
+                    panel_text >= 4.5,
+                    "is_dark={is_dark} {mode:?} panel text: {panel_text:.2}"
+                );
+                assert!(
+                    panel_muted >= 4.5,
+                    "is_dark={is_dark} {mode:?} panel muted: {panel_muted:.2}"
+                );
+                let side_rgb = blend(sidebar_bg_with_backdrop(t.sidebar, mode), extreme);
+                let side_text = contrast(t.text, side_rgb);
+                let side_muted = contrast(t.muted, side_rgb);
+                assert!(
+                    side_text >= 4.5,
+                    "is_dark={is_dark} {mode:?} sidebar text: {side_text:.2}"
+                );
+                assert!(
+                    side_muted >= 4.5,
+                    "is_dark={is_dark} {mode:?} sidebar muted: {side_muted:.2}"
+                );
+            }
+        }
     }
 }

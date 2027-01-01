@@ -295,6 +295,8 @@ impl Drop for LockScreenBusyGuard {
 struct ServiceState {
     snapshot: ServiceSnapshot,
     state_rev: u64,
+    config_rev: u64,
+    scheduler_rev: u64,
 }
 
 pub struct ApplicationService {
@@ -419,6 +421,8 @@ impl ApplicationService {
                     rotation_cursor: 0,
                 },
                 state_rev: 1,
+                config_rev: 1,
+                scheduler_rev: 1,
             }),
             persistence: Mutex::new(()),
             lock_screen_mu: Mutex::new(()),
@@ -441,6 +445,15 @@ impl ApplicationService {
     /// Fine-grained config clone avoiding cloning full history/favorites/blacklist.
     pub fn config(&self) -> AppConfig {
         lock_unpoisoned(&self.state).snapshot.config.clone()
+    }
+
+    /// Clones `AppConfig` only when `config_rev` differs from `known_rev`.
+    pub fn config_if_changed(&self, known_rev: u64) -> Option<(u64, AppConfig)> {
+        let guard = lock_unpoisoned(&self.state);
+        if guard.config_rev == known_rev {
+            return None;
+        }
+        Some((guard.config_rev, guard.snapshot.config.clone()))
     }
 
     /// Fine-grained paths clone avoiding cloning config/state collections.
@@ -473,6 +486,23 @@ impl ApplicationService {
     /// Lightweight snapshot containing only the fields rendered by the main sidebar.
     pub fn sidebar_summary(&self) -> SidebarSummary {
         let guard = lock_unpoisoned(&self.state);
+        Self::build_sidebar_summary(&guard)
+    }
+
+    /// Returns a fresh `SidebarSummary` only when state, config, or scheduler revision changed.
+    pub fn sidebar_summary_if_changed(
+        &self,
+        known_rev: (u64, u64, u64),
+    ) -> Option<((u64, u64, u64), SidebarSummary)> {
+        let guard = lock_unpoisoned(&self.state);
+        let cur_rev = (guard.state_rev, guard.config_rev, guard.scheduler_rev);
+        if cur_rev == known_rev {
+            return None;
+        }
+        Some((cur_rev, Self::build_sidebar_summary(&guard)))
+    }
+
+    fn build_sidebar_summary(guard: &ServiceState) -> SidebarSummary {
         let state = &guard.snapshot.state;
         let current_source_link = state.current.as_ref().and_then(|curr| {
             (!curr.entry.page_url.is_empty())
@@ -520,6 +550,17 @@ impl ApplicationService {
             .collect();
         keys.sort();
         keys
+    }
+
+    /// Returns a freshly sorted blacklist only when `state_rev` differs from `known_state_rev`.
+    pub fn sorted_blacklist_if_changed(&self, known_state_rev: u64) -> Option<(u64, Vec<String>)> {
+        let guard = lock_unpoisoned(&self.state);
+        if guard.state_rev == known_state_rev {
+            return None;
+        }
+        let mut keys: Vec<String> = guard.snapshot.state.blacklist.iter().cloned().collect();
+        keys.sort();
+        Some((guard.state_rev, keys))
     }
 
     fn protected_paths(&self) -> HashSet<PathBuf> {
@@ -592,6 +633,7 @@ impl ApplicationService {
             let enabled = candidate.rotation_enabled;
             let interval = candidate.rotation_interval.as_duration();
             guard.snapshot.config = candidate.clone();
+            guard.config_rev = guard.config_rev.wrapping_add(1);
             if reschedule {
                 guard
                     .snapshot
@@ -640,10 +682,9 @@ impl ApplicationService {
     }
 
     pub fn toggle_pause(&self) -> bool {
-        lock_unpoisoned(&self.state)
-            .snapshot
-            .scheduler
-            .toggle_pause()
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.scheduler_rev = guard.scheduler_rev.wrapping_add(1);
+        guard.snapshot.scheduler.toggle_pause()
     }
 
     pub fn rotation_is_due(&self, now: Instant) -> bool {
@@ -679,6 +720,20 @@ impl ApplicationService {
 
     pub fn clear_blacklist(&self) -> Result<(), AppError> {
         self.mutate_state(true, |state| state.clear_blacklist())
+    }
+
+    /// Atomically restores previously cleared blacklist keys without overriding current favorites.
+    pub fn restore_blacklist(&self, keys: Vec<String>) -> Result<(), AppError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.mutate_state(true, |state| {
+            for key in keys {
+                if !state.favorites.iter().any(|fav| fav.key == key) {
+                    state.blacklist.insert(key);
+                }
+            }
+        })
     }
 
     pub fn push_recent_search(&self, query: &str) -> Result<(), AppError> {
@@ -896,7 +951,11 @@ impl ApplicationService {
         let prepared = NetRuntime::prepare_proxy(&proxy)?;
         self.config_repository.save(&candidate)?;
         self.net.install_prepared_proxy(prepared, proxy.mode);
-        lock_unpoisoned(&self.state).snapshot.config = candidate.clone();
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.snapshot.config = candidate.clone();
+            guard.config_rev = guard.config_rev.wrapping_add(1);
+        }
         self.clear_feed_caches();
         Ok(candidate)
     }

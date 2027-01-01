@@ -36,6 +36,8 @@ impl MainWindow {
             cx.notify();
             return false;
         }
+        self.refresh_cached_config();
+        self.refresh_sidebar_summary();
         self.notify_controller(AppCommand::ConfigChanged);
         cx.notify();
         true
@@ -219,10 +221,35 @@ impl MainWindow {
     }
 
     pub(crate) fn clear_blacklist(&mut self, cx: &mut Context<Self>) {
+        let removed = self.service.sorted_blacklist();
         if let Err(error) = self.service.clear_blacklist() {
             self.set_banner(BannerKind::Error, error.user_message(), false);
+        } else if removed.is_empty() {
+            self.push_toast(ToastKind::Success, "黑名单已为空", Some("blacklist"), cx);
         } else {
-            self.push_toast(ToastKind::Success, "已清空黑名单", Some("blacklist"), cx);
+            let count = removed.len();
+            self.push_toast_with_action(
+                ToastKind::Success,
+                format!("已清空黑名单（{count} 项）"),
+                Some("blacklist"),
+                Some(super::toast::ToastAction::UndoClearBlacklist { keys: removed }),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn restore_blacklist_keys(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        let count = keys.len();
+        if let Err(error) = self.service.restore_blacklist(keys) {
+            self.set_banner(BannerKind::Error, error.user_message(), false);
+        } else {
+            self.push_toast(
+                ToastKind::Success,
+                format!("已恢复 {count} 项黑名单记录"),
+                Some("blacklist"),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -376,21 +403,52 @@ impl MainWindow {
             cx.notify();
             return;
         }
+        self.refresh_cached_config();
         if self.tab_filters.local_folder.as_ref() == Some(path) {
             self.tab_filters.local_folder = None;
         }
         self.invalidate_tab_pages(NavTab::Local);
+        self.push_toast_with_action(
+            ToastKind::Info,
+            format!("已移除本地目录：{}", path.display()),
+            Some("local-folder"),
+            Some(super::toast::ToastAction::UndoRemoveFolder { path: path.clone() }),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn undo_remove_local_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Err(error) = self.service.update_config(|config| {
+            if !config.local_folder_paths.contains(&path) {
+                config.local_folder_paths.push(path.clone());
+            }
+        }) {
+            self.set_banner(BannerKind::Error, error.user_message(), false);
+            cx.notify();
+            return;
+        }
+        self.refresh_cached_config();
+        self.invalidate_tab_pages(NavTab::Local);
+        self.push_toast(
+            ToastKind::Success,
+            format!("已恢复本地目录：{}", path.display()),
+            Some("local-folder"),
+            cx,
+        );
         cx.notify();
     }
 
     pub(crate) fn set_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
+        self.proxy_url_error = None;
         if mode == ProxyMode::Custom {
             self.proxy_mode_selection = ProxyMode::Custom;
             let has_saved_url = !self.config_snapshot().custom_proxy_url.trim().is_empty();
             if has_saved_url {
                 if let Err(error) = self.service.apply_proxy_settings(ProxyMode::Custom, None) {
-                    self.set_banner(BannerKind::Error, error.user_message(), false);
+                    self.proxy_url_error = Some(error.user_message().into());
                 } else {
+                    self.refresh_cached_config();
                     self.notify_controller(AppCommand::ConfigChanged);
                 }
             }
@@ -401,6 +459,7 @@ impl MainWindow {
         match self.service.apply_proxy_settings(mode, None) {
             Ok(_) => {
                 self.proxy_mode_selection = mode;
+                self.refresh_cached_config();
                 self.notify_controller(AppCommand::ConfigChanged);
             }
             Err(error) => {
@@ -418,6 +477,8 @@ impl MainWindow {
         {
             Ok(_) => {
                 self.proxy_mode_selection = ProxyMode::Custom;
+                self.proxy_url_error = None;
+                self.refresh_cached_config();
                 self.notify_controller(AppCommand::ConfigChanged);
                 self.clear_banner();
                 self.push_toast(
@@ -428,7 +489,7 @@ impl MainWindow {
                 );
             }
             Err(err) => {
-                self.set_banner(BannerKind::Error, err.user_message(), false);
+                self.proxy_url_error = Some(err.user_message().into());
             }
         }
         cx.notify();

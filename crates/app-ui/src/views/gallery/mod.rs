@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab, RowSizesCache};
-use crate::views::primitives::{SIDEBAR_WIDTH_PX, rem_px, rem_scale};
+use crate::views::primitives::{RADIUS_LG_PX, SIDEBAR_WIDTH_PX, rem_px, rem_scale};
 
 use self::card::{CardProps, render_card};
 use self::empty_state::render_empty_state;
@@ -23,6 +23,7 @@ use self::footer::{FooterProps, render_footer_row};
 
 const PANEL_MARGIN_EXPANDED_PX: f32 = 8.0;
 const PANEL_MARGIN_COLLAPSED_PX: f32 = 16.0;
+const PANEL_BORDER_WIDTH_PX: f32 = 2.0;
 const CONTENT_PADDING_PX: f32 = 32.0;
 const CARD_GAP_PX: f32 = 12.0;
 const MIN_CARD_WIDTH_PX: f32 = 260.0;
@@ -32,6 +33,7 @@ pub fn render_gallery(
     view: &mut MainWindow,
     cfg: &AppConfig,
     monitors: &[MonitorInfo],
+    is_maximized: bool,
     window: &mut Window,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
@@ -42,10 +44,12 @@ pub fn render_gallery(
     } else {
         SIDEBAR_WIDTH_PX * scale
     };
-    let panel_margin = if view.sidebar_collapsed {
-        PANEL_MARGIN_COLLAPSED_PX * scale
+    let panel_margin = if is_maximized {
+        0.0
+    } else if view.sidebar_collapsed {
+        PANEL_MARGIN_COLLAPSED_PX * scale + PANEL_BORDER_WIDTH_PX
     } else {
-        PANEL_MARGIN_EXPANDED_PX * scale
+        PANEL_MARGIN_EXPANDED_PX * scale + PANEL_BORDER_WIDTH_PX
     };
     let content_padding = CONTENT_PADDING_PX * scale;
     let card_gap = CARD_GAP_PX * scale;
@@ -97,9 +101,12 @@ pub fn render_gallery(
         }
         _ => {
             let mut sizes = Vec::with_capacity(total_rows);
-            sizes.resize(row_count, size(px(available_w), px(row_h)));
+            sizes.resize(
+                row_count,
+                size(px(available_w + content_padding), px(row_h)),
+            );
             if show_footer {
-                sizes.push(size(px(available_w), px(footer_row_h)));
+                sizes.push(size(px(available_w + content_padding), px(footer_row_h)));
             }
             let built = Rc::new(sizes);
             view.row_sizes_cache = Some(RowSizesCache {
@@ -181,6 +188,7 @@ pub fn render_gallery(
                 let mut row_div = div()
                     .id(("gallery-row", row_ix))
                     .w_full()
+                    .px_4()
                     .h(px(row_h))
                     .pb(px(card_gap))
                     .flex()
@@ -230,7 +238,6 @@ pub fn render_gallery(
         .flex_1()
         .min_h_0()
         .w_full()
-        .px_4()
         .pt_2()
         .pb_3()
         .child(list_el)
@@ -271,11 +278,11 @@ fn render_skeleton_grid(
                     .id(("skeleton-card", r * stride + c))
                     .flex_1()
                     .h_full()
-                    .rounded(rem_px(12.0))
+                    .rounded(rem_px(RADIUS_LG_PX))
                     .border_1()
                     .border_color(tokens.border)
                     .overflow_hidden()
-                    .child(Skeleton::new().size_full().rounded(rem_px(12.0))),
+                    .child(Skeleton::new().size_full().rounded(rem_px(RADIUS_LG_PX))),
             );
         }
         grid = grid.child(row);
