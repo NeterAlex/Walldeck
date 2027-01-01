@@ -467,6 +467,7 @@ pub(super) fn render_card(
             )
         });
     let menu_wrap = div()
+        .id(SharedString::from(format!("menu-wrap-{id_key}")))
         .flex_none()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())

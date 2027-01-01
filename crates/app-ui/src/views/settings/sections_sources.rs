@@ -5,7 +5,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     Context, Focusable as _, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
 use crate::theme::FluentTokens;

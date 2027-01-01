@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
     MouseButton, ParentElement as _, Rems, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, px, rems, transparent_black,
+    Styled as _, Window, div, px, rems, transparent_black,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
@@ -83,7 +83,6 @@ pub(crate) fn external_link_button(
 ) -> BaseLink {
     focus_ring_visible(
         BaseLink::new(id)
-            .test_support()
             .href(href)
             .accessibility_label(aria_label)
             .cursor_pointer()

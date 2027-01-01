@@ -7,7 +7,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{
     Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, div,
+    Styled as _, TestSupportExt as _, div,
 };
 
 use crate::image_cache::DEFAULT_L1_LIMIT_BYTES;
@@ -323,38 +323,43 @@ pub(super) fn append_about(
             "icons/code.svg",
             "项目主页",
             "查看源码、更新日志与反馈问题",
-            external_link_button(
-                "about-github-btn",
-                "GitHub 项目主页",
-                GITHUB_URL,
-                tokens.ring,
-                move |target, _, _, cx| {
-                    let _ = main_window.update(cx, |this, cx| {
-                        this.open_attribution_url(target, cx);
-                    });
-                },
-            )
-            .h(rem_px(28.0))
-            .px(rem_px(10.0))
-            .rounded(rem_px(RADIUS_SM_PX))
-            .bg(tokens.surface)
-            .border_color(tokens.control_border)
-            .hover(|style| style.bg(tokens.hover))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(5.0))
-            .text_size(rem_px(FONT_CAPTION_PX))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(tokens.text)
-            .child("GitHub")
-            .child(
-                Icon::default()
-                    .path("icons/external-link.svg")
-                    .xsmall()
-                    .text_color(tokens.muted),
-            )
-            .into_any_element(),
+            div()
+                .id("about-github-btn")
+                .test_support()
+                .child(
+                    external_link_button(
+                        "about-github-link",
+                        "GitHub 项目主页",
+                        GITHUB_URL,
+                        tokens.ring,
+                        move |target, _, _, cx| {
+                            let _ = main_window.update(cx, |this, cx| {
+                                this.open_attribution_url(target, cx);
+                            });
+                        },
+                    )
+                    .h(rem_px(28.0))
+                    .px(rem_px(10.0))
+                    .rounded(rem_px(RADIUS_SM_PX))
+                    .bg(tokens.surface)
+                    .border_color(tokens.control_border)
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(5.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.text)
+                    .child("GitHub")
+                    .child(
+                        Icon::default()
+                            .path("icons/external-link.svg")
+                            .xsmall()
+                            .text_color(tokens.muted),
+                    ),
+                )
+                .into_any_element(),
             tokens,
         ));
     }

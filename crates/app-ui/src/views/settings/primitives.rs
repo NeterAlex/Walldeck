@@ -1,7 +1,7 @@
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, div, relative,
+    StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 
 use crate::theme::FluentTokens;
