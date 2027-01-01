@@ -1,7 +1,9 @@
+use app_domain::AppConfig;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
@@ -10,12 +12,12 @@ use crate::views::main_window::{MainWindow, NavTab};
 
 pub(super) fn render_empty_state(
     view: &MainWindow,
+    cfg: &AppConfig,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     let muted_fg = tokens.muted;
     let fg = tokens.text;
-    let cfg = view.config_snapshot();
     let has_search = !view.active_search_term().trim().is_empty();
     let filter_count = view.tab_filters.active_count(
         view.active_tab,
@@ -108,7 +110,7 @@ pub(super) fn render_empty_state(
         .aria_label(title)
         .child(
             div()
-                .size(px(40.0))
+                .size(crate::views::primitives::rem_px(40.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
                 .flex()
@@ -126,23 +128,16 @@ pub(super) fn render_empty_state(
         .child(div().text_sm().text_color(muted_fg).child(desc))
         .when_some(action_label, |d, label| {
             d.child(
-                div()
-                    .id("empty-action-btn")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label(label)
-                    .tab_index(0)
-                    .h(px(32.0))
+                BaseButton::new("empty-action-btn")
+                    .accessibility_label(label)
+                    .h(crate::views::primitives::rem_px(32.0))
                     .px_4()
                     .rounded(px(999.0))
                     .bg(tokens.primary_bg)
                     .hover(|style| style.opacity(0.9))
-                    .text_size(px(12.5))
+                    .text_size(crate::views::primitives::rem_px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.primary_fg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if clear_filters {
                             this.clear_search_and_filters(window, cx);

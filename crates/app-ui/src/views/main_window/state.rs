@@ -26,20 +26,25 @@ use gpui_kit::base::VirtualListScrollHandle;
 
 use crate::views::filters::CollectionSourceFilter;
 use crate::views::filters::FilterChipKind;
+use crate::views::primitives::provider_label;
 use crate::views::settings::SettingsCategory;
 
 use super::BannerKind;
+use super::DisplayWallpaper;
 use super::MainWindow;
 use super::NavTab;
 use super::VisibleItemsCache;
 
+const MAX_THUMB_PATHS: usize = 512;
+const MAX_THUMB_FAILED: usize = 256;
+
 impl MainWindow {
     pub(crate) fn config_snapshot(&self) -> AppConfig {
-        self.service.snapshot().config
+        self.service.config()
     }
 
     pub(crate) fn paths_snapshot(&self) -> AppPaths {
-        self.service.snapshot().paths
+        self.service.paths()
     }
 
     pub(crate) fn logs_dir(&self) -> PathBuf {
@@ -47,11 +52,10 @@ impl MainWindow {
     }
 
     pub(crate) fn monitors_snapshot(&self) -> Vec<MonitorInfo> {
-        self.service.snapshot().monitors
+        self.service.monitors()
     }
 
-    pub(crate) fn target_card_aspect(&self) -> f32 {
-        let monitors = self.monitors_snapshot();
+    pub(crate) fn target_card_aspect(&self, monitors: &[MonitorInfo]) -> f32 {
         if let Some(primary) = monitors.iter().find(|m| m.is_primary).or(monitors.first())
             && primary.height > 0
         {
@@ -97,6 +101,50 @@ impl MainWindow {
         self.thumb_paths.get(key)
     }
 
+    pub(crate) fn record_thumb_path(&mut self, key: String, path: PathBuf) {
+        let is_new = !self.thumb_paths.contains_key(&key);
+        self.thumb_paths.insert(key.clone(), path);
+        if is_new {
+            self.thumb_paths_order.push_back(key);
+        }
+        let max_attempts = self.thumb_paths_order.len();
+        let mut attempts = 0;
+        while self.thumb_paths.len() > MAX_THUMB_PATHS && attempts < max_attempts {
+            attempts += 1;
+            let Some(oldest) = self.thumb_paths_order.pop_front() else {
+                break;
+            };
+            if self.is_current(&oldest) || self.is_lock_screen(&oldest) {
+                self.thumb_paths_order.push_back(oldest);
+                continue;
+            }
+            self.thumb_paths.remove(&oldest);
+        }
+    }
+
+    pub(crate) fn record_thumb_failed(&mut self, key: String) {
+        if self.thumb_failed.insert(key.clone()) {
+            self.thumb_failed_order.push_back(key);
+        }
+        while self.thumb_failed.len() > MAX_THUMB_FAILED {
+            let Some(oldest) = self.thumb_failed_order.pop_front() else {
+                break;
+            };
+            self.thumb_failed.remove(&oldest);
+        }
+    }
+
+    pub(crate) fn clear_thumb_failed(&mut self) {
+        self.thumb_failed.clear();
+        self.thumb_failed_order.clear();
+    }
+
+    pub(crate) fn clear_thumb_caches(&mut self) {
+        self.thumb_paths.clear();
+        self.thumb_paths_order.clear();
+        self.clear_thumb_failed();
+    }
+
     pub(crate) fn is_downloading(&self, key: &str) -> bool {
         self.downloads_in_flight.contains(key)
     }
@@ -139,7 +187,7 @@ impl MainWindow {
         if tab == NavTab::Bing {
             return self.bing_next_archive_ym().is_some();
         }
-        self.pages.get(&tab).is_some_and(|(_, _, more)| *more)
+        self.pages.get(&tab).is_some_and(|page| page.has_more)
     }
 
     pub(crate) fn active_search_term(&self) -> &str {
@@ -149,7 +197,7 @@ impl MainWindow {
             .unwrap_or("")
     }
 
-    pub(crate) fn visible_items_rc(&mut self) -> Rc<Vec<WallpaperItem>> {
+    pub(crate) fn visible_items_rc(&mut self) -> Rc<Vec<DisplayWallpaper>> {
         self.refresh_gallery_flags();
         let tab = self.active_tab;
         let query = self
@@ -178,8 +226,8 @@ impl MainWindow {
         built
     }
 
-    pub(super) fn compute_visible_items(&self, tab: NavTab, query: &str) -> Vec<WallpaperItem> {
-        match tab {
+    pub(super) fn compute_visible_items(&self, tab: NavTab, query: &str) -> Vec<DisplayWallpaper> {
+        let items: Vec<WallpaperItem> = match tab {
             NavTab::Favorites | NavTab::History => {
                 let state = self.service.snapshot().state;
                 let (source_filter, res_tier, sort_mode) = if tab == NavTab::Favorites {
@@ -247,15 +295,40 @@ impl MainWindow {
             feed_tab => self
                 .pages
                 .get(&feed_tab)
-                .map(|(items, _, _)| {
-                    items
+                .map(|page| {
+                    page.items
                         .iter()
                         .filter(|i| !self.cached_flags.blacklist_keys.contains(&i.key))
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default(),
-        }
+        };
+        items
+            .into_iter()
+            .map(|item| {
+                let key = item.key.clone().into();
+                let title = item.title.clone().into();
+                let dims = item.dimensions_label().into();
+                let badge = match item.resolution_badge() {
+                    "UWQHD" => "超宽",
+                    "HD" => "",
+                    resolution => resolution,
+                };
+                let attribution = item.author_name.as_deref().map(|author| {
+                    let provider = provider_label(&item.provider_id);
+                    format!("Photo by {author} · {provider}").into()
+                });
+                DisplayWallpaper {
+                    item: Rc::new(item),
+                    key,
+                    title,
+                    dims,
+                    badge,
+                    attribution,
+                }
+            })
+            .collect()
     }
 
     pub(super) fn invalidate_tab_pages(&mut self, tab: NavTab) {
@@ -264,7 +337,12 @@ impl MainWindow {
         self.pages_rev = self.pages_rev.wrapping_add(1);
     }
 
-    pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+    pub(super) fn prepare_tab_activation(
+        &mut self,
+        tab: NavTab,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> String {
         let prev = self.active_tab;
         if prev != NavTab::Settings {
             let cur = self.search_input.read(cx).value().to_string();
@@ -272,14 +350,23 @@ impl MainWindow {
         }
         self.active_tab = tab;
         self.monitor_picker_item = None;
+        self.picker_previous_focus = None;
+        self.pending_picker_focus = false;
+        self.pending_restore_picker_focus = false;
         self.archive_picker = None;
         self.filter_popover_open = false;
         self.search_suggest_open = false;
-        self.close_preview(None, cx);
-        let next_term = self.search_terms.get(&tab).cloned().unwrap_or_default();
+        self.preview_previous_focus = None;
+        self.close_preview(window, cx);
+        self.pending_restore_preview_focus = false;
+        self.search_terms.get(&tab).cloned().unwrap_or_default()
+    }
+
+    pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        let next_term = self.prepare_tab_activation(tab, None, cx);
         self.pending_search_sync = Some(next_term);
         if tab == NavTab::Settings {
-            self.cache_stats = self.service.cache_stats();
+            self.refresh_cache_stats(cx);
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
             self.load_tab(tab, 1, false, cx);
             return;
@@ -293,19 +380,8 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prev = self.active_tab;
-        if prev != NavTab::Settings {
-            let cur = self.search_input.read(cx).value().to_string();
-            self.search_terms.insert(prev, cur);
-        }
-        self.active_tab = tab;
-        self.monitor_picker_item = None;
-        self.archive_picker = None;
-        self.filter_popover_open = false;
-        self.search_suggest_open = false;
+        let next_term = self.prepare_tab_activation(tab, Some(window), cx);
         self.pending_search_sync = None;
-        self.close_preview(Some(window), cx);
-        let next_term = self.search_terms.get(&tab).cloned().unwrap_or_default();
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(tab.search_placeholder(), window, cx);
             if input.value().as_ref() != next_term.as_str() {
@@ -313,7 +389,7 @@ impl MainWindow {
             }
         });
         if tab == NavTab::Settings {
-            self.cache_stats = self.service.cache_stats();
+            self.refresh_cache_stats(cx);
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
             self.load_tab(tab, 1, false, cx);
             return;
@@ -321,11 +397,30 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn refresh_cache_stats(&mut self, cx: &mut Context<Self>) {
+        self.cache_stats_seq = self.cache_stats_seq.wrapping_add(1);
+        let seq = self.cache_stats_seq;
+        let service = self.service.clone();
+        cx.spawn(async move |this, cx| {
+            let stats = cx
+                .background_executor()
+                .spawn(async move { service.cache_stats() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.cache_stats_seq == seq {
+                    view.cache_stats = stats;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn schedule_local_feed_filter(&mut self, cx: &mut Context<Self>) {
         self.local_filter_seq = self.local_filter_seq.wrapping_add(1);
         let seq = self.local_filter_seq;
         let tab = self.active_tab;
-        cx.spawn(async move |this, cx| {
+        self.local_filter_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
                 .await;
@@ -334,8 +429,7 @@ impl MainWindow {
                     view.load_tab(tab, 1, false, cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     pub(crate) fn apply_search_suggestion(
@@ -366,7 +460,7 @@ impl MainWindow {
             tracing::warn!(%error, "failed to remove recent search");
         }
         let is_online = self.active_tab.is_online_tag_feed();
-        if !is_online && self.service.snapshot().state.recent_searches.is_empty() {
+        if !is_online && !self.service.has_recent_searches() {
             self.search_suggest_open = false;
         }
         cx.notify();
@@ -548,22 +642,13 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_tab != NavTab::Settings {
-            let cur = self.search_input.read(cx).value().to_string();
-            self.search_terms.insert(self.active_tab, cur);
-        }
-        self.active_tab = NavTab::Settings;
+        let _ = self.prepare_tab_activation(NavTab::Settings, Some(window), cx);
         self.settings_category = category;
-        self.monitor_picker_item = None;
-        self.archive_picker = None;
-        self.filter_popover_open = false;
-        self.search_suggest_open = false;
-        self.close_preview(None, cx);
         self.settings_search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
         if category == SettingsCategory::Storage {
-            self.cache_stats = self.service.cache_stats();
+            self.refresh_cache_stats(cx);
         }
         cx.notify();
     }
@@ -581,7 +666,7 @@ impl MainWindow {
     }
 
     pub fn reload_active_tab(&mut self, cx: &mut Context<Self>) {
-        self.thumb_failed.clear();
+        self.clear_thumb_failed();
         if self.active_tab.is_feed() {
             self.load_tab(self.active_tab, 1, false, cx);
         } else {
@@ -600,16 +685,18 @@ impl MainWindow {
         }
         if tab == NavTab::Bing {
             let Some(prev_ym) = self.bing_next_archive_ym() else {
-                if let Some((_, _, has_more)) = self.pages.get_mut(&NavTab::Bing) {
-                    *has_more = false;
+                if let Some(page_state) = self.pages.get_mut(&NavTab::Bing) {
+                    page_state.has_more = false;
                 }
                 return;
             };
             self.load_tab_with_ym(NavTab::Bing, 1, true, Some(prev_ym), cx);
             return;
         }
-        if let Some((_, page, true)) = self.pages.get(&tab) {
-            self.load_tab_with_ym(tab, *page + 1, true, None, cx);
+        if let Some(page_state) = self.pages.get(&tab)
+            && page_state.has_more
+        {
+            self.load_tab_with_ym(tab, page_state.page + 1, true, None, cx);
         }
     }
 

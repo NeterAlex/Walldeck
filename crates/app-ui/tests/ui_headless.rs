@@ -311,8 +311,8 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("filter-popover-panel").is_some());
         assert!(window.try_find("filter-cat-0").is_some());
-        assert!(window.try_find("filter-color-0").is_some());
-        window.click("filter-color-0", cx);
+        assert!(window.try_find("filter-color-Red").is_some());
+        window.click("filter-color-Red", cx);
         window.render_frame(cx);
         assert!(window.try_find("active-filter-chips").is_some());
         window.press("escape", cx);
@@ -357,7 +357,7 @@ async fn renders_gallery_and_switches_all_tabs(cx: &mut TestAppContext) {
         window.click("toolbar-filter-btn", cx);
         window.render_frame(cx);
         assert!(window.try_find("filter-col-src-All").is_some());
-        assert!(window.try_find("filter-color-0").is_none());
+        assert!(window.try_find("filter-color-Red").is_none());
         window.press("escape", cx);
 
         window.click("tab-history", cx);
@@ -531,10 +531,10 @@ async fn multi_monitor_picker_applies_selected_monitor(cx: &mut TestAppContext) 
         window.click("apply-bing:m1", cx);
         assert!(window.try_find("monitor-picker-overlay").is_some());
         assert!(window.try_find("picker-target-all").is_some());
-        assert!(window.try_find("picker-target-monitor-1").is_some());
-        assert!(window.try_find("picker-target-monitor-2").is_some());
+        assert!(window.try_find("picker-target-monitor-mon-1").is_some());
+        assert!(window.try_find("picker-target-monitor-mon-2").is_some());
         assert!(window.try_find("picker-target-span").is_some());
-        window.click("picker-target-monitor-2", cx);
+        window.click("picker-target-monitor-mon-2", cx);
         assert!(window.try_find("monitor-picker-overlay").is_none());
     })
     .unwrap();
@@ -853,15 +853,16 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
             v.set_settings_search_query("黑名单", window, cx)
         });
         window.render_frame(cx);
-        assert!(window.try_find("blacklist-restore-0").is_some());
-        assert!(window.try_find("blacklist-restore-1").is_some());
+        assert!(window.try_find("blacklist-restore-bing:p1").is_some());
+        assert!(window.try_find("blacklist-restore-bing:p2").is_some());
         assert!(window.try_find("clear-blacklist-btn").is_some());
-        window.click("blacklist-restore-0", cx);
+        window.click("blacklist-restore-bing:p1", cx);
         window.render_frame(cx);
-        assert!(window.try_find("blacklist-restore-1").is_none());
+        assert!(window.try_find("blacklist-restore-bing:p1").is_none());
+        assert!(window.try_find("blacklist-restore-bing:p2").is_some());
         window.click("clear-blacklist-btn", cx);
         window.render_frame(cx);
-        assert!(window.try_find("blacklist-restore-0").is_none());
+        assert!(window.try_find("blacklist-restore-bing:p2").is_none());
         assert!(window.try_find("clear-blacklist-btn").is_none());
         window.click("settings-search-clear", cx);
 
@@ -1366,6 +1367,212 @@ async fn read_only_degraded_warns_on_startup_and_save_failure_preserves_state(
             ),
             "expected save error banner after autostart toggle"
         );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn recent_search_sibling_buttons_and_delete_behavior(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("recent_search_siblings");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "s1", "Alpine Dawn", 1920, 1080)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+    service
+        .push_recent_search("sunset")
+        .expect("seed recent search");
+    let service_check = service.clone();
+    let term_hash = app_core::stable_hash_hex("sunset");
+    let chip_id = gpui_kit::SharedString::from(format!("recent-search-{term_hash}"));
+    let del_id = gpui_kit::SharedString::from(format!("recent-search-del-{term_hash}"));
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:s1").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("search-suggest-panel").is_some());
+        assert!(window.try_find(chip_id.clone()).is_some());
+        assert!(window.try_find(del_id.clone()).is_some());
+
+        window.click(del_id, cx);
+        window.render_frame(cx);
+        assert!(!service_check.has_recent_searches());
+        assert!(window.try_find(chip_id).is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn overlay_focus_trap_and_escape_restores_focus(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("focus_trap_restore");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![
+            MonitorInfo {
+                id: "mon-1".into(),
+                index: 1,
+                width: 3840,
+                height: 2160,
+                left: 0,
+                top: 0,
+                is_primary: true,
+            },
+            MonitorInfo {
+                id: "mon-2".into(),
+                index: 2,
+                width: 2560,
+                height: 1440,
+                left: 3840,
+                top: 0,
+                is_primary: false,
+            },
+        ],
+        vec![sample_item("bing", "f1", "Quiet Lake", 3840, 2160)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:f1").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("card-bing:f1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("preview-overlay").is_some());
+        let preview_trap = gpui_kit::base::active_focus_trap(window, cx);
+        assert!(preview_trap.is_some());
+
+        window.click("preview-apply-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("monitor-picker-overlay").is_some());
+        let picker_trap = gpui_kit::base::active_focus_trap(window, cx);
+        assert!(picker_trap.is_some());
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("monitor-picker-overlay").is_none());
+        assert!(window.try_find("preview-overlay").is_some());
+        assert!(gpui_kit::base::active_focus_trap(window, cx) == preview_trap);
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("preview-overlay").is_none());
+        assert!(gpui_kit::base::active_focus_trap(window, cx).is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn renders_cleanly_across_multiple_rem_sizes(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("rem_scaling");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "r1", "Mist Valley", 1920, 1080)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:r1").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        for rem_px in [12.0_f32, 16.0, 24.0] {
+            window.set_rem_size(px(rem_px));
+            window.render_frame(cx);
+            assert!(window.try_find("active-tab-title").is_some());
+            assert!(window.try_find("card-bing:r1").is_some());
+        }
     })
     .unwrap();
 

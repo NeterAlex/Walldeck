@@ -9,6 +9,7 @@ mod topbar;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,13 +33,18 @@ use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::Entity;
 use gpui_kit::FocusHandle;
+use gpui_kit::Global;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
+use gpui_kit::KeyBinding;
 use gpui_kit::ParentElement as _;
+use gpui_kit::Pixels;
 use gpui_kit::Render;
 use gpui_kit::SharedString;
+use gpui_kit::Size;
 use gpui_kit::Styled as _;
 use gpui_kit::Subscription;
+use gpui_kit::Task;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::ActiveTheme as _;
@@ -48,13 +54,12 @@ use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::div;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::px;
 
 use crate::app_shell::AppCommand;
 use crate::event_queue::WakeSender;
 use crate::image_cache::DEFAULT_L1_LIMIT_BYTES;
 use crate::image_cache::L1ImageCache;
-use crate::theme::fluent_tokens;
+use crate::theme::fluent_tokens_from_theme;
 use crate::theme::panel_bg_with_backdrop;
 use crate::theme::resolve_is_dark;
 use crate::theme::root_bg_with_backdrop;
@@ -67,6 +72,38 @@ use crate::views::monitor_picker::render_monitor_picker;
 use crate::views::preview::render_preview_overlay;
 use crate::views::settings::SettingsCategory;
 use crate::views::settings::render_settings;
+
+pub(crate) const MAIN_WINDOW_CONTEXT: &str = "MainWindow";
+
+gpui_kit::actions!(
+    walldeck,
+    [
+        DismissOverlay,
+        PrevPreview,
+        NextPreview,
+        FocusSearch,
+        FocusSettingsSearch
+    ]
+);
+
+struct KeybindingsInitialized;
+
+impl Global for KeybindingsInitialized {}
+
+/// Registers `MainWindow` keybindings once per GPUI `App` instance.
+pub fn ensure_keybindings(cx: &mut App) {
+    if cx.has_global::<KeybindingsInitialized>() {
+        return;
+    }
+    cx.set_global(KeybindingsInitialized);
+    cx.bind_keys([
+        KeyBinding::new("escape", DismissOverlay, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("left", PrevPreview, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("right", NextPreview, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-k", FocusSearch, Some(MAIN_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-f", FocusSettingsSearch, Some(MAIN_WINDOW_CONTEXT)),
+    ]);
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreviewState {
@@ -84,13 +121,38 @@ pub(crate) enum ArchivePickerKind {
     Month,
 }
 
+pub(crate) struct FeedTabPage {
+    pub(crate) items: Vec<WallpaperItem>,
+    pub(crate) page: u32,
+    pub(crate) has_more: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct DisplayWallpaper {
+    pub(crate) item: Rc<WallpaperItem>,
+    pub(crate) key: SharedString,
+    pub(crate) title: SharedString,
+    pub(crate) dims: SharedString,
+    pub(crate) badge: &'static str,
+    pub(crate) attribution: Option<SharedString>,
+}
+
+pub(crate) struct RowSizesCache {
+    pub(crate) row_count: usize,
+    pub(crate) show_footer: bool,
+    pub(crate) available_w_bits: u32,
+    pub(crate) row_h_bits: u32,
+    pub(crate) rem_size_bits: u32,
+    pub(crate) sizes: Rc<Vec<Size<Pixels>>>,
+}
+
 pub(super) struct VisibleItemsCache {
     pub(super) tab: NavTab,
     pub(super) pages_rev: u64,
     pub(super) flags_rev: u64,
     pub(super) filter_rev: u64,
     pub(super) query: String,
-    pub(super) items: Rc<Vec<WallpaperItem>>,
+    pub(super) items: Rc<Vec<DisplayWallpaper>>,
 }
 
 #[derive(Debug, Default)]
@@ -207,15 +269,15 @@ impl NavTab {
 
     pub(super) fn search_placeholder(self) -> &'static str {
         match self {
-            Self::Bing => "搜索 Bing 当月（支持空格多词）...",
-            Self::Wallhaven => "搜索 Wallhaven（回车搜索）...",
-            Self::Pexels => "搜索 Pexels（回车搜索）...",
-            Self::Unsplash => "搜索 Unsplash（回车搜索）...",
-            Self::Konachan => "输入英文标签（如 scenery、sky）...",
-            Self::Local => "筛选本地图库文件名...",
-            Self::Favorites => "筛选收藏标题、作者或图源...",
-            Self::History => "筛选历史标题、作者或图源...",
-            Self::Settings => "搜索壁纸...",
+            Self::Bing => "搜索 Bing 当月（支持空格多词）…",
+            Self::Wallhaven => "搜索 Wallhaven（回车搜索）…",
+            Self::Pexels => "搜索 Pexels（回车搜索）…",
+            Self::Unsplash => "搜索 Unsplash（回车搜索）…",
+            Self::Konachan => "输入英文标签（如 scenery、sky）…",
+            Self::Local => "筛选本地图库文件名…",
+            Self::Favorites => "筛选收藏标题、作者或图源…",
+            Self::History => "筛选历史标题、作者或图源…",
+            Self::Settings => "搜索壁纸…",
         }
     }
 }
@@ -243,12 +305,12 @@ impl Render for TooltipLabel {
         div()
             .px_2()
             .py_1()
-            .rounded(px(5.0))
-            .bg(cx.theme().background)
+            .rounded(crate::views::primitives::rem_px(5.0))
+            .bg(cx.theme().popover)
             .border_1()
             .border_color(cx.theme().border)
             .text_xs()
-            .text_color(cx.theme().foreground)
+            .text_color(cx.theme().popover_foreground)
             .child(self.text.clone())
     }
 }
@@ -271,8 +333,15 @@ pub struct MainWindow {
     pub(crate) command_tx: Option<WakeSender<AppCommand>>,
     pub(crate) l1_cache: Entity<L1ImageCache>,
     pub(crate) preview_cache: Entity<L1ImageCache>,
+    pub(crate) main_focus: FocusHandle,
     pub(crate) preview_focus: FocusHandle,
+    pub(crate) monitor_picker_focus: FocusHandle,
     pub(crate) filter_focus: FocusHandle,
+    preview_previous_focus: Option<FocusHandle>,
+    picker_previous_focus: Option<FocusHandle>,
+    pub(super) pending_picker_focus: bool,
+    pub(super) pending_restore_picker_focus: bool,
+    pub(super) pending_restore_preview_focus: bool,
     scroll_handles: HashMap<NavTab, VirtualListScrollHandle>,
 
     pub(crate) active_tab: NavTab,
@@ -291,18 +360,27 @@ pub struct MainWindow {
     pub(crate) archive_year: i32,
     pub(crate) archive_month: u32,
     pub(crate) archive_picker: Option<ArchivePickerKind>,
-    pub(crate) pages: HashMap<NavTab, (Vec<WallpaperItem>, u32, bool)>,
+    pub(crate) pages: HashMap<NavTab, FeedTabPage>,
     pub(crate) pagination: HashMap<NavTab, TabPaginationState>,
     tab_load_seq: HashMap<NavTab, u64>,
     pages_rev: u64,
     filter_rev: u64,
     cached_flags: GalleryStateFlags,
     cached_visible: Option<VisibleItemsCache>,
+    pub(crate) row_sizes_cache: Option<RowSizesCache>,
     pub(crate) thumb_paths: HashMap<String, PathBuf>,
+    pub(super) thumb_paths_order: VecDeque<String>,
     pub(crate) thumb_in_flight: HashSet<String>,
     pub(crate) thumb_failed: HashSet<String>,
+    pub(super) thumb_failed_order: VecDeque<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
-    pub(crate) lock_screen_applying: bool,
+    pub(crate) cache_clearing: bool,
+    pub(crate) pending_thumb_limit_mb: Option<u64>,
+    pub(crate) pending_original_limit_mb: Option<u64>,
+    cache_limit_save_task: Option<Task<()>>,
+    local_filter_task: Option<Task<()>>,
+    preview_task: Option<Task<()>>,
+    cache_stats_seq: u64,
     pub(crate) banner: Option<BannerMessage>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
@@ -333,9 +411,8 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let snapshot = service.snapshot();
-        let cfg = snapshot.config;
-        let cache_stats = service.cache_stats();
+        let cfg = service.config();
+        let cache_stats = CacheStats::default();
 
         let search_input = cx.new(|cx| InputState::new(window, cx));
         search_input.update(cx, |state, cx| {
@@ -409,7 +486,7 @@ impl MainWindow {
             |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Focus => {
                     if this.active_tab.supports_search() {
-                        let has_recent = !this.service.snapshot().state.recent_searches.is_empty();
+                        let has_recent = this.service.has_recent_searches();
                         let is_online = this.active_tab.is_online_tag_feed();
                         if has_recent || is_online {
                             this.filter_popover_open = false;
@@ -466,7 +543,9 @@ impl MainWindow {
                 if let SliderEvent::Change(val) = event {
                     let mb =
                         (val.start().round() as u64).clamp(MIN_THUMB_CACHE_MB, MAX_THUMB_CACHE_MB);
-                    this.update_config(|c| c.thumb_cache_limit_mb = mb, cx);
+                    this.pending_thumb_limit_mb = Some(mb);
+                    this.schedule_cache_limit_save(cx);
+                    cx.notify();
                 }
             }),
         );
@@ -476,13 +555,19 @@ impl MainWindow {
                 if let SliderEvent::Change(val) = event {
                     let mb = (val.start().round() as u64)
                         .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
-                    this.update_config(|c| c.original_cache_limit_mb = mb, cx);
+                    this.pending_original_limit_mb = Some(mb);
+                    this.schedule_cache_limit_save(cx);
+                    cx.notify();
                 }
             },
         ));
 
+        ensure_keybindings(cx);
         let preview_cache = L1ImageCache::with_limits(DEFAULT_L1_LIMIT_BYTES, 1, cx);
-        let preview_focus = cx.focus_handle();
+        let main_focus = cx.focus_handle();
+        main_focus.focus(window, cx);
+        let preview_focus = cx.focus_handle().tab_stop(true);
+        let monitor_picker_focus = cx.focus_handle().tab_stop(true);
         let filter_focus = cx.focus_handle();
 
         let cached_flags = service
@@ -494,8 +579,15 @@ impl MainWindow {
             command_tx,
             l1_cache,
             preview_cache,
+            main_focus,
             preview_focus,
+            monitor_picker_focus,
             filter_focus,
+            preview_previous_focus: None,
+            picker_previous_focus: None,
+            pending_picker_focus: false,
+            pending_restore_picker_focus: false,
+            pending_restore_preview_focus: false,
             scroll_handles: HashMap::new(),
             active_tab: NavTab::Bing,
             settings_category: SettingsCategory::Appearance,
@@ -520,11 +612,20 @@ impl MainWindow {
             filter_rev: 1,
             cached_flags,
             cached_visible: None,
+            row_sizes_cache: None,
             thumb_paths: HashMap::new(),
+            thumb_paths_order: VecDeque::new(),
             thumb_in_flight: HashSet::new(),
             thumb_failed: HashSet::new(),
+            thumb_failed_order: VecDeque::new(),
             downloads_in_flight: HashSet::new(),
-            lock_screen_applying: false,
+            cache_clearing: false,
+            pending_thumb_limit_mb: None,
+            pending_original_limit_mb: None,
+            cache_limit_save_task: None,
+            local_filter_task: None,
+            preview_task: None,
+            cache_stats_seq: 0,
             banner: None,
             preview: None,
             preview_request_id: 0,
@@ -546,6 +647,7 @@ impl MainWindow {
         };
 
         view.load_tab(NavTab::Bing, 1, false, cx);
+        view.refresh_cache_stats(cx);
         if view.service.is_storage_read_only_degraded() {
             view.set_banner(
                 BannerKind::Warning,
@@ -577,7 +679,7 @@ impl MainWindow {
         if let Some(b) = banner {
             self.banner = Some(b);
         }
-        self.cache_stats = self.service.cache_stats();
+        self.refresh_cache_stats(cx);
         cx.notify();
     }
 }
@@ -596,12 +698,31 @@ impl Render for MainWindow {
                 });
             });
         }
+        if self.pending_picker_focus && self.monitor_picker_item.is_some() {
+            self.pending_picker_focus = false;
+            if self.picker_previous_focus.is_none() {
+                self.picker_previous_focus = window.focused(cx);
+            }
+            self.monitor_picker_focus.focus(window, cx);
+        }
+        if self.pending_restore_picker_focus {
+            self.pending_restore_picker_focus = false;
+            if let Some(prev) = self.picker_previous_focus.take() {
+                prev.focus(window, cx);
+            }
+        }
+        if self.pending_restore_preview_focus {
+            self.pending_restore_preview_focus = false;
+            if let Some(prev) = self.preview_previous_focus.take() {
+                prev.focus(window, cx);
+            }
+        }
         self.refresh_gallery_flags();
         let config = self.config_snapshot();
         let backdrop = config.backdrop_mode;
         let is_dark = resolve_is_dark(config.theme_mode);
         let is_maximized = window.is_maximized();
-        let tokens = fluent_tokens(config.theme_mode);
+        let tokens = fluent_tokens_from_theme(cx.theme());
         let frame_bg = root_bg_with_backdrop(tokens.sidebar, backdrop);
         let panel_bg = panel_bg_with_backdrop(tokens.canvas, backdrop);
         let fg = tokens.text;
@@ -612,9 +733,9 @@ impl Render for MainWindow {
         let monitors = self.monitors_snapshot();
 
         let body = if self.active_tab == NavTab::Settings {
-            render_settings(self, tokens, cx)
+            render_settings(self, &config, tokens, cx)
         } else {
-            render_gallery(self, window, tokens, cx)
+            render_gallery(self, &config, &monitors, window, tokens, cx)
         };
 
         let mut panel = div()
@@ -625,7 +746,9 @@ impl Render for MainWindow {
             .flex_col()
             .overflow_hidden()
             .when(!is_maximized, |d| {
-                d.rounded(px(14.0)).border_1().border_color(tokens.border)
+                d.rounded(crate::views::primitives::rem_px(14.0))
+                    .border_1()
+                    .border_color(tokens.border)
             })
             .child(self.render_topbar(is_dark, is_maximized, window, tokens, cx));
 
@@ -664,7 +787,7 @@ impl Render for MainWindow {
         }
 
         if self.filter_popover_open && self.active_tab.supports_filter() {
-            panel = panel.child(render_filter_popover(self, window, tokens, cx));
+            panel = panel.child(render_filter_popover(self, &config, window, tokens, cx));
         }
 
         let panel_wrap = div()
@@ -672,11 +795,13 @@ impl Render for MainWindow {
             .h_full()
             .min_w_0()
             .when(!is_maximized, |d| {
-                d.py(px(8.0)).pr(px(8.0)).pl(if self.sidebar_collapsed {
-                    px(8.0)
-                } else {
-                    px(0.0)
-                })
+                d.py(crate::views::primitives::rem_px(8.0))
+                    .pr(crate::views::primitives::rem_px(8.0))
+                    .pl(if self.sidebar_collapsed {
+                        crate::views::primitives::rem_px(8.0)
+                    } else {
+                        crate::views::primitives::rem_px(0.0)
+                    })
             })
             .child(panel);
 
@@ -687,7 +812,13 @@ impl Render for MainWindow {
             .text_color(fg)
             .flex()
             .flex_row()
-            .on_key_down(cx.listener(Self::handle_key_down));
+            .track_focus(&self.main_focus)
+            .key_context(MAIN_WINDOW_CONTEXT)
+            .on_action(cx.listener(Self::on_action_dismiss_overlay))
+            .on_action(cx.listener(Self::on_action_prev_preview))
+            .on_action(cx.listener(Self::on_action_next_preview))
+            .on_action(cx.listener(Self::on_action_focus_search))
+            .on_action(cx.listener(Self::on_action_focus_settings_search));
 
         if !self.sidebar_collapsed {
             root = root.child(self.render_sidebar(backdrop, tokens, cx));
@@ -705,7 +836,12 @@ impl Render for MainWindow {
         }
 
         if let Some(item) = picker_item {
-            root = root.child(render_monitor_picker(&item, &monitors, cx));
+            root = root.child(render_monitor_picker(
+                &item,
+                &monitors,
+                &self.monitor_picker_focus,
+                cx,
+            ));
         }
 
         root
@@ -723,7 +859,7 @@ mod tests {
         MonitorInfo, StateRepository, SystemActions, WallpaperFit, WallpaperPlatform,
         WallpaperTarget,
     };
-    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     use super::*;
 

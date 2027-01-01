@@ -52,7 +52,7 @@ impl MainWindow {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0));
+            .gap(crate::views::primitives::rem_px(10.0));
 
         if self.sidebar_collapsed {
             left = left.child(
@@ -61,7 +61,7 @@ impl MainWindow {
                     .role(Role::Button)
                     .test_support()
                     .aria_label("展开侧栏")
-                    .size(px(30.0))
+                    .size(crate::views::primitives::rem_px(30.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
                     .hover(|style| style.bg(tokens.hover))
@@ -100,7 +100,7 @@ impl MainWindow {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(self.active_tab.label())
-                    .text_size(px(15.0))
+                    .text_size(crate::views::primitives::rem_px(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.text)
                     .child(self.active_tab.label()),
@@ -108,114 +108,32 @@ impl MainWindow {
         }
 
         if show_sorting {
-            let mut segments = div()
-                .h(px(28.0))
-                .p(px(2.0))
-                .rounded(px(999.0))
-                .bg(tokens.segment_track)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(1.0));
-            for s in WallhavenSorting::ALL {
-                let sorting = *s;
-                let active = self.wallhaven_sorting == sorting;
-                let label = match sorting {
+            left = left.child(render_sort_segments(
+                WallhavenSorting::ALL,
+                self.wallhaven_sorting,
+                "toolbar-sort",
+                |sorting| match sorting {
                     WallhavenSorting::Toplist => "榜单",
                     WallhavenSorting::Hot => "热门",
                     WallhavenSorting::DateAdded => "最新",
                     WallhavenSorting::Random => "随机",
-                };
-                segments = segments.child(
-                    div()
-                        .id(SharedString::from(format!("toolbar-sort-{sorting:?}")))
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label(label)
-                        .h(px(24.0))
-                        .px(px(7.0))
-                        .rounded(px(999.0))
-                        .bg(if active {
-                            tokens.segment_active
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            tokens.border
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active { tokens.text } else { tokens.muted })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_wallhaven_sorting(sorting, cx);
-                        })),
-                );
-            }
-            left = left.child(segments);
+                },
+                tokens,
+                cx,
+                |this, sorting, cx| this.set_wallhaven_sorting(sorting, cx),
+            ));
         }
 
         if show_konachan_sorting {
-            let mut segments = div()
-                .h(px(28.0))
-                .p(px(2.0))
-                .rounded(px(999.0))
-                .bg(tokens.segment_track)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(1.0));
-            for s in KonachanSorting::ALL {
-                let sorting = *s;
-                let active = self.konachan_sorting == sorting;
-                let label = sorting.label();
-                segments = segments.child(
-                    div()
-                        .id(SharedString::from(format!("toolbar-kc-sort-{sorting:?}")))
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label(label)
-                        .h(px(24.0))
-                        .px(px(7.0))
-                        .rounded(px(999.0))
-                        .bg(if active {
-                            tokens.segment_active
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            tokens.border
-                        } else {
-                            rgba(0x00000000).into()
-                        })
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active { tokens.text } else { tokens.muted })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_konachan_sorting(sorting, cx);
-                        })),
-                );
-            }
-            left = left.child(segments);
+            left = left.child(render_sort_segments(
+                KonachanSorting::ALL,
+                self.konachan_sorting,
+                "toolbar-kc-sort",
+                |sorting| sorting.label(),
+                tokens,
+                cx,
+                |this, sorting, cx| this.set_konachan_sorting(sorting, cx),
+            ));
         }
 
         if show_archive_pager {
@@ -228,8 +146,8 @@ impl MainWindow {
 
             let pager = div()
                 .id("archive-ym-pager")
-                .h(px(28.0))
-                .p(px(2.0))
+                .h(crate::views::primitives::rem_px(28.0))
+                .p(crate::views::primitives::rem_px(2.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
                 .flex()
@@ -242,7 +160,7 @@ impl MainWindow {
                         .role(Role::Button)
                         .test_support()
                         .aria_label("上一月")
-                        .size(px(24.0))
+                        .size(crate::views::primitives::rem_px(24.0))
                         .rounded(px(999.0))
                         .opacity(if can_prev { 1.0 } else { 0.35 })
                         .when(can_prev, |d| d.hover(|style| style.bg(tokens.hover)))
@@ -268,8 +186,8 @@ impl MainWindow {
                         .role(Role::Button)
                         .test_support()
                         .aria_label(format!("{}年", self.archive_year))
-                        .h(px(24.0))
-                        .px(px(8.0))
+                        .h(crate::views::primitives::rem_px(24.0))
+                        .px(crate::views::primitives::rem_px(8.0))
                         .rounded(px(999.0))
                         .bg(if year_open {
                             tokens.segment_active
@@ -286,8 +204,8 @@ impl MainWindow {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(2.0))
-                        .text_size(px(11.5))
+                        .gap(crate::views::primitives::rem_px(2.0))
+                        .text_size(crate::views::primitives::rem_px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tokens.text)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -313,8 +231,8 @@ impl MainWindow {
                         .role(Role::Button)
                         .test_support()
                         .aria_label(format!("{}月", self.archive_month))
-                        .h(px(24.0))
-                        .px(px(8.0))
+                        .h(crate::views::primitives::rem_px(24.0))
+                        .px(crate::views::primitives::rem_px(8.0))
                         .rounded(px(999.0))
                         .bg(if month_open {
                             tokens.segment_active
@@ -331,8 +249,8 @@ impl MainWindow {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(2.0))
-                        .text_size(px(11.5))
+                        .gap(crate::views::primitives::rem_px(2.0))
+                        .text_size(crate::views::primitives::rem_px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tokens.text)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -358,7 +276,7 @@ impl MainWindow {
                         .role(Role::Button)
                         .test_support()
                         .aria_label("下一月")
-                        .size(px(24.0))
+                        .size(crate::views::primitives::rem_px(24.0))
                         .rounded(px(999.0))
                         .opacity(if can_next { 1.0 } else { 0.35 })
                         .when(can_next, |d| d.hover(|style| style.bg(tokens.hover)))
@@ -390,11 +308,11 @@ impl MainWindow {
         let search_center = if show_search {
             let has_search = !self.search_input.read(cx).value().is_empty();
             let mut search = div()
-                .h(px(32.0))
+                .h(crate::views::primitives::rem_px(32.0))
                 .flex_1()
-                .min_w(px(110.0))
-                .max_w(px(280.0))
-                .px(px(10.0))
+                .min_w(crate::views::primitives::rem_px(110.0))
+                .max_w(crate::views::primitives::rem_px(280.0))
+                .px(crate::views::primitives::rem_px(10.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
                 .border_1()
@@ -402,7 +320,7 @@ impl MainWindow {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(crate::views::primitives::rem_px(6.0))
                 .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
                 .child(
                     div()
@@ -417,7 +335,7 @@ impl MainWindow {
                         .role(Role::Button)
                         .test_support()
                         .aria_label("清空搜索")
-                        .size(px(20.0))
+                        .size(crate::views::primitives::rem_px(20.0))
                         .rounded(px(999.0))
                         .hover(|style| style.bg(tokens.hover))
                         .flex()
@@ -436,11 +354,11 @@ impl MainWindow {
             } else if show_kbd_hint {
                 search = search.child(
                     div()
-                        .px(px(5.0))
+                        .px(crate::views::primitives::rem_px(5.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(crate::views::primitives::rem_px(4.0))
                         .bg(tokens.surface)
-                        .text_size(px(10.0))
+                        .text_size(crate::views::primitives::rem_px(10.0))
                         .text_color(tokens.muted)
                         .child("Ctrl K"),
                 );
@@ -456,7 +374,11 @@ impl MainWindow {
             .h_full()
             .window_control_area(WindowControlArea::Drag);
 
-        let mut quick_actions = div().flex().flex_row().items_center().gap(px(6.0));
+        let mut quick_actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(crate::views::primitives::rem_px(6.0));
         if show_filter {
             let wh_is_toplist = self.wallhaven_sorting == WallhavenSorting::Toplist;
             let active_count = self
@@ -473,8 +395,8 @@ impl MainWindow {
                 } else {
                     "筛选".to_string()
                 })
-                .h(px(30.0))
-                .px(px(10.0))
+                .h(crate::views::primitives::rem_px(30.0))
+                .px(crate::views::primitives::rem_px(10.0))
                 .rounded(px(999.0))
                 .bg(if highlighted {
                     tokens.primary_bg
@@ -491,8 +413,8 @@ impl MainWindow {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.5))
+                .gap(crate::views::primitives::rem_px(5.0))
+                .text_size(crate::views::primitives::rem_px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if highlighted {
                     tokens.primary_fg
@@ -523,10 +445,10 @@ impl MainWindow {
             if active_count > 0 {
                 filter_btn = filter_btn.child(
                     div()
-                        .px(px(5.0))
+                        .px(crate::views::primitives::rem_px(5.0))
                         .rounded(px(999.0))
                         .bg(tokens.primary_fg.alpha(0.16))
-                        .text_size(px(10.0))
+                        .text_size(crate::views::primitives::rem_px(10.0))
                         .child(active_count.to_string()),
                 );
             }
@@ -543,7 +465,7 @@ impl MainWindow {
                 } else {
                     "切换到深色模式"
                 })
-                .size(px(30.0))
+                .size(crate::views::primitives::rem_px(30.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
                 .hover(|style| style.bg(tokens.hover))
@@ -577,7 +499,7 @@ impl MainWindow {
                     .role(Role::Button)
                     .test_support()
                     .aria_label("刷新")
-                    .size(px(30.0))
+                    .size(crate::views::primitives::rem_px(30.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
                     .hover(|style| style.bg(tokens.hover))
@@ -662,7 +584,7 @@ impl MainWindow {
         let mut bar = div()
             .id("app-topbar")
             .w_full()
-            .h(px(48.0))
+            .h(crate::views::primitives::rem_px(48.0))
             .pl_4()
             .pr_2()
             .flex()
@@ -677,4 +599,61 @@ impl MainWindow {
             .child(quick_actions)
             .child(win_controls)
     }
+}
+
+fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
+    items: &'static [T],
+    active_item: T,
+    id_prefix: &'static str,
+    label_of: impl Fn(T) -> &'static str,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+    on_select: impl Fn(&mut MainWindow, T, &mut Context<MainWindow>) + Copy + 'static,
+) -> gpui_kit::Div {
+    let mut segments = div()
+        .h(crate::views::primitives::rem_px(28.0))
+        .p(crate::views::primitives::rem_px(2.0))
+        .rounded(px(999.0))
+        .bg(tokens.segment_track)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(1.0));
+    for item in items {
+        let value = *item;
+        let active = active_item == value;
+        let label = label_of(value);
+        segments = segments.child(
+            gpui_kit::base::Button::new(SharedString::from(format!("{id_prefix}-{value:?}")))
+                .role(Role::Tab)
+                .accessibility_label(label)
+                .selected(active)
+                .h(crate::views::primitives::rem_px(24.0))
+                .px(crate::views::primitives::rem_px(7.0))
+                .rounded(px(999.0))
+                .bg(if active {
+                    tokens.segment_active
+                } else {
+                    rgba(0x00000000).into()
+                })
+                .border_1()
+                .border_color(if active {
+                    tokens.border
+                } else {
+                    rgba(0x00000000).into()
+                })
+                .text_size(crate::views::primitives::rem_px(11.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { tokens.text } else { tokens.muted })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_select(this, value, cx);
+                })),
+        );
+    }
+    segments
 }

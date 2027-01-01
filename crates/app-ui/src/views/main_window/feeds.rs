@@ -186,9 +186,8 @@ impl MainWindow {
                 match result {
                     Ok(feed) => {
                         let mut added_count = feed.items.len();
-                        if append
-                            && let Some((existing, cur_page, has_more)) = view.pages.get_mut(&tab)
-                        {
+                        if append && let Some(page_state) = view.pages.get_mut(&tab) {
+                            let existing = &mut page_state.items;
                             let mut seen: HashSet<String> = if tab == NavTab::Bing {
                                 existing
                                     .iter()
@@ -214,12 +213,18 @@ impl MainWindow {
                                 }
                             }
                             if tab != NavTab::Bing {
-                                *cur_page = feed.page;
+                                page_state.page = feed.page;
                             }
-                            *has_more = feed.has_more;
+                            page_state.has_more = feed.has_more;
                         } else {
-                            view.pages
-                                .insert(tab, (feed.items, feed.page, feed.has_more));
+                            view.pages.insert(
+                                tab,
+                                super::FeedTabPage {
+                                    items: feed.items,
+                                    page: feed.page,
+                                    has_more: feed.has_more,
+                                },
+                            );
                         }
                         view.pages_rev = view.pages_rev.wrapping_add(1);
                         let state = view.pagination.entry(tab).or_default();
@@ -291,11 +296,11 @@ impl MainWindow {
                 view.thumb_in_flight.remove(&key);
                 match res {
                     Ok(path) => {
-                        view.thumb_paths.insert(key, path);
+                        view.record_thumb_path(key, path);
                     }
                     Err(err) => {
                         tracing::debug!(key = %key, error = %err, "thumbnail load failed");
-                        view.thumb_failed.insert(key);
+                        view.record_thumb_failed(key);
                     }
                 }
                 cx.notify();
@@ -317,7 +322,7 @@ impl MainWindow {
         let service = self.service.clone();
         self.set_banner(
             BannerKind::Info,
-            format!("正在下载图片：{}...", item.title),
+            format!("正在下载图片：{}…", item.title),
             false,
         );
         cx.notify();

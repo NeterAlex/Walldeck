@@ -6,14 +6,18 @@ use app_domain::WallpaperTarget;
 use app_domain::now_epoch_secs;
 use gpui_kit::Context;
 use gpui_kit::Focusable as _;
-use gpui_kit::KeyDownEvent;
 use gpui_kit::Window;
 
 use crate::app_shell::AppCommand;
 
 use super::BannerKind;
+use super::DismissOverlay;
+use super::FocusSearch;
+use super::FocusSettingsSearch;
 use super::MainWindow;
 use super::NavTab;
+use super::NextPreview;
+use super::PrevPreview;
 use super::PreviewState;
 
 const PREVIEW_FETCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -23,6 +27,8 @@ impl MainWindow {
         let monitors = self.monitors_snapshot();
         if monitors.len() > 1 {
             self.monitor_picker_item = Some(item);
+            self.pending_picker_focus = true;
+            self.pending_restore_picker_focus = false;
             cx.notify();
         } else {
             self.apply_item_to_target(item, WallpaperTarget::All, cx);
@@ -36,60 +42,69 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.monitor_picker_item = None;
+        self.pending_picker_focus = false;
+        self.pending_restore_picker_focus = true;
         self.apply_item_to_target(item, target, cx);
     }
 
     pub fn cancel_monitor_picker(&mut self, cx: &mut Context<Self>) {
         self.monitor_picker_item = None;
+        self.pending_picker_focus = false;
+        self.pending_restore_picker_focus = true;
         cx.notify();
     }
 
     pub fn apply_lock_screen_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
-        if self.lock_screen_applying {
+        let Some(lock_guard) = self.service.try_acquire_lock_screen() else {
             return;
-        }
+        };
         let snapshot = self.service.snapshot();
         let limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected = snapshot.state.protected_paths();
         let service = self.service.clone();
-        self.lock_screen_applying = true;
         self.set_banner(
             BannerKind::Info,
-            format!("正在设置锁屏壁纸：{}...", item.title),
+            format!("正在设置锁屏壁纸：{}…", item.title),
             false,
         );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let item_dl = item.clone();
-            let res =
-                cx.background_executor()
-                    .spawn(async move {
-                        let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
-                        let outcome = service.apply_lock_screen(&path)?;
-                        // Persist before hopping back to the UI entity so closing the window
-                        // to tray mid-flight never drops the applied lock screen record.
-                        let mut entry = item_dl.to_entry();
-                        entry.local_path = Some(path.clone());
-                        let persist_err = service
-                            .record_lock_screen_applied(entry, path, now_epoch_secs())
-                            .err()
-                            .map(|error| {
-                                tracing::error!(%error, "failed to persist lock screen state");
-                                error.user_message()
-                            });
-                        service.on_wallpaper_applied(&item_dl);
-                        Ok::<(app_domain::LockScreenOutcome, Option<String>), app_core::CoreError>(
-                            (outcome, persist_err),
-                        )
-                    })
-                    .await;
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _lock_guard = lock_guard;
+                    let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
+                    let outcome = service.apply_lock_screen(&path)?;
+                    // Persist before hopping back to the UI entity so closing the window
+                    // to tray mid-flight never drops the applied lock screen record.
+                    let mut entry = item_dl.to_entry();
+                    entry.local_path = Some(path.clone());
+                    let persist_err = service
+                        .record_lock_screen_applied(entry, path, now_epoch_secs())
+                        .err()
+                        .map(|error| {
+                            tracing::error!(%error, "failed to persist lock screen state");
+                            error.user_message()
+                        });
+                    service.on_wallpaper_applied(&item_dl);
+                    let stats = service.cache_stats();
+                    Ok::<
+                        (
+                            app_domain::LockScreenOutcome,
+                            Option<String>,
+                            app_core::CacheStats,
+                        ),
+                        app_core::CoreError,
+                    >((outcome, persist_err, stats))
+                })
+                .await;
 
             let _ = this.update(cx, |view, cx| {
-                view.lock_screen_applying = false;
                 match res {
-                    Ok((outcome, persist_err)) => {
-                        view.cache_stats = view.service.cache_stats();
+                    Ok((outcome, persist_err, stats)) => {
+                        view.cache_stats = stats;
                         let base_text = if outcome.disabled_spotlight {
                             format!("已设为锁屏壁纸：{}（已自动关闭 Windows 聚焦）", item.title)
                         } else {
@@ -147,6 +162,10 @@ impl MainWindow {
 
         let existing = self.service.existing_original_path(&item);
         let loading_original = existing.is_none();
+        if self.preview.is_none() {
+            self.preview_previous_focus = window.focused(cx);
+            self.pending_restore_preview_focus = false;
+        }
         self.preview = Some(PreviewState {
             item: item.clone(),
             row_index,
@@ -167,7 +186,7 @@ impl MainWindow {
         let protected_paths = snapshot.state.protected_paths();
         let service = self.service.clone();
 
-        cx.spawn(async move |this, cx| {
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_FETCH_DEBOUNCE).await;
             let still_active = this
                 .update(cx, |view, _| {
@@ -208,18 +227,30 @@ impl MainWindow {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub(crate) fn close_preview(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.archive_picker = None;
         self.preview_request_id = self.preview_request_id.wrapping_add(1);
+        self.preview_task = None;
         let had_preview = self.preview.take().is_some();
         if had_preview {
-            self.preview_cache.update(cx, |cache, cx| {
-                let _ = cache.clear_all(window, cx);
-            });
+            let restore = self.preview_previous_focus.take();
+            if let Some(window) = window {
+                self.preview_cache.update(cx, |cache, cx| {
+                    let _ = cache.clear_all(Some(window), cx);
+                });
+                if let Some(prev) = restore {
+                    prev.focus(window, cx);
+                }
+            } else {
+                self.preview_cache.update(cx, |cache, cx| {
+                    let _ = cache.clear_all(None, cx);
+                });
+                self.preview_previous_focus = restore;
+                self.pending_restore_preview_focus = true;
+            }
             cx.notify();
         }
     }
@@ -231,8 +262,8 @@ impl MainWindow {
         };
         let items = self.visible_items_rc();
         let idx = row_index
-            .filter(|&idx| items.get(idx).is_some_and(|item| item.key == key))
-            .or_else(|| items.iter().position(|item| item.key == key))?;
+            .filter(|&idx| items.get(idx).is_some_and(|item| item.item.key == key))
+            .or_else(|| items.iter().position(|item| item.item.key == key))?;
         Some((idx, items.len()))
     }
 
@@ -251,8 +282,12 @@ impl MainWindow {
         };
         let items = self.visible_items_rc();
         let Some(idx) = row_index
-            .filter(|&idx| items.get(idx).is_some_and(|item| item.key == current_key))
-            .or_else(|| items.iter().position(|item| item.key == current_key))
+            .filter(|&idx| {
+                items
+                    .get(idx)
+                    .is_some_and(|item| item.item.key == current_key)
+            })
+            .or_else(|| items.iter().position(|item| item.item.key == current_key))
         else {
             self.close_preview(Some(window), cx);
             return;
@@ -262,7 +297,7 @@ impl MainWindow {
             return;
         }
         let next_idx = next_idx as usize;
-        let target = items[next_idx].clone();
+        let target = items[next_idx].item.as_ref().clone();
         let next_row = (self.active_tab == NavTab::History).then_some(next_idx);
         self.open_preview_at(target, next_row, window, cx);
     }
@@ -278,8 +313,8 @@ impl MainWindow {
         let prev_idx = {
             let items = self.visible_items_rc();
             row_index
-                .filter(|&idx| items.get(idx).is_some_and(|item| item.key == key))
-                .or_else(|| items.iter().position(|item| item.key == key))
+                .filter(|&idx| items.get(idx).is_some_and(|item| item.item.key == key))
+                .or_else(|| items.iter().position(|item| item.item.key == key))
                 .unwrap_or(0)
         };
         self.blacklist_item(&key, cx);
@@ -288,80 +323,107 @@ impl MainWindow {
             self.close_preview(Some(window), cx);
         } else {
             let next_idx = prev_idx.min(remaining.len() - 1);
-            let next_item = remaining[next_idx].clone();
+            let next_item = remaining[next_idx].item.as_ref().clone();
             let next_row = (self.active_tab == NavTab::History).then_some(next_idx);
             self.open_preview_at(next_item, next_row, window, cx);
         }
     }
 
-    pub(super) fn handle_key_down(
+    pub(super) fn on_action_dismiss_overlay(
         &mut self,
-        event: &KeyDownEvent,
+        _: &DismissOverlay,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event.keystroke.key.as_str() {
-            "escape" if self.monitor_picker_item.is_some() => {
-                self.cancel_monitor_picker(cx);
-                cx.stop_propagation();
-            }
-            "escape" if self.preview.is_some() => {
-                self.close_preview(Some(window), cx);
-                cx.stop_propagation();
-            }
-            "escape" if self.filter_popover_open => {
-                self.filter_popover_open = false;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "escape" if self.search_suggest_open => {
-                self.search_suggest_open = false;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "escape" if self.archive_picker.is_some() => {
-                self.archive_picker = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "left" if self.preview.is_some() && self.monitor_picker_item.is_none() => {
-                self.step_preview(-1, window, cx);
-                cx.stop_propagation();
-            }
-            "right" if self.preview.is_some() && self.monitor_picker_item.is_none() => {
-                self.step_preview(1, window, cx);
-                cx.stop_propagation();
-            }
-            key if key.eq_ignore_ascii_case("k")
-                && event.keystroke.modifiers.control
-                && !event.keystroke.modifiers.alt
-                && !event.keystroke.modifiers.platform
-                && self.active_tab.supports_search()
-                && self.preview.is_none()
-                && self.monitor_picker_item.is_none() =>
-            {
-                self.archive_picker = None;
-                self.filter_popover_open = false;
-                self.search_suggest_open = self.active_tab.is_online_tag_feed()
-                    || !self.service.snapshot().state.recent_searches.is_empty();
-                let focus = self.search_input.read(cx).focus_handle(cx);
-                focus.focus(window, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-            key if key.eq_ignore_ascii_case("f")
-                && event.keystroke.modifiers.control
-                && !event.keystroke.modifiers.alt
-                && !event.keystroke.modifiers.platform
-                && self.active_tab == NavTab::Settings
-                && self.preview.is_none()
-                && self.monitor_picker_item.is_none() =>
-            {
-                let focus = self.settings_search_input.read(cx).focus_handle(cx);
-                focus.focus(window, cx);
-                cx.stop_propagation();
-            }
-            _ => {}
+        if self.monitor_picker_item.is_some() {
+            self.cancel_monitor_picker(cx);
+            cx.stop_propagation();
+        } else if self.preview.is_some() {
+            self.close_preview(Some(window), cx);
+            cx.stop_propagation();
+        } else if self.filter_popover_open {
+            self.filter_popover_open = false;
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.search_suggest_open {
+            self.search_suggest_open = false;
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.archive_picker.is_some() {
+            self.archive_picker = None;
+            cx.stop_propagation();
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_prev_preview(
+        &mut self,
+        _: &PrevPreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview.is_some() && self.monitor_picker_item.is_none() {
+            self.step_preview(-1, window, cx);
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_next_preview(
+        &mut self,
+        _: &NextPreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview.is_some() && self.monitor_picker_item.is_none() {
+            self.step_preview(1, window, cx);
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_focus_search(
+        &mut self,
+        _: &FocusSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab.supports_search()
+            && self.preview.is_none()
+            && self.monitor_picker_item.is_none()
+        {
+            self.archive_picker = None;
+            self.filter_popover_open = false;
+            self.search_suggest_open =
+                self.active_tab.is_online_tag_feed() || self.service.has_recent_searches();
+            let focus = self.search_input.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn on_action_focus_settings_search(
+        &mut self,
+        _: &FocusSettingsSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab == NavTab::Settings
+            && self.preview.is_none()
+            && self.monitor_picker_item.is_none()
+        {
+            let focus = self.settings_search_input.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
         }
     }
 
@@ -389,7 +451,7 @@ impl MainWindow {
         };
         self.set_banner(
             BannerKind::Info,
-            format!("正在下载并应用：{}...", item.title),
+            format!("正在下载并应用：{}…", item.title),
             false,
         );
         cx.notify();
@@ -401,7 +463,10 @@ impl MainWindow {
                 .spawn(async move {
                     let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
                     if latest_seq.load(Ordering::Acquire) != seq {
-                        return Ok::<Option<Option<String>>, app_core::CoreError>(None);
+                        return Ok::<
+                            Option<(Option<String>, app_core::CacheStats)>,
+                            app_core::CoreError,
+                        >(None);
                     }
                     service.apply_wallpaper(target, &path, fit)?;
                     service.on_wallpaper_applied(&item_dl);
@@ -417,15 +482,18 @@ impl MainWindow {
                     if let Some(tx) = command_tx {
                         let _ = tx.send(AppCommand::SyncTray);
                     }
-                    Ok::<Option<Option<String>>, app_core::CoreError>(Some(persist_err))
+                    let stats = service.cache_stats();
+                    Ok::<Option<(Option<String>, app_core::CacheStats)>, app_core::CoreError>(Some(
+                        (persist_err, stats),
+                    ))
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(None) => return,
-                    Ok(Some(persist_err)) => {
-                        view.cache_stats = view.service.cache_stats();
+                    Ok(Some((persist_err, stats))) => {
+                        view.cache_stats = stats;
                         if view.apply_seq.load(Ordering::Acquire) == seq {
                             if let Some(err_msg) = persist_err {
                                 view.set_banner(
@@ -465,7 +533,7 @@ impl MainWindow {
     pub fn toggle_favorite_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
         let mut entry = item.to_entry();
         if entry.local_path.is_none()
-            && let Some(current) = self.service.snapshot().state.current
+            && let Some(current) = self.service.current_record()
             && current.entry.key == entry.key
         {
             entry.local_path = Some(current.local_path);
@@ -494,9 +562,7 @@ impl MainWindow {
     pub fn blacklist_item(&mut self, key: &str, cx: &mut Context<Self>) {
         let was_current = self
             .service
-            .snapshot()
-            .state
-            .current
+            .current_record()
             .is_some_and(|current| current.entry.key == key);
         if let Err(error) = self.service.blacklist_key(key.to_string()) {
             self.set_banner(BannerKind::Error, error.user_message(), false);

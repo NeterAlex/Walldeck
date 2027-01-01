@@ -12,7 +12,6 @@ use gpui_kit::Styled as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::div;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::px;
 use gpui_kit::rgba;
 
 use crate::theme::FluentTokens;
@@ -30,21 +29,27 @@ impl MainWindow {
     ) -> impl IntoElement {
         let max_ym = current_year_month();
         let left_offset = if self.sidebar_collapsed {
-            px(100.0)
+            crate::views::primitives::rem_px(100.0)
         } else {
-            px(60.0)
+            crate::views::primitives::rem_px(60.0)
         };
         let dialog_label = match kind {
             ArchivePickerKind::Year => "选择年份",
             ArchivePickerKind::Month => "选择月份",
         };
 
-        let mut grid = div().flex().flex_col().gap(px(4.0));
+        let mut grid = div()
+            .flex()
+            .flex_col()
+            .gap(crate::views::primitives::rem_px(4.0));
         match kind {
             ArchivePickerKind::Year => {
                 let years: Vec<i32> = (BING_ARCHIVE_MIN_YM.0..=max_ym.0).rev().collect();
                 for row in years.chunks(4) {
-                    let mut row_div = div().flex().flex_row().gap(px(4.0));
+                    let mut row_div = div()
+                        .flex()
+                        .flex_row()
+                        .gap(crate::views::primitives::rem_px(4.0));
                     for &year in row {
                         let active = year == self.archive_year;
                         row_div = row_div.child(
@@ -54,9 +59,9 @@ impl MainWindow {
                                 .test_support()
                                 .aria_label(format!("{year}年"))
                                 .tab_index(0)
-                                .w(px(58.0))
-                                .h(px(30.0))
-                                .rounded(px(8.0))
+                                .w(crate::views::primitives::rem_px(58.0))
+                                .h(crate::views::primitives::rem_px(30.0))
+                                .rounded(crate::views::primitives::rem_px(8.0))
                                 .bg(if active {
                                     tokens.primary_bg
                                 } else {
@@ -66,7 +71,7 @@ impl MainWindow {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(12.0))
+                                .text_size(crate::views::primitives::rem_px(12.0))
                                 .font_weight(if active {
                                     FontWeight::MEDIUM
                                 } else {
@@ -89,7 +94,10 @@ impl MainWindow {
             ArchivePickerKind::Month => {
                 let months: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
                 for row in months.chunks(4) {
-                    let mut row_div = div().flex().flex_row().gap(px(4.0));
+                    let mut row_div = div()
+                        .flex()
+                        .flex_row()
+                        .gap(crate::views::primitives::rem_px(4.0));
                     for &month in row {
                         let ym = (self.archive_year, month);
                         let enabled = ym >= BING_ARCHIVE_MIN_YM && ym <= max_ym;
@@ -101,9 +109,9 @@ impl MainWindow {
                                 .test_support()
                                 .aria_label(format!("{month}月"))
                                 .when(enabled, |d| d.tab_index(0))
-                                .w(px(52.0))
-                                .h(px(30.0))
-                                .rounded(px(8.0))
+                                .w(crate::views::primitives::rem_px(52.0))
+                                .h(crate::views::primitives::rem_px(30.0))
+                                .rounded(crate::views::primitives::rem_px(8.0))
                                 .opacity(if enabled { 1.0 } else { 0.35 })
                                 .bg(if active && enabled {
                                     tokens.primary_bg
@@ -116,7 +124,7 @@ impl MainWindow {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(12.0))
+                                .text_size(crate::views::primitives::rem_px(12.0))
                                 .font_weight(if active {
                                     FontWeight::MEDIUM
                                 } else {
@@ -155,9 +163,9 @@ impl MainWindow {
                     .test_support()
                     .aria_label(dialog_label)
                     .absolute()
-                    .top(px(46.0))
+                    .top(crate::views::primitives::rem_px(46.0))
                     .left(left_offset)
-                    .p(px(8.0))
+                    .p(crate::views::primitives::rem_px(8.0))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.stop_propagation();
                     }))

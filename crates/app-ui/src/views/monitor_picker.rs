@@ -1,17 +1,20 @@
 use app_core::WallpaperItem;
 use app_platform::{MonitorInfo, WallpaperTarget};
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    Context, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    Context, FocusHandle, InteractiveElement as _, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
 use crate::views::main_window::MainWindow;
+use crate::views::primitives::rem_px;
 
 pub fn render_monitor_picker(
     item: &WallpaperItem,
     monitors: &[MonitorInfo],
+    focus: &FocusHandle,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
@@ -44,7 +47,7 @@ pub fn render_monitor_picker(
             m.height,
             if m.is_primary { " · 主屏" } else { "" }
         );
-        let btn_id = SharedString::from(format!("picker-target-monitor-{}", m.index));
+        let btn_id = SharedString::from(format!("picker-target-monitor-{}", m.id));
         target_buttons = target_buttons.child(
             Button::new(btn_id)
                 .outline()
@@ -72,22 +75,23 @@ pub fn render_monitor_picker(
     );
 
     div()
-        .id("monitor-picker-overlay")
+        .id("monitor-picker-overlay-host")
         .role(Role::Dialog)
         .test_support()
         .aria_label("选择应用屏幕")
         .absolute()
         .inset_0()
-        .bg(gpui_kit::rgba(0x00000088))
+        .bg(crate::theme::overlay_palette().modal_backdrop)
         .occlude()
+        .track_focus(focus)
         .flex()
         .items_center()
         .justify_center()
         .child(
             div()
-                .w(px(380.0))
+                .w(rem_px(380.0))
                 .p_5()
-                .rounded(px(12.0))
+                .rounded(rem_px(12.0))
                 .bg(bg)
                 .border_1()
                 .border_color(border)
@@ -113,5 +117,6 @@ pub fn render_monitor_picker(
                     ),
                 ),
         )
+        .focus_trap("monitor-picker-overlay", focus)
         .into_any_element()
 }

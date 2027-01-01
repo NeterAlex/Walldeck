@@ -4,7 +4,9 @@ mod sections_rotation;
 mod sections_sources;
 mod sections_system;
 
+use app_domain::AppConfig;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -84,10 +86,10 @@ impl SettingsCategory {
 
 pub(crate) fn render_settings(
     view: &MainWindow,
+    cfg: &AppConfig,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
-    let cfg = view.config_snapshot();
     let active_category = view.settings_category;
     let search_query = view.settings_search_input.read(cx).value().to_string();
     let query = SettingsQuery::new(&search_query);
@@ -95,25 +97,25 @@ pub(crate) fn render_settings(
 
     let mut sections = Vec::new();
     if is_searching || active_category == SettingsCategory::Appearance {
-        sections_appearance::append(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_appearance::append(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Rotation {
-        sections_rotation::append(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_rotation::append(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Sources {
-        sections_sources::append_sources(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_sources::append_sources(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Local {
-        sections_sources::append_local(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_sources::append_local(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Network {
         sections_sources::append_network(view, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Storage {
-        sections_system::append_storage(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_system::append_storage(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::System {
-        sections_system::append_system(view, &cfg, tokens, &query, cx, &mut sections);
+        sections_system::append_system(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::About {
         sections_system::append_about(view, tokens, &query, cx, &mut sections);
@@ -121,17 +123,17 @@ pub(crate) fn render_settings(
 
     // --- Build left settings rail ---
     let mut search_bar = div()
-        .h(px(32.0))
+        .h(crate::views::primitives::rem_px(32.0))
         .w_full()
-        .px(px(8.0))
-        .rounded(px(8.0))
+        .px(crate::views::primitives::rem_px(8.0))
+        .rounded(crate::views::primitives::rem_px(8.0))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(crate::views::primitives::rem_px(6.0))
         .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
         .child(
             div().flex_1().min_w_0().child(
@@ -143,18 +145,11 @@ pub(crate) fn render_settings(
         );
     if is_searching {
         search_bar = search_bar.child(
-            div()
-                .id("settings-search-clear")
-                .role(Role::Button)
-                .test_support()
-                .aria_label("清空搜索")
-                .tab_index(0)
-                .size(px(20.0))
-                .rounded(px(4.0))
+            gpui_kit::base::Button::new("settings-search-clear")
+                .accessibility_label("清空搜索")
+                .size(crate::views::primitives::rem_px(20.0))
+                .rounded(crate::views::primitives::rem_px(4.0))
                 .hover(|style| style.bg(tokens.hover))
-                .flex()
-                .items_center()
-                .justify_center()
                 .tooltip(ui_tooltip("清空搜索"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.settings_search_input.update(cx, |input, cx| {
@@ -167,48 +162,50 @@ pub(crate) fn render_settings(
     } else {
         search_bar = search_bar.child(
             div()
-                .px(px(5.0))
+                .px(crate::views::primitives::rem_px(5.0))
                 .py(px(1.0))
-                .rounded(px(4.0))
+                .rounded(crate::views::primitives::rem_px(4.0))
                 .bg(tokens.segment_track)
-                .text_size(px(10.0))
+                .text_size(crate::views::primitives::rem_px(10.0))
                 .text_color(tokens.muted)
                 .child("Ctrl F"),
         );
     }
 
-    let mut nav_items = div().flex().flex_col().gap(px(2.0));
+    let mut nav_items = div()
+        .flex()
+        .flex_col()
+        .gap(crate::views::primitives::rem_px(2.0));
     for category in SettingsCategory::ALL {
         let cat = *category;
         let active = !is_searching && active_category == cat;
         nav_items = nav_items.child(
-            div()
-                .id(cat.id_str())
-                .role(Role::Button)
-                .test_support()
-                .aria_label(cat.label())
-                .tab_index(0)
+            gpui_kit::base::Button::new(cat.id_str())
+                .role(Role::Tab)
+                .accessibility_label(cat.label())
+                .selected(active)
                 .w_full()
-                .h(px(34.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
+                .h(crate::views::primitives::rem_px(34.0))
+                .px(crate::views::primitives::rem_px(10.0))
+                .rounded(crate::views::primitives::rem_px(8.0))
                 .bg(if active {
                     tokens.segment_active
                 } else {
-                    gpui_kit::rgba(0x00000000).into()
+                    gpui_kit::transparent_black()
                 })
                 .border_1()
                 .border_color(if active {
                     tokens.border
                 } else {
-                    gpui_kit::rgba(0x00000000).into()
+                    gpui_kit::transparent_black()
                 })
                 .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(9.0))
-                .text_size(px(13.0))
+                .justify_start()
+                .gap(crate::views::primitives::rem_px(9.0))
+                .text_size(crate::views::primitives::rem_px(13.0))
                 .text_color(if active { tokens.text } else { tokens.muted })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_settings_category(cat, window, cx);
@@ -225,7 +222,7 @@ pub(crate) fn render_settings(
 
     let rail = div()
         .id("settings-nav-rail")
-        .w(px(220.0))
+        .w(crate::views::primitives::rem_px(220.0))
         .h_full()
         .flex_none()
         .border_r_1()
@@ -239,7 +236,7 @@ pub(crate) fn render_settings(
         .child(
             div()
                 .px_1()
-                .text_size(px(18.0))
+                .text_size(crate::views::primitives::rem_px(18.0))
                 .text_color(tokens.text)
                 .child("设置"),
         )
@@ -249,7 +246,7 @@ pub(crate) fn render_settings(
     // --- Build right content pane ---
     let mut content = div()
         .w_full()
-        .max_w(px(780.0))
+        .max_w(crate::views::primitives::rem_px(780.0))
         .pt_2()
         .pb_8()
         .pr_6()
@@ -281,7 +278,7 @@ pub(crate) fn render_settings(
                 .aria_label("未找到匹配的设置")
                 .w_full()
                 .py_12()
-                .rounded(px(12.0))
+                .rounded(crate::views::primitives::rem_px(12.0))
                 .bg(tokens.surface)
                 .border_1()
                 .border_color(tokens.border)
@@ -293,7 +290,7 @@ pub(crate) fn render_settings(
                 .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(crate::views::primitives::rem_px(13.0))
                         .text_color(tokens.muted)
                         .child("未找到匹配的设置"),
                 ),
@@ -306,8 +303,9 @@ pub(crate) fn render_settings(
         .h_full()
         .min_w_0()
         .min_h_0()
-        .overflow_y_scroll()
         .test_support()
+        .overflow_y_scrollbar()
+        .id("settings-scroll")
         .child(content);
 
     div()

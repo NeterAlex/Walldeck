@@ -13,7 +13,6 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::div;
-use gpui_kit::px;
 
 use crate::views::settings::SettingsCategory;
 
@@ -28,24 +27,25 @@ impl MainWindow {
         banner: &BannerMessage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = cx.theme();
         let (bg, border, icon) = match banner.kind {
             BannerKind::Error => (
-                gpui_kit::rgba(0xef444422),
-                gpui_kit::rgba(0xef444466),
+                theme.danger.alpha(0.13),
+                theme.danger.alpha(0.40),
                 IconName::TriangleAlert,
             ),
             BannerKind::Warning => (
-                gpui_kit::rgba(0xf59e0b22),
-                gpui_kit::rgba(0xf59e0b66),
+                theme.warning.alpha(0.13),
+                theme.warning.alpha(0.40),
                 IconName::TriangleAlert,
             ),
             BannerKind::Info => (
-                gpui_kit::rgba(0x3b82f622),
-                gpui_kit::rgba(0x3b82f666),
+                theme.info.alpha(0.13),
+                theme.info.alpha(0.40),
                 IconName::Info,
             ),
         };
-        let fg = cx.theme().foreground;
+        let fg = theme.foreground;
         let mut actions = div().flex().flex_row().items_center().gap_2();
         if banner.show_network_actions {
             actions = actions
@@ -98,7 +98,7 @@ impl MainWindow {
             .mb_3()
             .px_3()
             .py_2()
-            .rounded(px(8.0))
+            .rounded(crate::views::primitives::rem_px(8.0))
             .bg(bg)
             .border_1()
             .border_color(border)

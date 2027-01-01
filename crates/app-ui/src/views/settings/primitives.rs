@@ -2,7 +2,7 @@ use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
 use crate::theme::FluentTokens;
@@ -62,8 +62,8 @@ pub(super) fn push_section_if_non_empty(
 
 fn icon_badge(icon_path: &'static str, tokens: FluentTokens) -> AnyElement {
     div()
-        .size(px(28.0))
-        .rounded(px(8.0))
+        .size(crate::views::primitives::rem_px(28.0))
+        .rounded(crate::views::primitives::rem_px(8.0))
         .bg(tokens.segment_track)
         .flex()
         .flex_none()
@@ -114,16 +114,16 @@ pub(super) fn render_row_with_tooltip(
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.0))
+                        .gap(crate::views::primitives::rem_px(2.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(crate::views::primitives::rem_px(13.0))
                                 .text_color(tokens.text)
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(crate::views::primitives::rem_px(11.5))
                                 .text_color(tokens.muted)
                                 .truncate()
                                 .child(subtitle),
@@ -147,17 +147,17 @@ pub(super) fn render_row(
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(px(2.0))
+        .gap(crate::views::primitives::rem_px(2.0))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(crate::views::primitives::rem_px(13.0))
                 .text_color(tokens.text)
                 .child(title),
         );
     if !subtitle.is_empty() {
         text_col = text_col.child(
             div()
-                .text_size(px(11.5))
+                .text_size(crate::views::primitives::rem_px(11.5))
                 .text_color(tokens.muted)
                 .truncate()
                 .child(subtitle),
@@ -202,17 +202,17 @@ pub(super) fn render_stacked_row(
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(px(2.0))
+        .gap(crate::views::primitives::rem_px(2.0))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(crate::views::primitives::rem_px(13.0))
                 .text_color(tokens.text)
                 .child(title),
         );
     if !subtitle.is_empty() {
         text_col = text_col.child(
             div()
-                .text_size(px(11.5))
+                .text_size(crate::views::primitives::rem_px(11.5))
                 .text_color(tokens.muted)
                 .truncate()
                 .child(subtitle),
@@ -249,7 +249,12 @@ pub(super) fn render_stacked_row(
         .flex_col()
         .gap_2()
         .child(header)
-        .child(div().pl(px(40.0)).w_full().child(body))
+        .child(
+            div()
+                .pl(crate::views::primitives::rem_px(40.0))
+                .w_full()
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -261,7 +266,7 @@ pub(super) fn render_section_card_with_action(
 ) -> AnyElement {
     let mut card = div()
         .w_full()
-        .rounded(px(12.0))
+        .rounded(crate::views::primitives::rem_px(12.0))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border)
@@ -286,7 +291,7 @@ pub(super) fn render_section_card_with_action(
         .justify_between()
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(crate::views::primitives::rem_px(12.0))
                 .text_color(tokens.muted)
                 .child(title),
         );
@@ -298,7 +303,7 @@ pub(super) fn render_section_card_with_action(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(crate::views::primitives::rem_px(6.0))
         .child(heading)
         .child(card)
         .into_any_element()
@@ -317,9 +322,9 @@ pub(super) fn render_segmented_item(
         .test_support()
         .aria_label(label)
         .tab_index(0)
-        .h(px(26.0))
-        .px(px(11.0))
-        .rounded(px(7.0))
+        .h(crate::views::primitives::rem_px(26.0))
+        .px(crate::views::primitives::rem_px(11.0))
+        .rounded(crate::views::primitives::rem_px(7.0))
         .bg(if active {
             tokens.segment_active
         } else {
@@ -335,7 +340,7 @@ pub(super) fn render_segmented_item(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .text_size(crate::views::primitives::rem_px(12.0))
         .text_color(if active { tokens.text } else { tokens.muted })
         .on_click(on_click)
         .child(label)
@@ -344,14 +349,14 @@ pub(super) fn render_segmented_item(
 
 pub(super) fn render_segmented_track(items: Vec<AnyElement>, tokens: FluentTokens) -> AnyElement {
     let mut track = div()
-        .p(px(3.0))
-        .rounded(px(9.0))
+        .p(crate::views::primitives::rem_px(3.0))
+        .rounded(crate::views::primitives::rem_px(9.0))
         .bg(tokens.segment_track)
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(2.0));
+        .gap(crate::views::primitives::rem_px(2.0));
     for item in items {
         track = track.child(item);
     }
