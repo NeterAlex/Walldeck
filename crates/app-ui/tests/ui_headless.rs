@@ -1773,11 +1773,7 @@ async fn animations_respect_reduce_motion_and_preserve_overlay_a11y(cx: &mut Tes
         // Preview overlay keeps Role::Dialog and active focus trap.
         window.click("card-bing:a1", cx);
         window.render_frame(cx);
-        assert_eq!(
-            window.find("preview-overlay-host").role(),
-            Some(Role::Dialog)
-        );
-        assert!(window.try_find("preview-overlay").is_some());
+        assert_eq!(window.find("preview-overlay").role(), Some(Role::Dialog));
         let preview_trap = gpui_kit::base::active_focus_trap(window, cx);
         assert!(preview_trap.is_some());
 
@@ -1785,10 +1781,9 @@ async fn animations_respect_reduce_motion_and_preserve_overlay_a11y(cx: &mut Tes
         window.click("preview-apply-btn", cx);
         window.render_frame(cx);
         assert_eq!(
-            window.find("monitor-picker-overlay-host").role(),
+            window.find("monitor-picker-overlay").role(),
             Some(Role::Dialog)
         );
-        assert!(window.try_find("monitor-picker-overlay").is_some());
         assert!(gpui_kit::base::active_focus_trap(window, cx).is_some());
 
         // Escape dismisses immediately with no lingering exit phase.
