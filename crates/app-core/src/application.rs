@@ -7,8 +7,8 @@ use std::time::Instant;
 use app_domain::{
     AppConfig, AppError, AppPaths, AppState, ConfigRepository, FeedSource, HistoryRecord,
     LockScreenOutcome, MonitorInfo, RotationSource, StateRepository, SystemActions, ThemeTone,
-    WallpaperEntry, WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget,
-    current_year_month, now_epoch_secs,
+    WallpaperEntry, WallpaperFitMode, WallpaperPlatform, WallpaperTarget, current_year_month,
+    now_epoch_secs,
 };
 
 use crate::cache::{
@@ -881,16 +881,7 @@ impl ApplicationService {
         path: &Path,
         fit: WallpaperFitMode,
     ) -> Result<(), AppError> {
-        self.platform.apply_wallpaper(
-            target,
-            path,
-            match fit {
-                WallpaperFitMode::Fill => WallpaperFit::Fill,
-                WallpaperFitMode::Fit => WallpaperFit::Fit,
-                WallpaperFitMode::Center => WallpaperFit::Center,
-                WallpaperFitMode::Span => WallpaperFit::Span,
-            },
-        )
+        self.platform.apply_wallpaper(target, path, fit)
     }
 
     pub fn apply_lock_screen(&self, src: &Path) -> Result<LockScreenOutcome, AppError> {
@@ -1235,7 +1226,7 @@ mod tests {
     struct FakePlatform {
         fullscreen: Mutex<bool>,
         fail_apply: Mutex<bool>,
-        applied: Mutex<Vec<(WallpaperTarget, PathBuf, WallpaperFit)>>,
+        applied: Mutex<Vec<(WallpaperTarget, PathBuf, WallpaperFitMode)>>,
     }
 
     impl Default for FakePlatform {
@@ -1269,7 +1260,7 @@ mod tests {
             &self,
             target: WallpaperTarget,
             path: &Path,
-            fit: WallpaperFit,
+            fit: WallpaperFitMode,
         ) -> Result<(), AppError> {
             if *self.fail_apply.lock().unwrap() {
                 return Err(AppError::Platform("apply failed".into()));

@@ -45,16 +45,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn sanitize(&mut self) {
-        while self.history.len() > super::MAX_HISTORY_LEN {
-            self.history.pop_back();
-        }
-        self.history_cursor = self.history_cursor.and_then(|index| {
-            if self.history.is_empty() {
-                None
-            } else {
-                Some(index.min(self.history.len() - 1))
-            }
-        });
+        self.history.truncate(super::MAX_HISTORY_LEN);
+        self.history_cursor = self
+            .history_cursor
+            .and_then(|index| self.history.len().checked_sub(1).map(|max| index.min(max)));
         self.recent_searches.truncate(super::MAX_RECENT_SEARCHES);
     }
 
@@ -170,24 +164,28 @@ impl AppState {
         self.prev_history_index().is_some()
     }
 
-    pub fn step_prev(&mut self) -> Option<HistoryRecord> {
-        let next_index = self.prev_history_index()?;
+    fn step_to(&mut self, next_index: usize) -> Option<HistoryRecord> {
         let record = self.history.get(next_index)?.clone();
         self.history_cursor = Some(next_index);
         self.current = Some(record.clone());
         Some(record)
+    }
+
+    pub fn step_prev(&mut self) -> Option<HistoryRecord> {
+        let next_index = self.prev_history_index()?;
+        self.step_to(next_index)
     }
 
     pub fn step_next(&mut self) -> Option<HistoryRecord> {
         let next_index = self.history_cursor?.checked_sub(1)?;
-        let record = self.history.get(next_index)?.clone();
-        self.history_cursor = Some(next_index);
-        self.current = Some(record.clone());
-        Some(record)
+        self.step_to(next_index)
     }
 
     pub fn protected_paths(&self) -> HashSet<PathBuf> {
-        let mut paths = HashSet::new();
+        let capacity = self.favorites.len()
+            + usize::from(self.current.is_some())
+            + usize::from(self.lock_screen.is_some());
+        let mut paths = HashSet::with_capacity(capacity);
         for favorite in &self.favorites {
             if let Some(path) = &favorite.local_path {
                 paths.insert(path.clone());

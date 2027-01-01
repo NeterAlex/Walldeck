@@ -1,76 +1,48 @@
-use std::fs;
 use std::path::PathBuf;
 
 use app_domain::{AppError, AppState};
 
-use crate::atomic::{atomic_write, backup_corrupted_file};
+use crate::file_store::AtomicFileStore;
 
 #[derive(Debug, Clone)]
 pub struct FileStateRepository {
-    path: PathBuf,
-    read_only_degraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    store: AtomicFileStore,
 }
 
 impl FileStateRepository {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            path,
-            read_only_degraded: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            store: AtomicFileStore::new(
+                path,
+                "state.json",
+                "状态文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查权限后重启",
+            ),
         }
     }
 }
 
 impl app_domain::StateRepository for FileStateRepository {
     fn load(&self) -> AppState {
-        match fs::read_to_string(&self.path) {
-            Ok(raw) => match serde_json::from_str::<AppState>(&raw) {
-                Ok(mut state) => {
-                    self.read_only_degraded
-                        .store(false, std::sync::atomic::Ordering::Release);
-                    state.sanitize();
-                    state
-                }
-                Err(error) => {
-                    tracing::warn!(path = %self.path.display(), %error, "invalid state.json; backing up and starting empty");
-                    backup_corrupted_file(&self.path);
-                    AppState::default()
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppState::default(),
-            Err(error) => {
-                self.read_only_degraded
-                    .store(true, std::sync::atomic::Ordering::Release);
-                tracing::error!(path = %self.path.display(), %error, "failed to read state.json; entering read-only protection mode");
-                AppState::default()
-            }
-        }
+        self.store.load(
+            |raw| serde_json::from_slice::<AppState>(raw),
+            AppState::sanitize,
+        )
     }
 
     fn save(&self, state: &AppState) -> Result<(), AppError> {
-        if self
-            .read_only_degraded
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(AppError::Store(
-                "状态文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查权限后重启"
-                    .to_string(),
-            ));
-        }
-        let bytes =
-            serde_json::to_vec_pretty(state).map_err(|error| AppError::Store(error.to_string()))?;
-        atomic_write(&self.path, &bytes).map_err(|error| AppError::Store(error.to_string()))?;
-        Ok(())
+        self.store.save(|writer| {
+            serde_json::to_writer_pretty(writer, state).map_err(std::io::Error::other)
+        })
     }
 
     fn is_read_only_degraded(&self) -> bool {
-        self.read_only_degraded
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.store.is_read_only_degraded()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::fs;
 
     use app_domain::{MAX_HISTORY_LEN, StateRepository as _, WallpaperEntry};
 
@@ -118,13 +90,7 @@ mod tests {
 
     #[test]
     fn state_roundtrips_and_recovers_from_corruption() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir()
-            .join(format!("walldeck_state_{nanos}"))
-            .join("state.json");
+        let path = crate::atomic::unique_temp_path("state").join("state.json");
         let repository = FileStateRepository::new(path.clone());
         let mut state = AppState::default();
         state.toggle_favorite(sample("1"));
@@ -141,13 +107,7 @@ mod tests {
 
     #[test]
     fn loads_legacy_state_without_phase2_optional_fields() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir()
-            .join(format!("walldeck_state_legacy_{nanos}"))
-            .join("state.json");
+        let path = crate::atomic::unique_temp_path("state_legacy").join("state.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let legacy = r#"{
   "favorites": [{
@@ -179,15 +139,7 @@ mod tests {
 
     #[test]
     fn read_only_degraded_blocks_save_and_recovers_after_valid_reload() {
-        use app_domain::StateRepository as _;
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir_as_file = std::env::temp_dir()
-            .join(format!("walldeck_state_degraded_{nanos}"))
-            .join("state.json");
+        let dir_as_file = crate::atomic::unique_temp_path("state_degraded").join("state.json");
         fs::create_dir_all(&dir_as_file).unwrap();
         let repo = FileStateRepository::new(dir_as_file.clone());
         assert!(!repo.is_read_only_degraded());

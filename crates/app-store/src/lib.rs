@@ -1,5 +1,6 @@
 mod atomic;
 mod config;
+mod file_store;
 mod logging;
 mod state;
 
