@@ -19,6 +19,7 @@ use super::NavTab;
 use super::NextPreview;
 use super::PrevPreview;
 use super::PreviewState;
+use super::toast::ToastKind;
 
 const PREVIEW_FETCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -62,10 +63,11 @@ impl MainWindow {
         let limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected = snapshot.state.protected_paths();
         let service = self.service.clone();
-        self.set_banner(
-            BannerKind::Info,
+        self.push_toast(
+            ToastKind::Progress,
             format!("正在设置锁屏壁纸：{}…", item.title),
-            false,
+            Some("lock-screen"),
+            cx,
         );
         cx.notify();
 
@@ -111,17 +113,19 @@ impl MainWindow {
                             format!("已设为锁屏壁纸：{}", item.title)
                         };
                         if let Some(err_msg) = persist_err {
+                            view.dismiss_toast("lock-screen", cx);
                             view.set_banner(
                                 BannerKind::Warning,
                                 format!("{base_text}，但记录保存失败：{err_msg}"),
                                 false,
                             );
                         } else {
-                            view.set_banner(BannerKind::Info, base_text, false);
+                            view.push_toast(ToastKind::Success, base_text, Some("lock-screen"), cx);
                         }
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "failed to set lock screen wallpaper");
+                        view.dismiss_toast("lock-screen", cx);
                         view.set_banner(
                             BannerKind::Error,
                             err.user_message(),
@@ -449,10 +453,11 @@ impl MainWindow {
             WallpaperTarget::Span => "跨屏拼接".to_string(),
             WallpaperTarget::Monitor(id) => format!("显示器 {id}"),
         };
-        self.set_banner(
-            BannerKind::Info,
+        self.push_toast(
+            ToastKind::Progress,
             format!("正在下载并应用：{}…", item.title),
-            false,
+            Some("apply-wallpaper"),
+            cx,
         );
         cx.notify();
 
@@ -496,6 +501,7 @@ impl MainWindow {
                         view.cache_stats = stats;
                         if view.apply_seq.load(Ordering::Acquire) == seq {
                             if let Some(err_msg) = persist_err {
+                                view.dismiss_toast("apply-wallpaper", cx);
                                 view.set_banner(
                                     BannerKind::Warning,
                                     format!(
@@ -505,10 +511,11 @@ impl MainWindow {
                                     false,
                                 );
                             } else {
-                                view.set_banner(
-                                    BannerKind::Info,
+                                view.push_toast(
+                                    ToastKind::Success,
                                     format!("已应用壁纸：{}", item.title),
-                                    false,
+                                    Some("apply-wallpaper"),
+                                    cx,
                                 );
                             }
                         }
@@ -516,6 +523,7 @@ impl MainWindow {
                     Err(err) => {
                         tracing::error!(error = %err, "failed to apply wallpaper");
                         if view.apply_seq.load(Ordering::Acquire) == seq {
+                            view.dismiss_toast("apply-wallpaper", cx);
                             view.set_banner(
                                 BannerKind::Error,
                                 err.user_message(),
@@ -546,14 +554,15 @@ impl MainWindow {
                 return;
             }
         };
-        self.set_banner(
-            BannerKind::Info,
+        self.push_toast(
+            ToastKind::Success,
             if now_fav {
                 format!("已收藏：{}", item.title)
             } else {
                 format!("已取消收藏：{}", item.title)
             },
-            false,
+            Some("favorite"),
+            cx,
         );
         self.notify_controller(AppCommand::SyncTray);
         cx.notify();
@@ -574,7 +583,12 @@ impl MainWindow {
         } else {
             self.notify_controller(AppCommand::SyncTray);
         }
-        self.set_banner(BannerKind::Info, "已拉黑该壁纸，后续将自动跳过", false);
+        self.push_toast(
+            ToastKind::Info,
+            "已拉黑该壁纸，后续将自动跳过",
+            Some("blacklist"),
+            cx,
+        );
         cx.notify();
     }
 }

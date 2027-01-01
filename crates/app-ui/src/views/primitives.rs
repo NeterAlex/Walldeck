@@ -18,7 +18,9 @@ pub(crate) const MOTION_MEDIA_FADE: Duration = Duration::from_millis(180);
 pub(crate) const MOTION_POPOVER_ENTER: Duration = Duration::from_millis(150);
 pub(crate) const MOTION_OVERLAY_ENTER: Duration = Duration::from_millis(180);
 pub(crate) const MOTION_BANNER_ENTER: Duration = Duration::from_millis(160);
-pub(crate) const BANNER_AUTO_DISMISS_DELAY: Duration = Duration::from_secs(4);
+pub(crate) const MOTION_TOAST_ENTER: Duration = Duration::from_millis(180);
+pub(crate) const MOTION_TOAST_EXIT: Duration = Duration::from_millis(160);
+pub(crate) const TOAST_AUTOHIDE_DELAY: Duration = Duration::from_secs(4);
 
 /// Converts a design pixel value (authored against a 16px root rem) into relative `Rems`.
 pub(crate) const fn rem_px(px_val: f32) -> Rems {

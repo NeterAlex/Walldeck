@@ -1832,3 +1832,80 @@ async fn animations_respect_reduce_motion_and_preserve_overlay_a11y(cx: &mut Tes
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[gpui_kit::test]
+async fn transient_feedback_uses_toast_with_replace_and_dismiss(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("toast_feedback");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "t1", "Cloud Harbor", 3840, 2160)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("fav-bing:t1").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+
+        // Favorite confirmation appears as a floating Alert toast, not a layout-shifting banner.
+        window.click("fav-bing:t1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-banner").is_none());
+        let toast = window.find("toast-favorite");
+        assert_eq!(toast.role(), Some(Role::Alert));
+        assert_eq!(toast.label(), Some("已收藏：Cloud Harbor"));
+
+        // Toggling again replaces the keyed toast in-place.
+        window.click("fav-bing:t1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("toast-favorite").label(),
+            Some("已取消收藏：Cloud Harbor")
+        );
+
+        // Dismiss via the close button.
+        window.click("toast-close-favorite", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("toast-favorite").is_none()
+    })
+    .await;
+
+    let _ = std::fs::remove_dir_all(&root);
+}

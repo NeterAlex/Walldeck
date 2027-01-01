@@ -5,6 +5,7 @@ mod config_actions;
 mod feeds;
 mod sidebar;
 mod state;
+mod toast;
 mod topbar;
 
 use std::collections::HashMap;
@@ -383,8 +384,11 @@ pub struct MainWindow {
     cache_stats_seq: u64,
     pub(crate) banner: Option<BannerMessage>,
     pub(super) banner_seq: u64,
-    banner_dismiss_scheduled_seq: u64,
-    banner_auto_dismiss_task: Option<Task<()>>,
+    toast_focus: FocusHandle,
+    toasts: gpui_kit::base::ToastManager<SharedString, toast::ToastItem>,
+    toast_stack_state: gpui_kit::base::ToastStackState,
+    toast_seq: u64,
+    toast_clock_running: bool,
     pub(crate) hovered_card_id: Option<SharedString>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
@@ -573,6 +577,7 @@ impl MainWindow {
         let preview_focus = cx.focus_handle().tab_stop(true);
         let monitor_picker_focus = cx.focus_handle().tab_stop(true);
         let filter_focus = cx.focus_handle();
+        let toast_focus = cx.focus_handle().tab_stop(false);
 
         let cached_flags = service
             .gallery_state_flags_if_changed(0)
@@ -632,8 +637,11 @@ impl MainWindow {
             cache_stats_seq: 0,
             banner: None,
             banner_seq: 0,
-            banner_dismiss_scheduled_seq: 0,
-            banner_auto_dismiss_task: None,
+            toast_focus,
+            toasts: toast::new_toast_manager(),
+            toast_stack_state: gpui_kit::base::ToastStackState::default(),
+            toast_seq: 0,
+            toast_clock_running: false,
             hovered_card_id: None,
             preview: None,
             preview_request_id: 0,
@@ -673,7 +681,6 @@ impl MainWindow {
         show_network_actions: bool,
     ) {
         self.banner_seq = self.banner_seq.wrapping_add(1);
-        self.banner_auto_dismiss_task = None;
         self.banner = Some(BannerMessage {
             kind,
             text: text.into(),
@@ -682,15 +689,16 @@ impl MainWindow {
     }
 
     pub(super) fn clear_banner(&mut self) {
-        self.banner_auto_dismiss_task = None;
         self.banner = None;
     }
 
     pub fn sync_from_shared(&mut self, banner: Option<BannerMessage>, cx: &mut Context<Self>) {
         if let Some(b) = banner {
-            self.banner_seq = self.banner_seq.wrapping_add(1);
-            self.banner_auto_dismiss_task = None;
-            self.banner = Some(b);
+            if b.kind == BannerKind::Info && !b.show_network_actions {
+                self.push_toast(toast::ToastKind::Info, b.text, Some("tray"), cx);
+            } else {
+                self.set_banner(b.kind, b.text, b.show_network_actions);
+            }
         }
         self.refresh_cache_stats(cx);
         cx.notify();
@@ -733,26 +741,6 @@ impl Render for MainWindow {
             if let Some(prev) = self.preview_previous_focus.take() {
                 prev.focus(window, cx);
             }
-        }
-        if let Some(b) = self.banner.as_ref()
-            && b.kind == BannerKind::Info
-            && !b.show_network_actions
-            && !b.text.contains("正在")
-            && self.banner_dismiss_scheduled_seq != self.banner_seq
-        {
-            let seq = self.banner_seq;
-            self.banner_dismiss_scheduled_seq = seq;
-            self.banner_auto_dismiss_task = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(crate::views::primitives::BANNER_AUTO_DISMISS_DELAY)
-                    .await;
-                let _ = this.update(cx, |view, cx| {
-                    if view.banner_seq == seq {
-                        view.clear_banner();
-                        cx.notify();
-                    }
-                });
-            }));
         }
         self.refresh_gallery_flags();
         let config = self.config_snapshot();
@@ -898,6 +886,10 @@ impl Render for MainWindow {
                 window,
                 cx,
             ));
+        }
+
+        if let Some(toast_stack) = self.render_toasts(window, tokens, cx) {
+            root = root.child(toast_stack);
         }
 
         root
