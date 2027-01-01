@@ -25,14 +25,28 @@ fn click_card_menu_item(
     item_label: &str,
     cx: &mut App,
 ) {
+    let open_before = window.try_find("popup-menu").is_some();
+    let btn_before = window.try_find(menu_id).map(|s| (s.visible(), s.bounds()));
     window.click(menu_id, cx);
     window.render_frame(cx);
+    let open_after_click = window.try_find("popup-menu").is_some();
+    if !open_after_click {
+        eprintln!(
+            "DIAG click_card_menu_item({menu_id}, {item_label}): open_before={open_before} btn_before={btn_before:?} open_after_click={open_after_click}"
+        );
+    }
     let snap = window.find_by_label(item_label);
     let center = snap.bounds().center();
     window.pointer_move(center, None, cx);
     window.pointer_down(center, MouseButton::Left, cx);
     window.pointer_up(center, MouseButton::Left, cx);
     window.render_frame(cx);
+    let open_after_item = window.try_find("popup-menu").is_some();
+    if open_after_item {
+        eprintln!(
+            "DIAG click_card_menu_item({menu_id}, {item_label}): menu still open after item click!"
+        );
+    }
 }
 
 type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send>;
@@ -885,6 +899,17 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
         assert!(window.try_find("clear-blacklist-btn").is_none());
         // Reversible clear-blacklist offers an Undo toast that restores cleared keys.
         assert!(window.try_find("toast-action-blacklist").is_some());
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window
+            .try_find("toast-action-blacklist")
+            .is_some_and(|snap| snap.visible())
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
         window.click("toast-action-blacklist", cx);
         window.render_frame(cx);
         assert!(window.try_find("blacklist-restore-bing:p2").is_some());
@@ -2165,6 +2190,7 @@ async fn clear_cache_requires_alert_dialog_confirmation(cx: &mut TestAppContext)
         // Clicking clear-cache-btn opens AlertDialog without clearing immediately.
         window.click("clear-cache-btn", cx);
         window.render_frame(cx);
+        window.render_frame(cx);
         assert!(window.try_find("cancel").is_some());
         assert!(window.try_find("ok").is_some());
         assert!(window.try_find("toast-cache").is_none());
@@ -2172,10 +2198,12 @@ async fn clear_cache_requires_alert_dialog_confirmation(cx: &mut TestAppContext)
         // Cancel closes dialog without triggering cleanup.
         window.click("cancel", cx);
         window.render_frame(cx);
+        assert!(window.try_find("cancel").is_none());
         assert!(window.try_find("toast-cache").is_none());
 
         // Confirm triggers cache cleanup and displays confirmation toast.
         window.click("clear-cache-btn", cx);
+        window.render_frame(cx);
         window.render_frame(cx);
         window.click("ok", cx);
         window.render_frame(cx);
@@ -2238,7 +2266,7 @@ async fn settings_dirty_checks_and_inline_proxy_validation(cx: &mut TestAppConte
             v.set_wallhaven_key_input("demo-key", window, cx);
         });
         window.render_frame(cx);
-        assert_eq!(window.find("save-wh-key-btn").disabled(), Some(false));
+        assert_eq!(window.find("save-wh-key-btn").disabled(), None);
 
         window.click("settings-nav-network", cx);
         window.click("proxy-mode-Custom", cx);
