@@ -5,8 +5,9 @@ use app_domain::{
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
-    rgba, transparent_black,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgba,
+    transparent_black,
 };
 
 use crate::theme::FluentTokens;

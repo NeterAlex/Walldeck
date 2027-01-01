@@ -3,9 +3,9 @@ use std::time::Duration;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _,
-    MouseButton, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rems, transparent_black,
+    AnyElement, AnyView, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, MouseButton,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, rems, transparent_black,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
