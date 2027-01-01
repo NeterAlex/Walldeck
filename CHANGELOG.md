@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/NeterAlex/Walldeck/compare/v0.9.0...v0.10.0) (2027-01-01)
+
+
+### ✨ 新功能
+
+* **ui:** UI UX Pro Max 2.x accessibility, contrast, and interaction polish ([#33](https://github.com/NeterAlex/Walldeck/issues/33)) ([66c3c99](https://github.com/NeterAlex/Walldeck/commit/66c3c9929451a785e0bb71fb485a926efa711d85))
+* **ui:** UI/UX Pro Max 2.0 and GPUI-kit polish pass ([#35](https://github.com/NeterAlex/Walldeck/issues/35)) ([bbdb4ec](https://github.com/NeterAlex/Walldeck/commit/bbdb4eccc9692cf0876b544375a8bd4fb316c020))
+
 ## [0.9.0](https://github.com/NeterAlex/Walldeck/compare/v0.8.2...v0.9.0) (2027-01-01)
 
 
