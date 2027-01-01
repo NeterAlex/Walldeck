@@ -1797,7 +1797,18 @@ async fn animations_respect_reduce_motion_and_preserve_overlay_a11y(cx: &mut Tes
         assert!(window.try_find("preview-overlay").is_none());
         assert!(gpui_kit::base::active_focus_trap(window, cx).is_none());
 
-        // Filter popover keeps Role::Dialog and closes immediately on Escape.
+        // Archive picker keeps Role::Dialog and closes immediately on Escape.
+        window.click("archive-year-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("archive-picker-popover").role(),
+            Some(Role::Dialog)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("archive-picker-popover").is_none());
+
+        // Filter popover and search suggestions keep Role::Dialog and close on Escape.
         window.click("tab-wallhaven", cx);
         window.render_frame(cx);
         window.click("toolbar-filter-btn", cx);
@@ -1809,6 +1820,16 @@ async fn animations_respect_reduce_motion_and_preserve_overlay_a11y(cx: &mut Tes
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("filter-popover-panel").is_none());
+
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("search-suggest-panel").role(),
+            Some(Role::Dialog)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("search-suggest-panel").is_none());
 
         // Trigger status banner via missing Pexels API key and verify Role::Status.
         window.click("tab-pexels", cx);
@@ -1891,13 +1912,29 @@ async fn transient_feedback_uses_toast_with_replace_and_dismiss(cx: &mut TestApp
             Some("已取消收藏：Cloud Harbor")
         );
 
-        // Dismiss via the close button.
+        // Hover before dismissing the final toast to guard against sticky hover state.
+        window.hover("toast-favorite", cx);
+        window.render_frame(cx);
         window.click("toast-close-favorite", cx);
         window.render_frame(cx);
     })
     .unwrap();
 
     cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("toast-favorite").is_none()
+    })
+    .await;
+
+    // Subsequent toast triggered away from the bottom-right corner must still auto-hide.
+    cx.update_window(handle, |_, window, cx| {
+        window.hover("fav-bing:t1", cx);
+        window.click("fav-bing:t1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("toast-favorite").is_some());
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(6), |window, _| {
         window.try_find("toast-favorite").is_none()
     })
     .await;

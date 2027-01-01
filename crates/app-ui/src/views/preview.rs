@@ -296,7 +296,7 @@ pub(crate) fn render_preview_overlay(
                             u8::from(preview.resolved_original.is_some())
                         )),
                         Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
-                        |el, delta| el.opacity(0.2 + 0.8 * delta),
+                        |el, delta| el.opacity(0.5 + 0.5 * delta),
                     ),
             )
             .into_any_element()

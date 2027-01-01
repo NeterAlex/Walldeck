@@ -169,6 +169,7 @@ wallhaven_sorting = "hot"
         assert_eq!(loaded.wallhaven_sorting, WallhavenSorting::Hot);
         assert_eq!(loaded.theme_mode, ThemeMode::System);
         assert_eq!(loaded.backdrop_mode, WindowBackdropMode::None);
+        assert_eq!(loaded.motion_mode, app_domain::MotionMode::System);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

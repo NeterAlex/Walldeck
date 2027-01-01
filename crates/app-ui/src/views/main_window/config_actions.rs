@@ -100,6 +100,7 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Wallhaven);
+        self.clear_banner();
         self.push_toast(
             ToastKind::Success,
             "Wallhaven API Key 已保存",
@@ -116,6 +117,7 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Pexels);
+        self.clear_banner();
         self.push_toast(
             ToastKind::Success,
             "Pexels API Key 已保存",
@@ -132,6 +134,7 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Unsplash);
+        self.clear_banner();
         self.push_toast(
             ToastKind::Success,
             "Unsplash Access Key 已保存",
@@ -340,6 +343,7 @@ impl MainWindow {
                 match result {
                     Ok(()) => {
                         view.invalidate_tab_pages(NavTab::Local);
+                        view.clear_banner();
                         view.push_toast(
                             ToastKind::Success,
                             format!("已添加本地图库目录：{raw}"),
@@ -415,6 +419,7 @@ impl MainWindow {
             Ok(_) => {
                 self.proxy_mode_selection = ProxyMode::Custom;
                 self.notify_controller(AppCommand::ConfigChanged);
+                self.clear_banner();
                 self.push_toast(
                     ToastKind::Success,
                     "代理设置已保存并立即生效",
@@ -458,6 +463,7 @@ impl MainWindow {
                 if !self.update_config(|c| c.autostart = enabled, cx) {
                     return;
                 }
+                self.clear_banner();
                 self.push_toast(
                     ToastKind::Success,
                     if enabled {

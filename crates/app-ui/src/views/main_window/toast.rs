@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui_kit::base::animation::EffectTransition;
 use gpui_kit::base::{
     Button as BaseButton, Toast, ToastManager, ToastMotion, ToastOptions, ToastStack,
-    ToastTransitionStatus,
+    ToastStackState, ToastTransitionStatus,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -18,7 +18,7 @@ use crate::views::primitives::{
     MOTION_TOAST_ENTER, MOTION_TOAST_EXIT, TOAST_AUTOHIDE_DELAY, popover_card, rem_px, rem_scale,
 };
 
-use super::MainWindow;
+use super::{MainWindow, ui_tooltip};
 
 const TOAST_MAX_VISIBLE: usize = 4;
 const TOAST_ADVANCE_INTERVAL: Duration = Duration::from_millis(50);
@@ -104,6 +104,11 @@ impl MainWindow {
         let now = cx.background_executor().now();
         let paused = self.toast_stack_state.is_expanded();
         let changes = self.toasts.advance(now, paused);
+        if self.toasts.is_empty() {
+            // Reset transient hover/focus state once ToastStack unmounts so the next
+            // toast never spawns expanded with its auto-hide countdown stuck paused.
+            self.toast_stack_state = ToastStackState::default();
+        }
         if changes.changed {
             cx.notify();
         }
@@ -170,6 +175,7 @@ impl MainWindow {
             let id_for_mid = id.clone();
             let close_btn = BaseButton::new(SharedString::from(format!("toast-close-{id}")))
                 .accessibility_label("关闭通知")
+                .tooltip(ui_tooltip("关闭通知"))
                 .flex_none()
                 .size(rem_px(22.0))
                 .rounded(rem_px(6.0))
@@ -187,6 +193,7 @@ impl MainWindow {
             let card = popover_card(tokens)
                 .relative()
                 .w_full()
+                .overflow_hidden()
                 .px(rem_px(12.0))
                 .py(rem_px(10.0))
                 .occlude()
