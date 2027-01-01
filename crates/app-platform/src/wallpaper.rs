@@ -7,9 +7,7 @@ use windows::Win32::Foundation::{LPARAM, RECT, RPC_E_DISCONNECTED, TRUE};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL, DWPOS_FIT, DWPOS_SPAN, DesktopWallpaper,
     IDesktopWallpaper, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -234,14 +232,12 @@ fn probe_monitors_sta(
                 continue;
             }
         };
-        let id = id_pwstr.to_string_lossy();
-        if id.is_empty() {
+        if id_pwstr.0.is_null() {
             filtered_ghost_count += 1;
             continue;
         }
-        let id_w = to_wide(&id);
-        // SAFETY: `id_w` is NUL-terminated and valid for the duration of the call.
-        let rect = match unsafe { dw.GetMonitorRECT(PCWSTR(id_w.as_ptr())) } {
+        // SAFETY: `id_pwstr.0` is non-null and points to a NUL-terminated UTF-16 buffer owned by `id_pwstr`.
+        let rect = match unsafe { dw.GetMonitorRECT(PCWSTR(id_pwstr.0.as_ptr().cast_const())) } {
             Ok(r) => r,
             Err(err) => {
                 // Disconnected / ghost monitor entries fail GetMonitorRECT.
@@ -251,6 +247,11 @@ fn probe_monitors_sta(
             }
         };
         if rect.right <= rect.left || rect.bottom <= rect.top {
+            filtered_ghost_count += 1;
+            continue;
+        }
+        let id = id_pwstr.to_string_lossy();
+        if id.is_empty() {
             filtered_ghost_count += 1;
             continue;
         }
@@ -332,18 +333,34 @@ fn set_wallpaper_once(
     unsafe { dw.SetPosition(pos) }
 }
 
-fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), PlatformError>>) {
-    // SAFETY: Initializes STA COM on this dedicated worker thread.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if hr.is_err() {
-        let _ = init_tx.send(Err(PlatformError::Win32 {
-            context: "CoInitializeEx(COINIT_APARTMENTTHREADED)",
-            message: format!("HRESULT 0x{:08X}", hr.0),
-        }));
-        return;
+fn run_with_reconnect<T>(
+    dw: &mut IDesktopWallpaper,
+    mut op: impl FnMut(&IDesktopWallpaper) -> Result<T, (&'static str, windows::core::Error)>,
+    retry_ctx: Option<&'static str>,
+) -> Result<T, PlatformError> {
+    match op(dw) {
+        Ok(val) => Ok(val),
+        Err((_, err)) if is_disconnected_err(&err) => {
+            tracing::warn!(
+                "IDesktopWallpaper proxy disconnected; reconnecting after Explorer restart"
+            );
+            *dw = create_desktop_wallpaper()
+                .map_err(|e| win32_err("CoCreateInstance(IDesktopWallpaper reconnect)", e))?;
+            op(dw).map_err(|(ctx, e)| win32_err(retry_ctx.unwrap_or(ctx), e))
+        }
+        Err((ctx, err)) => Err(win32_err(ctx, err)),
     }
+}
+
+fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), PlatformError>>) {
     // Declared strictly before `dw` so `dw` drops before `CoUninitialize()`.
-    let _com_guard = ComApartmentGuard;
+    let _com_guard = match ComApartmentGuard::init_sta("CoInitializeEx(COINIT_APARTMENTTHREADED)") {
+        Ok(guard) => guard,
+        Err(err) => {
+            let _ = init_tx.send(Err(err));
+            return;
+        }
+    };
 
     let mut dw = match create_desktop_wallpaper() {
         Ok(dw) => dw,
@@ -355,25 +372,10 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
 
     let _ = init_tx.send(Ok(()));
 
-    let reconnect = |dw: &mut IDesktopWallpaper| -> Result<(), PlatformError> {
-        tracing::warn!("IDesktopWallpaper proxy disconnected; reconnecting after Explorer restart");
-        *dw = create_desktop_wallpaper()
-            .map_err(|e| win32_err("CoCreateInstance(IDesktopWallpaper reconnect)", e))?;
-        Ok(())
-    };
-
     while let Ok(req) = rx.recv() {
         match req {
             StaRequest::ProbeMonitors { reply } => {
-                let res = match probe_monitors_sta(&dw) {
-                    Ok(report) => Ok(report),
-                    Err((_, err)) if is_disconnected_err(&err) => {
-                        reconnect(&mut dw).and_then(|()| {
-                            probe_monitors_sta(&dw).map_err(|(ctx, e)| win32_err(ctx, e))
-                        })
-                    }
-                    Err((ctx, err)) => Err(win32_err(ctx, err)),
-                };
+                let res = run_with_reconnect(&mut dw, probe_monitors_sta, None);
                 let _ = reply.send(res);
             }
             StaRequest::SetWallpaper {
@@ -382,14 +384,14 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
                 fit,
                 reply,
             } => {
-                let res = match set_wallpaper_once(&dw, &target, &path, fit) {
-                    Ok(()) => Ok(()),
-                    Err(err) if is_disconnected_err(&err) => reconnect(&mut dw).and_then(|()| {
-                        set_wallpaper_once(&dw, &target, &path, fit)
-                            .map_err(|e| win32_err("IDesktopWallpaper::SetWallpaper(retry)", e))
-                    }),
-                    Err(err) => Err(win32_err("IDesktopWallpaper::SetWallpaper", err)),
-                };
+                let res = run_with_reconnect(
+                    &mut dw,
+                    |dw| {
+                        set_wallpaper_once(dw, &target, &path, fit)
+                            .map_err(|e| ("IDesktopWallpaper::SetWallpaper", e))
+                    },
+                    Some("IDesktopWallpaper::SetWallpaper(retry)"),
+                );
                 let _ = reply.send(res);
             }
             StaRequest::GetWallpaper { monitor_id, reply } => {
@@ -404,14 +406,11 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
                     let s = guard.to_string_lossy();
                     Ok((!s.is_empty()).then(|| PathBuf::from(s)))
                 };
-                let res = match get_once(&dw) {
-                    Ok(path) => Ok(path),
-                    Err(err) if is_disconnected_err(&err) => reconnect(&mut dw).and_then(|()| {
-                        get_once(&dw)
-                            .map_err(|e| win32_err("IDesktopWallpaper::GetWallpaper(retry)", e))
-                    }),
-                    Err(err) => Err(win32_err("IDesktopWallpaper::GetWallpaper", err)),
-                };
+                let res = run_with_reconnect(
+                    &mut dw,
+                    |dw| get_once(dw).map_err(|e| ("IDesktopWallpaper::GetWallpaper", e)),
+                    Some("IDesktopWallpaper::GetWallpaper(retry)"),
+                );
                 let _ = reply.send(res);
             }
             StaRequest::Shutdown => break,

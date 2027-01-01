@@ -4,7 +4,7 @@ use windows::Win32::Foundation::{GetLastError, HWND, NO_ERROR, SetLastError};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,6 +34,42 @@ impl BackdropKind {
     }
 }
 
+fn set_dwm_attr<T>(
+    hwnd_raw: isize,
+    attr: DWMWINDOWATTRIBUTE,
+    value: &T,
+    context: &'static str,
+) -> Result<HWND, PlatformError> {
+    if hwnd_raw == 0 {
+        return Err(PlatformError::InvalidWindowHandle);
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    // SAFETY: `hwnd` is non-null and `value` points to an initialized `T` matching `size_of::<T>()`.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attr,
+            (value as *const T).cast(),
+            size_of::<T>() as u32,
+        )
+    }
+    .map_err(|err| win32_err(context, err))?;
+    Ok(hwnd)
+}
+
+fn window_long_checked(label: &'static str, op: impl FnOnce() -> i32) -> Option<i32> {
+    // SAFETY: Clears calling thread's last-error state immediately before a `Get/SetWindowLongW` call.
+    unsafe { SetLastError(NO_ERROR) };
+    let value = op();
+    // SAFETY: Reads calling thread's last-error state immediately after the call.
+    let err = unsafe { GetLastError() };
+    if value == 0 && err != NO_ERROR {
+        tracing::warn!(code = err.0, "{label} failed");
+        return None;
+    }
+    Some(value)
+}
+
 /// Applies a Windows 11 system backdrop via `DwmExtendFrameIntoClientArea` and
 /// `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`.
 ///
@@ -41,21 +77,13 @@ impl BackdropKind {
 /// duplicate caption buttons (`— □ ×`) behind our custom client-side controls, and
 /// restores `WS_SYSMENU` when switching back to `BackdropKind::None`.
 pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), PlatformError> {
-    if hwnd_raw == 0 {
-        return Err(PlatformError::InvalidWindowHandle);
-    }
-    let hwnd = HWND(hwnd_raw as *mut c_void);
     let value = kind.to_win32();
-    // SAFETY: `hwnd` is non-null and `&value` points to a valid `DWM_SYSTEMBACKDROP_TYPE` matching `size_of`.
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&value as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
-        )
-    }
-    .map_err(|err| win32_err("DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)", err))?;
+    let hwnd = set_dwm_attr(
+        hwnd_raw,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+        &value,
+        "DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)",
+    )?;
 
     set_native_caption_buttons_visible(hwnd, kind == BackdropKind::None);
     let margins = if kind == BackdropKind::None {
@@ -81,37 +109,26 @@ pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), 
 
 /// Syncs Windows 11 native title bar dark/light mode with the app theme.
 pub fn set_immersive_dark_mode(hwnd_raw: isize, dark: bool) -> Result<(), PlatformError> {
-    if hwnd_raw == 0 {
-        return Err(PlatformError::InvalidWindowHandle);
-    }
-    let hwnd = HWND(hwnd_raw as *mut c_void);
     let value: i32 = i32::from(dark);
-    // SAFETY: `hwnd` is non-null and `&value` points to a valid `BOOL`-sized `i32` matching `size_of`.
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&value as *const i32).cast(),
-            size_of::<i32>() as u32,
-        )
-    }
-    .map_err(|err| win32_err("DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)", err))
+    set_dwm_attr(
+        hwnd_raw,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &value,
+        "DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)",
+    )?;
+    Ok(())
 }
 
 /// Toggles `WS_SYSMENU` while keeping `WS_CAPTION` so Win11 retains rounded corners,
 /// native shadow, and snap behaviors without drawing ghost caption buttons behind
 /// transparent backdrop surfaces.
 fn set_native_caption_buttons_visible(hwnd: HWND, visible: bool) {
-    // SAFETY: Clears thread error state and reads window style bits for the valid non-null `hwnd`.
-    let (style, get_err) = unsafe {
-        SetLastError(NO_ERROR);
-        let style = GetWindowLongW(hwnd, GWL_STYLE);
-        (style, GetLastError())
-    };
-    if style == 0 && get_err != NO_ERROR {
-        tracing::warn!(code = get_err.0, "GetWindowLongW(GWL_STYLE) failed");
+    let Some(style) = window_long_checked("GetWindowLongW(GWL_STYLE)", || {
+        // SAFETY: Reads window style bits for the valid non-null `hwnd`.
+        unsafe { GetWindowLongW(hwnd, GWL_STYLE) }
+    }) else {
         return;
-    }
+    };
     let sysmenu = WS_SYSMENU.0 as i32;
     let next_style = if visible {
         style | sysmenu
@@ -121,14 +138,12 @@ fn set_native_caption_buttons_visible(hwnd: HWND, visible: bool) {
     if next_style == style {
         return;
     }
-    // SAFETY: Updates `GWL_STYLE` on `hwnd` and forces a non-client frame refresh.
-    let (prev, set_err) = unsafe {
-        SetLastError(NO_ERROR);
-        let prev = SetWindowLongW(hwnd, GWL_STYLE, next_style);
-        (prev, GetLastError())
-    };
-    if prev == 0 && set_err != NO_ERROR {
-        tracing::warn!(code = set_err.0, "SetWindowLongW(GWL_STYLE) failed");
+    if window_long_checked("SetWindowLongW(GWL_STYLE)", || {
+        // SAFETY: Updates `GWL_STYLE` on `hwnd` prior to forcing a non-client frame refresh.
+        unsafe { SetWindowLongW(hwnd, GWL_STYLE, next_style) }
+    })
+    .is_none()
+    {
         return;
     }
     // SAFETY: Triggers frame recalculation without moving, resizing, activating, or reordering `hwnd`.

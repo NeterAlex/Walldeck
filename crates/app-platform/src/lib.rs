@@ -69,7 +69,7 @@ pub use registry::{
 #[cfg(windows)]
 pub use tray::{TrayEvent, TrayHandle, TrayMenuState, hotkey_conflict_labels};
 #[cfg(windows)]
-use util::strip_extended_prefix;
+use util::absolute_clean_path;
 #[cfg(windows)]
 pub use wallpaper::{DesktopWallpaperClient, DesktopWallpaperHost};
 
@@ -107,8 +107,12 @@ fn shell_execute(
 /// Validates an external URL before passing it to the OS handler.
 pub fn validate_external_url(url: &str) -> Result<&str, PlatformError> {
     let trimmed = url.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let has_http_scheme = lower.starts_with("https://") || lower.starts_with("http://");
+    let has_http_scheme = trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        || trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"));
     let has_unsafe_chars = trimmed
         .chars()
         .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>'));
@@ -124,16 +128,15 @@ pub fn validate_external_url(url: &str) -> Result<&str, PlatformError> {
 /// Opens a folder in Windows File Explorer. If `path` is a file, reveals it instead
 /// so executables/scripts are never accidentally launched.
 pub fn open_path_in_explorer(path: &Path) -> Result<(), PlatformError> {
-    if !path.exists() {
+    let Ok(meta) = std::fs::metadata(path) else {
         return Err(PlatformError::FileNotFound(path.display().to_string()));
-    }
-    if path.is_file() {
-        return reveal_file_in_explorer(path);
+    };
+    if meta.is_file() {
+        return reveal_existing_file_in_explorer(path);
     }
     #[cfg(windows)]
     {
-        let abs = std::path::absolute(path)?;
-        let clean = strip_extended_prefix(&abs);
+        let clean = absolute_clean_path(path)?;
         shell_execute(
             windows::core::w!("explore"),
             &clean,
@@ -155,14 +158,17 @@ pub fn reveal_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
     if !path.exists() {
         return Err(PlatformError::FileNotFound(path.display().to_string()));
     }
+    reveal_existing_file_in_explorer(path)
+}
+
+fn reveal_existing_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems};
         use windows::core::PCWSTR;
 
         let _com = util::ensure_com_for_shell();
-        let abs = std::path::absolute(path)?;
-        let clean = strip_extended_prefix(&abs);
+        let clean = absolute_clean_path(path)?;
         let wide = util::to_wide(&clean);
         // SAFETY: `wide` is NUL-terminated and lives across the call; returned PIDL is owned by `PidlGuard`.
         let pidl = util::PidlGuard(unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) });
@@ -178,6 +184,7 @@ pub fn reveal_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
     }
     #[cfg(not(windows))]
     {
+        let _ = path;
         Err(PlatformError::Win32 {
             context: "reveal_file_in_explorer",
             message: "explorer integration is only supported on Windows".to_string(),

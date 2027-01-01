@@ -33,7 +33,7 @@ pub(crate) fn win32_err(context: &'static str, err: windows::core::Error) -> Pla
 /// Strips Windows extended-length verbatim prefixes (`\\?\X:\` and case-insensitive
 /// `\\?\UNC\`) rejected by `StorageFile::GetFileFromPathAsync` and some Shell APIs,
 /// leaving device/volume paths untouched.
-pub fn strip_extended_prefix(path: &Path) -> String {
+pub(crate) fn strip_extended_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if raw
         .get(..8)
@@ -54,6 +54,11 @@ pub fn strip_extended_prefix(path: &Path) -> String {
     raw.into_owned()
 }
 
+pub(crate) fn absolute_clean_path(path: &Path) -> Result<String, PlatformError> {
+    let abs = std::path::absolute(path)?;
+    Ok(strip_extended_prefix(&abs))
+}
+
 pub(crate) struct HandleGuard(pub HANDLE);
 
 impl Drop for HandleGuard {
@@ -68,6 +73,26 @@ impl Drop for HandleGuard {
 }
 
 pub(crate) struct ComApartmentGuard;
+
+impl ComApartmentGuard {
+    /// Initializes STA COM on the current thread and fails if initialization returns an error HRESULT.
+    pub(crate) fn init_sta(context: &'static str) -> Result<Self, PlatformError> {
+        // SAFETY: Standard per-thread STA COM initialization with null reserved pointer.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr.is_err() {
+            let msg = hr.message();
+            return Err(PlatformError::Win32 {
+                context,
+                message: if msg.is_empty() {
+                    format!("HRESULT 0x{:08X}", hr.0)
+                } else {
+                    msg
+                },
+            });
+        }
+        Ok(Self)
+    }
+}
 
 impl Drop for ComApartmentGuard {
     fn drop(&mut self) {

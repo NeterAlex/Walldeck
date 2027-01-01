@@ -24,7 +24,7 @@ use crate::PlatformError;
 use crate::registry::{
     is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled, set_lock_screen_spotlight,
 };
-use crate::util::{strip_extended_prefix, win32_err};
+use crate::util::{absolute_clean_path, win32_err};
 
 const LOCK_SCREEN_TIMEOUT: Duration = Duration::from_secs(15);
 static LOCK_SCREEN_SERIAL: Mutex<()> = Mutex::new(());
@@ -44,8 +44,7 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
     }
 
     let _serial = LOCK_SCREEN_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let abs_path = std::path::absolute(path)?;
-    let clean_path = strip_extended_prefix(&abs_path);
+    let clean_path = absolute_clean_path(path)?;
 
     let disabled_spotlight = if is_lock_screen_spotlight_enabled() {
         set_lock_screen_spotlight(false)?;
@@ -131,38 +130,56 @@ fn wait_completion(
     }
 }
 
+fn await_winrt<T>(
+    context: &'static str,
+    is_started: impl FnOnce() -> windows::core::Result<bool>,
+    set_completed: impl FnOnce(mpsc::SyncSender<()>) -> windows::core::Result<()>,
+    cancel: impl FnOnce(),
+    get_results: impl FnOnce() -> windows::core::Result<T>,
+) -> Result<T, PlatformError> {
+    if is_started().map_err(|e| win32_err(context, e))? {
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        set_completed(tx).map_err(|e| win32_err(context, e))?;
+        wait_completion(&rx, cancel)?;
+    }
+    get_results().map_err(|e| win32_err(context, e))
+}
+
 fn await_op<T: RuntimeType>(
     op: &IAsyncOperation<T>,
     context: &'static str,
 ) -> Result<T, PlatformError> {
-    if op.Status().map_err(|e| win32_err(context, e))? == AsyncStatus::Started {
-        let (tx, rx) = mpsc::sync_channel::<()>(1);
-        op.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
-            let _ = tx.try_send(());
-            Ok(())
-        }))
-        .map_err(|e| win32_err(context, e))?;
-        wait_completion(&rx, || {
-            let _ = op.Cancel();
-        })?;
-    }
-    op.GetResults().map_err(|e| win32_err(context, e))
-}
-
-fn await_action(action: &IAsyncAction, context: &'static str) -> Result<(), PlatformError> {
-    if action.Status().map_err(|e| win32_err(context, e))? == AsyncStatus::Started {
-        let (tx, rx) = mpsc::sync_channel::<()>(1);
-        action
-            .SetCompleted(&AsyncActionCompletedHandler::new(move |_, _| {
+    await_winrt(
+        context,
+        || op.Status().map(|s| s == AsyncStatus::Started),
+        |tx| {
+            op.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
                 let _ = tx.try_send(());
                 Ok(())
             }))
-            .map_err(|e| win32_err(context, e))?;
-        wait_completion(&rx, || {
+        },
+        || {
+            let _ = op.Cancel();
+        },
+        || op.GetResults(),
+    )
+}
+
+fn await_action(action: &IAsyncAction, context: &'static str) -> Result<(), PlatformError> {
+    await_winrt(
+        context,
+        || action.Status().map(|s| s == AsyncStatus::Started),
+        |tx| {
+            action.SetCompleted(&AsyncActionCompletedHandler::new(move |_, _| {
+                let _ = tx.try_send(());
+                Ok(())
+            }))
+        },
+        || {
             let _ = action.Cancel();
-        })?;
-    }
-    action.GetResults().map_err(|e| win32_err(context, e))
+        },
+        || action.GetResults(),
+    )
 }
 
 fn set_lock_screen_on_mta(path: &str) -> Result<(), PlatformError> {

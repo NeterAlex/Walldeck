@@ -4,22 +4,21 @@ use std::time::Duration;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW};
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 use crate::PlatformError;
-use crate::util::{HandleGuard, to_wide, win32_err};
+use crate::util::{HandleGuard, win32_err};
 
-const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\Walldeck_SingleInstance_Mutex";
-pub(crate) const TRAY_WINDOW_CLASS_NAME: &str = "WalldeckTrayWindowClass";
-const WAKE_UP_MESSAGE_NAME: &str = "Walldeck_WakeUp_Message";
+const SINGLE_INSTANCE_MUTEX_NAME: PCWSTR = w!("Local\\Walldeck_SingleInstance_Mutex");
+pub(crate) const TRAY_WINDOW_CLASS_NAME: PCWSTR = w!("WalldeckTrayWindowClass");
+const WAKE_UP_MESSAGE_NAME: PCWSTR = w!("Walldeck_WakeUp_Message");
 
 const WAKE_FIND_ATTEMPTS: usize = 5;
 const WAKE_FIND_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub(crate) fn registered_wake_message() -> u32 {
-    let name = to_wide(WAKE_UP_MESSAGE_NAME);
-    // SAFETY: `name` is a NUL-terminated UTF-16 buffer valid for the duration of the call.
-    unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
+    // SAFETY: `WAKE_UP_MESSAGE_NAME` is a static NUL-terminated UTF-16 literal.
+    unsafe { RegisterWindowMessageW(WAKE_UP_MESSAGE_NAME) }
 }
 
 /// Holds the session-wide named mutex enforcing single-instance execution per user session.
@@ -34,10 +33,9 @@ impl SingleInstanceGuard {
     /// If another instance is already running, posts the wake-up message to its
     /// hidden tray window and returns `Ok(None)`.
     pub fn acquire() -> Result<Option<Self>, PlatformError> {
-        let name = to_wide(SINGLE_INSTANCE_MUTEX_NAME);
-        // SAFETY: `name` is a NUL-terminated UTF-16 string and no security attributes pointer is passed.
+        // SAFETY: `SINGLE_INSTANCE_MUTEX_NAME` is a static NUL-terminated UTF-16 literal and no security attributes pointer is passed.
         let handle = HandleGuard(
-            unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
+            unsafe { CreateMutexW(None, false, SINGLE_INSTANCE_MUTEX_NAME) }
                 .map_err(|err| win32_err("CreateMutexW", err))?,
         );
         // SAFETY: Reads the calling thread's last-error code immediately after `CreateMutexW`.
@@ -53,7 +51,6 @@ impl SingleInstanceGuard {
 
 /// Sends the custom wake-up message to the running primary instance's tray window.
 fn notify_existing_instance() {
-    let class_w = to_wide(TRAY_WINDOW_CLASS_NAME);
     let wake_msg = registered_wake_message();
     if wake_msg == 0 {
         tracing::warn!(
@@ -64,8 +61,8 @@ fn notify_existing_instance() {
     }
     let mut last_err = None;
     for attempt in 0..WAKE_FIND_ATTEMPTS {
-        // SAFETY: `class_w` is a NUL-terminated UTF-16 buffer valid for the duration of the call.
-        match unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), None) } {
+        // SAFETY: `TRAY_WINDOW_CLASS_NAME` is a static NUL-terminated UTF-16 literal.
+        match unsafe { FindWindowW(TRAY_WINDOW_CLASS_NAME, None) } {
             Ok(hwnd) if !hwnd.is_invalid() => {
                 // SAFETY: Posting a registered message to a discovered HWND is thread-safe.
                 let post_res = unsafe { PostMessageW(Some(hwnd), wake_msg, WPARAM(0), LPARAM(0)) };
