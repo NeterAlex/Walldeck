@@ -44,12 +44,20 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/clock.svg"),
     ),
     (
+        "icons/code.svg",
+        include_bytes!("../../../assets/icons/code.svg"),
+    ),
+    (
         "icons/compass.svg",
         include_bytes!("../../../assets/icons/compass.svg"),
     ),
     (
         "icons/download.svg",
         include_bytes!("../../../assets/icons/download.svg"),
+    ),
+    (
+        "icons/ellipsis.svg",
+        include_bytes!("../../../assets/icons/ellipsis.svg"),
     ),
     (
         "icons/external-link.svg",
@@ -72,6 +80,14 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/folder.svg"),
     ),
     (
+        "icons/globe.svg",
+        include_bytes!("../../../assets/icons/globe.svg"),
+    ),
+    (
+        "icons/hard-drive.svg",
+        include_bytes!("../../../assets/icons/hard-drive.svg"),
+    ),
+    (
         "icons/heart.svg",
         include_bytes!("../../../assets/icons/heart.svg"),
     ),
@@ -86,6 +102,10 @@ const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/info.svg",
         include_bytes!("../../../assets/icons/info.svg"),
+    ),
+    (
+        "icons/keyboard.svg",
+        include_bytes!("../../../assets/icons/keyboard.svg"),
     ),
     (
         "icons/loader.svg",
@@ -106,6 +126,10 @@ const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/moon.svg",
         include_bytes!("../../../assets/icons/moon.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../../../assets/icons/palette.svg"),
     ),
     (
         "icons/panel-left.svg",

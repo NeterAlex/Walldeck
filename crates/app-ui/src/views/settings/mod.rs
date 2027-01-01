@@ -18,7 +18,10 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, ui_tooltip};
-use crate::views::primitives::{focus_ring_visible, rem_px, rem_scale, shortcut_hint_badge};
+use crate::views::primitives::{
+    FONT_BODY_SM_PX, FONT_CAPTION_PX, FONT_PAGE_TITLE_PX, RADIUS_LG_PX, RADIUS_MD_PX, RADIUS_SM_PX,
+    focus_ring_visible, rem_px, rem_scale, shortcut_hint_badge,
+};
 
 use self::primitives::{SettingsQuery, render_section_card_with_action};
 
@@ -75,12 +78,12 @@ impl SettingsCategory {
 
     pub fn icon_path(self) -> &'static str {
         match self {
-            Self::Appearance => "icons/eye.svg",
+            Self::Appearance => "icons/palette.svg",
             Self::Rotation => "icons/clock.svg",
             Self::Sources => "icons/images.svg",
             Self::Local => "icons/folder.svg",
-            Self::Network => "icons/refresh-cw.svg",
-            Self::Storage => "icons/folder-open.svg",
+            Self::Network => "icons/globe.svg",
+            Self::Storage => "icons/hard-drive.svg",
             Self::System => "icons/settings.svg",
             Self::About => "icons/info.svg",
         }
@@ -113,7 +116,7 @@ pub(crate) fn render_settings(
         sections_sources::append_local(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Network {
-        sections_sources::append_network(view, tokens, &query, cx, &mut sections);
+        sections_sources::append_network(view, cfg, tokens, &query, cx, &mut sections);
     }
     if is_searching || active_category == SettingsCategory::Storage {
         sections_system::append_storage(view, cfg, tokens, &query, cx, &mut sections);
@@ -130,10 +133,10 @@ pub(crate) fn render_settings(
         .h(rem_px(32.0))
         .w_full()
         .px(rem_px(8.0))
-        .rounded(rem_px(8.0))
+        .rounded(rem_px(RADIUS_MD_PX))
         .bg(tokens.surface)
         .border_1()
-        .border_color(tokens.border)
+        .border_color(tokens.control_border)
         .flex()
         .flex_row()
         .items_center()
@@ -152,7 +155,7 @@ pub(crate) fn render_settings(
             BaseButton::new("settings-search-clear")
                 .accessibility_label("清空搜索")
                 .size(rem_px(24.0))
-                .rounded(rem_px(4.0))
+                .rounded(rem_px(RADIUS_SM_PX))
                 .border_1()
                 .border_color(transparent_black())
                 .hover(|style| style.bg(tokens.hover))
@@ -182,7 +185,7 @@ pub(crate) fn render_settings(
                 .w_full()
                 .h(rem_px(34.0))
                 .px(rem_px(10.0))
-                .rounded(rem_px(8.0))
+                .rounded(rem_px(RADIUS_MD_PX))
                 .bg(if active {
                     tokens.segment_active
                 } else {
@@ -190,7 +193,7 @@ pub(crate) fn render_settings(
                 })
                 .border_1()
                 .border_color(if active {
-                    tokens.border
+                    tokens.control_border
                 } else {
                     transparent_black()
                 })
@@ -200,7 +203,7 @@ pub(crate) fn render_settings(
                 .items_center()
                 .justify_start()
                 .gap(rem_px(9.0))
-                .text_size(rem_px(13.0))
+                .text_size(rem_px(FONT_BODY_SM_PX))
                 .text_color(if active { tokens.text } else { tokens.muted })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_settings_category(cat, window, cx);
@@ -242,7 +245,7 @@ pub(crate) fn render_settings(
                 .test_support()
                 .aria_label("设置")
                 .px_1()
-                .text_size(rem_px(18.0))
+                .text_size(rem_px(FONT_PAGE_TITLE_PX))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tokens.text)
                 .child("设置"),
@@ -285,7 +288,7 @@ pub(crate) fn render_settings(
                 .aria_label("未找到匹配的设置")
                 .w_full()
                 .py_12()
-                .rounded(rem_px(12.0))
+                .rounded(rem_px(RADIUS_LG_PX))
                 .bg(tokens.surface)
                 .border_1()
                 .border_color(tokens.border)
@@ -297,7 +300,7 @@ pub(crate) fn render_settings(
                 .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
                 .child(
                     div()
-                        .text_size(rem_px(13.0))
+                        .text_size(rem_px(FONT_CAPTION_PX))
                         .text_color(tokens.muted)
                         .child("未找到匹配的设置"),
                 ),

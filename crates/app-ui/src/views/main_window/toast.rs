@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::base::animation::EffectTransition;
@@ -15,14 +16,15 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::primitives::{
-    MOTION_TOAST_ENTER, MOTION_TOAST_EXIT, TOAST_AUTOHIDE_DELAY, TOAST_UNDO_AUTOHIDE_DELAY,
-    focus_ring_visible, popover_card, rem_px, rem_scale,
+    FONT_CAPTION_PX, MOTION_TOAST_ENTER, MOTION_TOAST_EXIT, RADIUS_SM_PX, TOAST_AUTOHIDE_DELAY,
+    TOAST_UNDO_AUTOHIDE_DELAY, focus_ring_visible, popover_card, rem_px, rem_scale,
 };
 
 use super::{MainWindow, ui_tooltip};
 
 const TOAST_MAX_VISIBLE: usize = 4;
-const TOAST_ADVANCE_INTERVAL: Duration = Duration::from_millis(50);
+const TOAST_TRANSITION_INTERVAL: Duration = Duration::from_millis(50);
+const TOAST_IDLE_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToastKind {
@@ -32,8 +34,10 @@ pub(super) enum ToastKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ToastAction {
-    UndoBlacklist { key: String },
+pub(super) enum ToastUndo {
+    Blacklist { key: String },
+    ClearBlacklist { keys: Vec<String> },
+    RemoveFolder { path: PathBuf },
 }
 
 #[derive(Debug, Clone)]
@@ -42,7 +46,7 @@ pub(super) struct ToastItem {
     text: SharedString,
     seq: u64,
     autohide: bool,
-    action: Option<ToastAction>,
+    action: Option<ToastUndo>,
 }
 
 fn toast_motion(scale: f32) -> ToastMotion {
@@ -76,7 +80,7 @@ impl MainWindow {
         kind: ToastKind,
         text: impl Into<String>,
         key: Option<&str>,
-        action: Option<ToastAction>,
+        action: Option<ToastUndo>,
         cx: &mut Context<Self>,
     ) {
         let seq = self.toast_seq.wrapping_add(1);
@@ -117,14 +121,23 @@ impl MainWindow {
         }
     }
 
-    fn needs_toast_clock(&self) -> bool {
-        self.toasts.iter().any(|(_, item, status)| match status {
-            ToastTransitionStatus::Present => item.autohide,
-            ToastTransitionStatus::Starting | ToastTransitionStatus::Ending => true,
-        })
+    fn next_toast_tick(&self) -> Option<Duration> {
+        let mut has_countdown = false;
+        for (_, item, status) in self.toasts.iter() {
+            match status {
+                ToastTransitionStatus::Starting | ToastTransitionStatus::Ending => {
+                    return Some(TOAST_TRANSITION_INTERVAL);
+                }
+                ToastTransitionStatus::Present if item.autohide => {
+                    has_countdown = true;
+                }
+                ToastTransitionStatus::Present => {}
+            }
+        }
+        has_countdown.then_some(TOAST_IDLE_INTERVAL)
     }
 
-    fn advance_toasts(&mut self, cx: &mut Context<Self>) -> bool {
+    fn advance_toasts(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
         let now = cx.background_executor().now();
         let paused = self.toast_stack_state.is_expanded();
         let changes = self.toasts.advance(now, paused);
@@ -136,27 +149,40 @@ impl MainWindow {
         if changes.changed {
             cx.notify();
         }
-        let running = self.needs_toast_clock();
-        self.toast_clock_running = running;
-        running
+        let next_tick = self.next_toast_tick();
+        self.toast_clock_running = next_tick.is_some();
+        self.toast_clock_interval = next_tick;
+        if next_tick.is_none() {
+            self.toast_clock_task = None;
+        }
+        next_tick
     }
 
     fn ensure_toast_clock(&mut self, cx: &mut Context<Self>) {
-        if self.toast_clock_running || !self.needs_toast_clock() {
+        let Some(initial_tick) = self.next_toast_tick() else {
+            return;
+        };
+        if self.toast_clock_running
+            && self
+                .toast_clock_interval
+                .is_some_and(|cur| cur <= initial_tick)
+        {
             return;
         }
         self.toast_clock_running = true;
-        // Detached loop ends itself as soon as no toast is transitioning or counting down.
-        cx.spawn(async move |this, cx| {
+        self.toast_clock_interval = Some(initial_tick);
+        let mut sleep_dur = initial_tick;
+        // Uses 50ms ticks only during enter/exit transitions and backs off to 250ms while idle.
+        self.toast_clock_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(TOAST_ADVANCE_INTERVAL).await;
-                let running = this.update(cx, |view, cx| view.advance_toasts(cx));
-                if !matches!(running, Ok(true)) {
-                    break;
+                cx.background_executor().timer(sleep_dur).await;
+                let next = this.update(cx, |view, cx| view.advance_toasts(cx));
+                match next {
+                    Ok(Some(dur)) => sleep_dur = dur,
+                    _ => break,
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     pub(super) fn render_toasts(
@@ -203,7 +229,7 @@ impl MainWindow {
                     .tooltip(ui_tooltip("关闭通知"))
                     .flex_none()
                     .size(rem_px(26.0))
-                    .rounded(rem_px(6.0))
+                    .rounded(rem_px(RADIUS_SM_PX))
                     .border_1()
                     .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
@@ -239,30 +265,45 @@ impl MainWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(rem_px(12.5))
+                        .text_size(rem_px(FONT_CAPTION_PX))
                         .text_color(tokens.text)
                         .child(item.text.clone()),
                 );
 
-            if let Some(ToastAction::UndoBlacklist { key }) = item.action.clone() {
+            if let Some(action) = item.action.clone() {
+                let aria_label = match &action {
+                    ToastUndo::Blacklist { .. } => "撤销拉黑",
+                    ToastUndo::ClearBlacklist { .. } => "撤销清空黑名单",
+                    ToastUndo::RemoveFolder { .. } => "撤销移除目录",
+                };
                 card = card.child(focus_ring_visible(
                     BaseButton::new(SharedString::from(format!("toast-action-{id}")))
-                        .accessibility_label("撤销拉黑")
+                        .accessibility_label(aria_label)
                         .flex_none()
                         .h(rem_px(24.0))
                         .px(rem_px(8.0))
-                        .rounded(rem_px(6.0))
+                        .rounded(rem_px(RADIUS_SM_PX))
                         .bg(tokens.segment_track)
                         .border_1()
-                        .border_color(tokens.border)
+                        .border_color(tokens.control_border)
                         .hover(|style| style.bg(tokens.hover))
-                        .text_size(rem_px(11.5))
+                        .text_size(rem_px(FONT_CAPTION_PX))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tokens.text)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            // Replaces the keyed "blacklist" toast with the restored confirmation.
-                            this.remove_blacklist_key(&key, cx);
+                            match &action {
+                                ToastUndo::Blacklist { key } => {
+                                    // Replaces the keyed "blacklist" toast with the restored confirmation.
+                                    this.remove_blacklist_key(key, cx);
+                                }
+                                ToastUndo::ClearBlacklist { keys } => {
+                                    this.restore_blacklist_keys(keys.clone(), cx);
+                                }
+                                ToastUndo::RemoveFolder { path } => {
+                                    this.undo_remove_local_folder(path.clone(), cx);
+                                }
+                            }
                         }))
                         .child("撤销"),
                     tokens.ring,

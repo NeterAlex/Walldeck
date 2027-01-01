@@ -1,22 +1,28 @@
 use std::rc::Rc;
 
+use app_core::WallpaperItem;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::base::animation::ease_out_cubic;
 use gpui_kit::base::motion::{Transition, transition};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
+};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, MouseButton, ObjectFit, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
-    div, img, px, transparent_black,
+    Anchor, Animation, AnimationExt as _, Context, FontWeight, InteractiveElement as _,
+    IntoElement as _, KeyDownEvent, MouseButton, ObjectFit, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _,
+    WeakEntity, Window, div, img, px, transparent_black,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
 use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
 use crate::views::primitives::{
-    MOTION_HOVER, MOTION_MEDIA_FADE, OverlayButtonProps, focus_ring_visible, overlay_icon_button,
+    FONT_CAPTION_PX, MOTION_HOVER, MOTION_MEDIA_FADE, RADIUS_FULL_PX, RADIUS_LG_PX,
+    focus_ring_visible, rem_px,
 };
 
 pub(super) struct CardProps<'a> {
@@ -27,6 +33,100 @@ pub(super) struct CardProps<'a> {
     pub(super) is_fav: bool,
     pub(super) is_current: bool,
     pub(super) is_lock_screen: bool,
+}
+
+fn build_card_menu(
+    menu: PopupMenu,
+    menu_entity: WeakEntity<MainWindow>,
+    item: Rc<WallpaperItem>,
+    source_url: Option<String>,
+    is_fav: bool,
+    is_lock_applying: bool,
+    is_downloading: bool,
+) -> PopupMenu {
+    let e_apply = menu_entity.clone();
+    let e_lock = menu_entity.clone();
+    let e_dl = menu_entity.clone();
+    let e_fav = menu_entity.clone();
+    let e_ban = menu_entity.clone();
+    let e_src = menu_entity;
+    let i_apply = Rc::clone(&item);
+    let i_lock = Rc::clone(&item);
+    let i_dl = Rc::clone(&item);
+    let i_fav = Rc::clone(&item);
+    let i_ban = item;
+    let mut menu = menu
+        .item(
+            PopupMenuItem::new("设为壁纸")
+                .icon(Icon::default().path("icons/monitor.svg"))
+                .on_click(move |_, _, cx| {
+                    let _ = e_apply.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
+                        this.on_click_apply_item((*i_apply).clone(), cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("设为锁屏壁纸")
+                .icon(Icon::default().path("icons/lock.svg"))
+                .disabled(is_lock_applying)
+                .on_click(move |_, _, cx| {
+                    let _ = e_lock.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
+                        this.apply_lock_screen_item((*i_lock).clone(), cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("下载原图")
+                .icon(Icon::default().path("icons/download.svg"))
+                .disabled(is_downloading)
+                .on_click(move |_, _, cx| {
+                    let _ = e_dl.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
+                        this.download_wallpaper((*i_dl).clone(), cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(if is_fav { "取消收藏" } else { "收藏" })
+                .icon(Icon::new(if is_fav {
+                    IconName::StarFill
+                } else {
+                    IconName::Star
+                }))
+                .on_click(move |_, _, cx| {
+                    let _ = e_fav.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
+                        this.toggle_favorite_item((*i_fav).clone(), cx);
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("拉黑壁纸")
+                .icon(IconName::Ban)
+                .danger()
+                .on_click(move |_, _, cx| {
+                    let _ = e_ban.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
+                        this.blacklist_item(&i_ban.key, cx);
+                    });
+                }),
+        );
+    if let Some(url) = source_url {
+        menu = menu.item(
+            PopupMenuItem::new("查看出处")
+                .icon(Icon::default().path("icons/external-link.svg"))
+                .on_click(move |_, _, cx| {
+                    let _ = e_src.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
+                        this.open_attribution_url(&url, cx);
+                    });
+                }),
+        );
+    }
+    menu
 }
 
 pub(super) fn render_card(
@@ -52,19 +152,14 @@ pub(super) fn render_card(
     let thumb_failed = view.thumb_failed.contains(&item.key);
     let badge = display.badge;
     let dims = display.dims.clone();
-    let id_key: SharedString = match history_idx {
-        Some(idx) => format!("hist-{idx}-{}", display.key).into(),
-        None => display.key.clone(),
-    };
+    let id_key = display.id_key.clone();
     let overlay = overlay_palette();
     // Share a single Rc across card action closures instead of cloning the item per frame.
     let item_rc = Rc::clone(item);
     let item_for_preview = Rc::clone(&item_rc);
     let item_for_apply = Rc::clone(&item_rc);
-    let item_for_lock = Rc::clone(&item_rc);
-    let item_for_download = Rc::clone(&item_rc);
-    let item_for_fav = Rc::clone(&item_rc);
-    let item_for_ban = Rc::clone(&item_rc);
+    let item_for_key = Rc::clone(&item_rc);
+    let item_for_dropdown = Rc::clone(&item_rc);
     let item_for_menu = item_rc;
     let border_color = if is_current {
         tokens.primary_bg
@@ -90,7 +185,7 @@ pub(super) fn render_card(
                             .object_fit(ObjectFit::Cover),
                     )
                     .with_animation(
-                        SharedString::from(format!("thumb-fade-{id_key}")),
+                        display.thumb_fade_id.clone(),
                         Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
                         |el, delta| el.opacity(delta),
                     ),
@@ -98,7 +193,7 @@ pub(super) fn render_card(
             .into_any_element()
     } else if thumb_failed {
         div()
-            .id(SharedString::from(format!("thumb-failed-{id_key}")))
+            .id(display.thumb_failed_id.clone())
             .test_support()
             .aria_label("缩略图加载失败")
             .relative()
@@ -110,7 +205,7 @@ pub(super) fn render_card(
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(crate::views::primitives::rem_px(4.0))
+            .gap(rem_px(4.0))
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .small()
@@ -118,7 +213,7 @@ pub(super) fn render_card(
             )
             .child(
                 div()
-                    .text_size(crate::views::primitives::rem_px(11.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .text_color(tokens.muted)
                     .child("缩略图加载失败"),
             )
@@ -137,10 +232,6 @@ pub(super) fn render_card(
             .into_any_element()
     };
 
-    let apply_id = SharedString::from(format!("apply-{id_key}"));
-    let fav_id = SharedString::from(format!("fav-{id_key}"));
-    let ban_id = SharedString::from(format!("ban-{id_key}"));
-    let card_id = SharedString::from(format!("card-{id_key}"));
     let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
     let hover_key = id_key.clone();
     let card_focus = window
@@ -163,14 +254,15 @@ pub(super) fn render_card(
     let source_url = (!item.page_url.is_empty())
         .then(|| item.page_url.clone())
         .or_else(|| item.author_url.clone());
-    let menu_source_url = source_url.clone();
+    let dropdown_source_url = source_url.clone();
+    let menu_source_url = source_url;
     let menu_entity = cx.entity().downgrade();
-    let item_for_key = Rc::clone(&item_for_preview);
+    let dropdown_entity = menu_entity.clone();
 
     let mut card = focus_ring_visible(
         div()
             .relative()
-            .id(card_id)
+            .id(display.card_id.clone())
             .role(Role::Button)
             .test_support()
             .aria_label(display.title.clone())
@@ -179,7 +271,7 @@ pub(super) fn render_card(
             .h(px(img_h))
             .flex_1()
             .min_w_0()
-            .rounded(crate::views::primitives::rem_px(12.0))
+            .rounded(rem_px(RADIUS_LG_PX))
             .border_1()
             .border_color(border_color)
             .bg(tokens.surface)
@@ -220,11 +312,11 @@ pub(super) fn render_card(
                 .absolute()
                 .top_2()
                 .left_2()
-                .px(crate::views::primitives::rem_px(6.0))
-                .py(crate::views::primitives::rem_px(2.0))
-                .rounded(px(999.0))
+                .px(rem_px(6.0))
+                .py(rem_px(2.0))
+                .rounded(px(RADIUS_FULL_PX))
                 .bg(overlay.pill_dark)
-                .text_size(crate::views::primitives::rem_px(10.5))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(overlay.text_bright)
                 .opacity(hover_opacity)
@@ -240,15 +332,15 @@ pub(super) fn render_card(
             .flex()
             .flex_row()
             .items_center()
-            .gap(crate::views::primitives::rem_px(4.0));
+            .gap(rem_px(4.0));
         if is_current {
             status_pills = status_pills.child(
                 div()
-                    .px(crate::views::primitives::rem_px(6.0))
-                    .py(crate::views::primitives::rem_px(2.0))
-                    .rounded(px(999.0))
+                    .px(rem_px(6.0))
+                    .py(rem_px(2.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(overlay.pill_current)
-                    .text_size(crate::views::primitives::rem_px(10.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(overlay.text_bright)
                     .child("当前"),
@@ -257,11 +349,11 @@ pub(super) fn render_card(
         if is_lock_screen {
             status_pills = status_pills.child(
                 div()
-                    .px(crate::views::primitives::rem_px(6.0))
-                    .py(crate::views::primitives::rem_px(2.0))
-                    .rounded(px(999.0))
+                    .px(rem_px(6.0))
+                    .py(rem_px(2.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(overlay.pill_lock)
-                    .text_size(crate::views::primitives::rem_px(10.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(overlay.lock_fg)
                     .child("锁屏"),
@@ -270,8 +362,8 @@ pub(super) fn render_card(
         if is_fav {
             status_pills = status_pills.child(
                 div()
-                    .size(crate::views::primitives::rem_px(20.0))
-                    .rounded(px(999.0))
+                    .size(rem_px(22.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(overlay.pill_dark)
                     .flex()
                     .items_center()
@@ -291,8 +383,8 @@ pub(super) fn render_card(
         .left_0()
         .right_0()
         .bottom_0()
-        .h(crate::views::primitives::rem_px(48.0))
-        .px(crate::views::primitives::rem_px(8.0))
+        .h(rem_px(50.0))
+        .px(rem_px(8.0))
         .bg(gpui_kit::linear_gradient(
             180.0,
             gpui_kit::linear_color_stop(overlay.scrim_top, 0.0),
@@ -302,12 +394,12 @@ pub(super) fn render_card(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(crate::views::primitives::rem_px(4.0))
+        .gap(rem_px(6.0))
         .opacity(hover_opacity);
 
     let mut metadata = div().flex().flex_col().min_w_0().gap(px(1.0)).child(
         div()
-            .text_size(crate::views::primitives::rem_px(11.0))
+            .text_size(rem_px(FONT_CAPTION_PX))
             .font_weight(FontWeight::MEDIUM)
             .text_color(overlay.text_dim)
             .truncate()
@@ -316,8 +408,8 @@ pub(super) fn render_card(
     if let Some(attribution) = display.attribution.clone() {
         metadata = metadata.child(
             div()
-                .id(SharedString::from(format!("attr-{id_key}")))
-                .text_size(crate::views::primitives::rem_px(10.5))
+                .id(display.attr_id.clone())
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(overlay.text_meta)
                 .truncate()
                 .test_support()
@@ -327,11 +419,12 @@ pub(super) fn render_card(
     }
 
     let apply = focus_ring_visible(
-        BaseButton::new(apply_id)
+        BaseButton::new(display.apply_id.clone())
             .accessibility_label("应用为壁纸")
-            .h(crate::views::primitives::rem_px(26.0))
-            .px(crate::views::primitives::rem_px(9.0))
-            .rounded(px(999.0))
+            .tab_stop(actions_visible)
+            .h(rem_px(26.0))
+            .px(rem_px(10.0))
+            .rounded(px(RADIUS_FULL_PX))
             .bg(overlay.primary_bg)
             .border_1()
             .border_color(transparent_black())
@@ -339,8 +432,8 @@ pub(super) fn render_card(
             .flex()
             .flex_row()
             .items_center()
-            .gap(crate::views::primitives::rem_px(4.0))
-            .text_size(crate::views::primitives::rem_px(11.0))
+            .gap(rem_px(4.0))
+            .text_size(rem_px(FONT_CAPTION_PX))
             .font_weight(FontWeight::MEDIUM)
             .text_color(overlay.primary_fg)
             .tooltip(ui_tooltip("应用为壁纸"))
@@ -354,256 +447,94 @@ pub(super) fn render_card(
         overlay.text_bright,
     );
 
-    let download_action = overlay_icon_button(
-        OverlayButtonProps {
-            id: SharedString::from(format!("download-{id_key}")).into(),
-            aria_label: if is_downloading {
-                "正在下载图片"
+    let menu_variant = ButtonCustomVariant::new(cx)
+        .color(overlay.action_bg_alt)
+        .foreground(overlay.text_bright)
+        .hover(overlay.action_hover_alt)
+        .active(overlay.nav_hover);
+    let is_menu_open = view
+        .open_card_menu
+        .as_ref()
+        .is_some_and(|(open_id, _)| open_id == &id_key);
+    let open_menu_entity = view
+        .open_card_menu
+        .as_ref()
+        .filter(|(open_id, _)| open_id == &id_key)
+        .map(|(_, menu)| menu.clone());
+    let menu_btn = Button::new(display.menu_id.clone())
+        .custom(menu_variant)
+        .small()
+        .compact()
+        .rounded(ButtonRounded::Size(px(RADIUS_FULL_PX)))
+        .size(rem_px(26.0))
+        .tab_stop(actions_visible)
+        .accessibility_label("更多操作")
+        .tooltip("更多操作")
+        .icon(Icon::default().path("icons/ellipsis.svg").xsmall());
+    let id_for_open = id_key.clone();
+    let mut menu_popover = Popover::new(SharedString::from(format!("menu-popover-{id_key}")))
+        .appearance(false)
+        .anchor(Anchor::TopRight)
+        .offset(px(4.0))
+        .open(is_menu_open)
+        .overlay_closable(true)
+        .on_open_change(move |open: &bool, window, cx| {
+            if *open {
+                let menu_entity = dropdown_entity.clone();
+                let item = Rc::clone(&item_for_dropdown);
+                let source_url = dropdown_source_url.clone();
+                let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+                    build_card_menu(
+                        menu,
+                        menu_entity,
+                        item,
+                        source_url,
+                        is_fav,
+                        is_lock_applying,
+                        is_downloading,
+                    )
+                });
+                let _ = dropdown_entity.update(cx, |this, cx| {
+                    this.open_card_menu(id_for_open.clone(), menu, window, cx);
+                });
             } else {
-                "下载原图"
+                let _ = dropdown_entity.update(cx, |this, cx| {
+                    this.close_card_menu(cx);
+                });
             }
-            .into(),
-            size_px: 26.0,
-            radius_px: 999.0,
-            disabled: is_downloading,
-            danger: false,
-            tooltip: Some(Box::new(ui_tooltip(if is_downloading {
-                "正在下载"
-            } else {
-                "下载原图"
-            }))),
-            stop_mouse_down: true,
-        },
-        if is_downloading {
-            Spinner::new()
-                .xsmall()
-                .color(overlay.text)
-                .into_any_element()
-        } else {
-            Icon::default()
-                .path("icons/download.svg")
-                .xsmall()
-                .text_color(overlay.text)
-                .into_any_element()
-        },
-        cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.download_wallpaper((*item_for_download).clone(), cx);
-        }),
-    );
-
-    let fav_action = overlay_icon_button(
-        OverlayButtonProps {
-            id: fav_id.into(),
-            aria_label: if is_fav { "取消收藏" } else { "收藏" }.into(),
-            size_px: 26.0,
-            radius_px: 999.0,
-            disabled: false,
-            danger: false,
-            tooltip: Some(Box::new(ui_tooltip(if is_fav {
-                "取消收藏"
-            } else {
-                "收藏"
-            }))),
-            stop_mouse_down: true,
-        },
-        Icon::new(if is_fav {
-            IconName::StarFill
-        } else {
-            IconName::Star
         })
-        .xsmall()
-        .text_color(if is_fav {
-            overlay.star_active
-        } else {
-            overlay.text
-        })
-        .into_any_element(),
-        cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.toggle_favorite_item((*item_for_fav).clone(), cx);
-        }),
-    );
+        .trigger(menu_btn);
+    if let Some(menu) = open_menu_entity {
+        menu_popover = menu_popover.content(move |_, _, _| menu.clone());
+    }
+    let menu_wrap = div()
+        .id(SharedString::from(format!("menu-wrap-{id_key}")))
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(menu_popover);
 
-    let ban_action = overlay_icon_button(
-        OverlayButtonProps {
-            id: ban_id.into(),
-            aria_label: "拉黑壁纸".into(),
-            size_px: 26.0,
-            radius_px: 999.0,
-            disabled: false,
-            danger: true,
-            tooltip: Some(Box::new(ui_tooltip("拉黑"))),
-            stop_mouse_down: true,
-        },
-        Icon::new(IconName::Ban)
-            .xsmall()
-            .text_color(overlay.text)
-            .into_any_element(),
-        cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.blacklist_item(&item_for_ban.key, cx);
-        }),
-    );
-
-    let lock_action = overlay_icon_button(
-        OverlayButtonProps {
-            id: SharedString::from(format!("lockscreen-{id_key}")).into(),
-            aria_label: if is_lock_applying {
-                "正在设置锁屏"
-            } else {
-                "设为锁屏"
-            }
-            .into(),
-            size_px: 26.0,
-            radius_px: 999.0,
-            disabled: is_lock_applying,
-            danger: false,
-            tooltip: Some(Box::new(ui_tooltip(if is_lock_applying {
-                "正在设置锁屏"
-            } else {
-                "设为锁屏"
-            }))),
-            stop_mouse_down: true,
-        },
-        if is_lock_applying {
-            Spinner::new()
-                .xsmall()
-                .color(overlay.text)
-                .into_any_element()
-        } else {
-            Icon::default()
-                .path("icons/lock.svg")
-                .xsmall()
-                .text_color(overlay.text)
-                .into_any_element()
-        },
-        cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.apply_lock_screen_item((*item_for_lock).clone(), cx);
-        }),
-    );
-
-    let mut actions = div()
+    let actions = div()
         .flex()
         .flex_none()
         .flex_row()
         .items_center()
-        .gap(crate::views::primitives::rem_px(4.0))
+        .gap(rem_px(4.0))
         .child(apply)
-        .child(lock_action)
-        .child(download_action)
-        .child(fav_action)
-        // Visual separator reduces accidental clicks on the destructive ban action next to favorite.
-        .child(
-            div()
-                .w(px(1.0))
-                .h(crate::views::primitives::rem_px(16.0))
-                .mx(crate::views::primitives::rem_px(3.0))
-                .bg(overlay.border_subtle),
-        )
-        .child(ban_action);
-    if let Some(url) = source_url {
-        actions = actions.child(overlay_icon_button(
-            OverlayButtonProps {
-                id: SharedString::from(format!("source-{id_key}")).into(),
-                aria_label: "查看出处".into(),
-                size_px: 26.0,
-                radius_px: 999.0,
-                disabled: false,
-                danger: false,
-                tooltip: Some(Box::new(ui_tooltip("查看出处"))),
-                stop_mouse_down: true,
-            },
-            Icon::default()
-                .path("icons/external-link.svg")
-                .xsmall()
-                .text_color(overlay.text)
-                .into_any_element(),
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.open_attribution_url(&url, cx);
-            }),
-        ));
-    }
+        .child(menu_wrap);
 
     details = details.child(metadata).child(actions);
     card = card.child(details);
     card.context_menu(move |menu, _, _| {
-        let e_apply = menu_entity.clone();
-        let e_lock = menu_entity.clone();
-        let e_dl = menu_entity.clone();
-        let e_fav = menu_entity.clone();
-        let e_ban = menu_entity.clone();
-        let e_src = menu_entity.clone();
-        let i_apply = Rc::clone(&item_for_menu);
-        let i_lock = Rc::clone(&item_for_menu);
-        let i_dl = Rc::clone(&item_for_menu);
-        let i_fav = Rc::clone(&item_for_menu);
-        let i_ban = Rc::clone(&item_for_menu);
-        let src_url = menu_source_url.clone();
-        let mut menu = menu
-            .item(
-                PopupMenuItem::new("设为壁纸")
-                    .icon(Icon::default().path("icons/monitor.svg"))
-                    .on_click(move |_, _, cx| {
-                        let _ = e_apply.update(cx, |this, cx| {
-                            this.on_click_apply_item((*i_apply).clone(), cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("设为锁屏壁纸")
-                    .icon(Icon::default().path("icons/lock.svg"))
-                    .disabled(is_lock_applying)
-                    .on_click(move |_, _, cx| {
-                        let _ = e_lock.update(cx, |this, cx| {
-                            this.apply_lock_screen_item((*i_lock).clone(), cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("下载原图")
-                    .icon(Icon::default().path("icons/download.svg"))
-                    .disabled(is_downloading)
-                    .on_click(move |_, _, cx| {
-                        let _ = e_dl.update(cx, |this, cx| {
-                            this.download_wallpaper((*i_dl).clone(), cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new(if is_fav { "取消收藏" } else { "收藏" })
-                    .icon(Icon::new(if is_fav {
-                        IconName::StarFill
-                    } else {
-                        IconName::Star
-                    }))
-                    .on_click(move |_, _, cx| {
-                        let _ = e_fav.update(cx, |this, cx| {
-                            this.toggle_favorite_item((*i_fav).clone(), cx);
-                        });
-                    }),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("拉黑壁纸")
-                    .icon(IconName::Ban)
-                    .danger()
-                    .on_click(move |_, _, cx| {
-                        let _ = e_ban.update(cx, |this, cx| {
-                            this.blacklist_item(&i_ban.key, cx);
-                        });
-                    }),
-            );
-        if let Some(url) = src_url {
-            menu = menu.item(PopupMenuItem::new("查看出处").on_click(move |_, _, cx| {
-                let _ = e_src.update(cx, |this, cx| {
-                    this.open_attribution_url(&url, cx);
-                });
-            }));
-        }
-        menu
+        build_card_menu(
+            menu,
+            menu_entity.clone(),
+            Rc::clone(&item_for_menu),
+            menu_source_url.clone(),
+            is_fav,
+            is_lock_applying,
+            is_downloading,
+        )
     })
     .into_any_element()
 }

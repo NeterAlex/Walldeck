@@ -3,11 +3,15 @@ use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    transparent_black,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab};
-use crate::views::primitives::popover_card;
+use crate::views::primitives::{
+    FONT_CAPTION_PX, RADIUS_FULL_PX, RADIUS_SM_PX, TOPBAR_HEIGHT_PX, focus_ring_visible,
+    popover_card, rem_px, rem_scale,
+};
 
 use super::section_label;
 
@@ -40,11 +44,7 @@ pub(crate) fn render_search_suggestions(
         return None;
     }
 
-    let mut content = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(crate::views::primitives::rem_px(10.0));
+    let mut content = div().w_full().flex().flex_col().gap(rem_px(10.0));
 
     if !recent.is_empty() {
         let head = div()
@@ -54,69 +54,74 @@ pub(crate) fn render_search_suggestions(
             .items_center()
             .justify_between()
             .child(section_label("最近搜索", tokens))
-            .child(
+            .child(focus_ring_visible(
                 BaseButton::new("recent-searches-clear")
                     .accessibility_label("清空最近搜索")
-                    .px(crate::views::primitives::rem_px(6.0))
-                    .py(crate::views::primitives::rem_px(2.0))
-                    .rounded(crate::views::primitives::rem_px(5.0))
+                    .px(rem_px(6.0))
+                    .py(rem_px(2.0))
+                    .rounded(rem_px(RADIUS_SM_PX))
+                    .border_1()
+                    .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
-                    .text_size(crate::views::primitives::rem_px(11.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .text_color(tokens.muted)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.clear_recent_searches(cx);
                     }))
                     .child("清空"),
-            );
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(crate::views::primitives::rem_px(5.0));
+                tokens.ring,
+            ));
+        let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
         for term in recent {
             let term_hash = app_core::stable_hash_hex(&term);
             let term_apply = term.clone();
             let term_remove = term.clone();
             row = row.child(
                 div()
-                    .h(crate::views::primitives::rem_px(24.0))
-                    .pl(crate::views::primitives::rem_px(2.0))
-                    .pr(crate::views::primitives::rem_px(4.0))
-                    .rounded(px(999.0))
+                    .h(rem_px(26.0))
+                    .pl(rem_px(2.0))
+                    .pr(rem_px(4.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(tokens.segment_track)
                     .border_1()
-                    .border_color(tokens.border)
+                    .border_color(tokens.control_border)
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(crate::views::primitives::rem_px(2.0))
-                    .child(
+                    .gap(rem_px(2.0))
+                    .child(focus_ring_visible(
                         BaseButton::new(SharedString::from(format!("recent-search-{term_hash}")))
                             .accessibility_label(term.clone())
                             .h_full()
-                            .px(crate::views::primitives::rem_px(7.0))
-                            .rounded(px(999.0))
+                            .px(rem_px(8.0))
+                            .rounded(px(RADIUS_FULL_PX))
+                            .border_1()
+                            .border_color(transparent_black())
                             .hover(|style| style.bg(tokens.hover))
-                            .text_size(crate::views::primitives::rem_px(11.5))
+                            .text_size(rem_px(FONT_CAPTION_PX))
                             .text_color(tokens.text)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_search_suggestion(&term_apply, window, cx);
                             }))
                             .child(term),
-                    )
-                    .child(
+                        tokens.ring,
+                    ))
+                    .child(focus_ring_visible(
                         BaseButton::new(SharedString::from(format!(
                             "recent-search-del-{term_hash}"
                         )))
                         .accessibility_label("删除搜索记录")
-                        .size(crate::views::primitives::rem_px(16.0))
-                        .rounded(px(999.0))
+                        .size(rem_px(18.0))
+                        .rounded(px(RADIUS_FULL_PX))
+                        .border_1()
+                        .border_color(transparent_black())
                         .hover(|style| style.bg(tokens.border))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_recent_search(&term_remove, cx);
                         }))
                         .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
-                    ),
+                        tokens.ring,
+                    )),
             );
         }
         content = content.child(
@@ -124,7 +129,7 @@ pub(crate) fn render_search_suggestions(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(crate::views::primitives::rem_px(6.0))
+                .gap(rem_px(6.0))
                 .child(head)
                 .child(row),
         );
@@ -136,37 +141,34 @@ pub(crate) fn render_search_suggestions(
         } else {
             ONLINE_INSPIRATION_TAGS
         };
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(crate::views::primitives::rem_px(5.0));
+        let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
         for tag in tags {
             let tag_str = (*tag).to_string();
-            row = row.child(
+            row = row.child(focus_ring_visible(
                 BaseButton::new(SharedString::from(format!("suggest-tag-{tag}")))
                     .accessibility_label(*tag)
-                    .h(crate::views::primitives::rem_px(24.0))
-                    .px(crate::views::primitives::rem_px(9.0))
-                    .rounded(px(999.0))
+                    .h(rem_px(26.0))
+                    .px(rem_px(10.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(tokens.segment_track)
                     .border_1()
-                    .border_color(tokens.border)
+                    .border_color(tokens.control_border)
                     .hover(|style| style.bg(tokens.hover))
-                    .text_size(crate::views::primitives::rem_px(11.5))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .text_color(tokens.text)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.apply_search_suggestion(&tag_str, window, cx);
                     }))
                     .child(*tag),
-            );
+                tokens.ring,
+            ));
         }
         content = content.child(
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(crate::views::primitives::rem_px(6.0))
+                .gap(rem_px(6.0))
                 .child(section_label("灵感标签", tokens))
                 .child(row),
         );
@@ -176,12 +178,13 @@ pub(crate) fn render_search_suggestions(
         div()
             .id("search-suggest-layer")
             .absolute()
-            .top(crate::views::primitives::rem_px(46.0))
+            .top(rem_px(TOPBAR_HEIGHT_PX))
             .left_0()
             .right_0()
             .bottom_0()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.search_suggest_open = false;
+                this.main_focus.focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -201,16 +204,13 @@ pub(crate) fn render_search_suggestions(
                             crate::views::primitives::MOTION_POPOVER_ENTER,
                         )
                         .fade(0.15, 1.0)
-                        .slide_y(
-                            px(-6.0 * crate::views::primitives::rem_scale(window)),
-                            px(0.0),
-                        )
+                        .slide_y(px(-6.0 * rem_scale(window)), px(0.0))
                         .apply(
                             popover_card(tokens)
                                 .relative()
                                 .id("search-suggest-card")
-                                .w(crate::views::primitives::rem_px(360.0))
-                                .p(crate::views::primitives::rem_px(12.0))
+                                .w(rem_px(360.0))
+                                .p(rem_px(12.0))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.stop_propagation();
                                 }))

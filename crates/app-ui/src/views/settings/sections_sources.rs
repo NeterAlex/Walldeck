@@ -1,16 +1,21 @@
 use app_domain::{AppConfig, ProxyMode, WallhavenSorting};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div};
+use gpui_kit::{
+    Context, Focusable as _, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
+use crate::views::primitives::{FONT_CAPTION_PX, rem_px};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_row_with_tooltip,
-    render_segmented_item, render_segmented_track, render_stacked_row,
+    SegmentOption, SettingSection, SettingsQuery, push_section_if_non_empty, render_row,
+    render_row_with_tooltip, render_segmented_group, render_stacked_row,
 };
 
 pub(super) fn append_sources(
@@ -27,35 +32,37 @@ pub(super) fn append_sources(
             .iter()
             .map(|sorting| {
                 let s = *sorting;
-                render_segmented_item(
-                    SharedString::from(format!("wh-default-sort-{s:?}")),
-                    s.label(),
-                    cfg.wallhaven_sorting == s,
-                    tokens,
-                    cx.listener(move |this, _, _, cx| {
+                SegmentOption {
+                    id: SharedString::from(format!("wh-default-sort-{s:?}")),
+                    label: s.label(),
+                    active: cfg.wallhaven_sorting == s,
+                    on_click: Box::new(cx.listener(move |this, _, _, cx| {
                         this.set_wallhaven_sorting(s, cx);
-                    }),
-                )
+                    })),
+                }
             })
             .collect();
         wh_rows.push(render_row(
             "icons/images.svg",
             "默认排序",
             "打开 Wallhaven 时的初始列表顺序",
-            render_segmented_track(wh_sort_items, tokens),
+            render_segmented_group(wh_sort_items, tokens),
             tokens,
         ));
     }
     if query.matches("图源 wallhaven api key 密钥") {
+        let wh_dirty =
+            view.wallhaven_key_input.read(cx).value().trim() != cfg.wallhaven_api_key.trim();
         wh_rows.push(render_stacked_row(
             "icons/eye-off.svg",
             "API Key（可选）",
             "留空仅浏览常规内容",
             Some(
                 Button::new("save-wh-key-btn")
-                    .outline()
+                    .primary()
                     .small()
                     .label("保存")
+                    .disabled(!wh_dirty)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_wallhaven_key(cx);
                     }))
@@ -76,22 +83,21 @@ pub(super) fn append_sources(
                 .into_iter()
                 .map(|(bit, label)| {
                     let active = purity_bytes.get(bit).copied() == Some(b'1');
-                    render_segmented_item(
-                        SharedString::from(format!("wh-purity-{bit}")),
+                    SegmentOption {
+                        id: SharedString::from(format!("wh-purity-{bit}")),
                         label,
                         active,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| {
+                        on_click: Box::new(cx.listener(move |this, _, _, cx| {
                             this.toggle_wallhaven_purity_bit(bit, cx);
-                        }),
-                    )
+                        })),
+                    }
                 })
                 .collect();
             wh_rows.push(render_row(
                 "icons/eye.svg",
                 "内容分级",
                 "至少保留 1 项；留空 Key 时仅 SFW",
-                render_segmented_track(purity_items, tokens),
+                render_segmented_group(purity_items, tokens),
                 tokens,
             ));
         } else {
@@ -99,7 +105,17 @@ pub(super) fn append_sources(
                 "icons/eye.svg",
                 "内容分级",
                 "填写 API Key 后可切换 SFW / Sketchy / NSFW",
-                div().into_any_element(),
+                Button::new("wh-focus-key-btn")
+                    .outline()
+                    .small()
+                    .label("填写 API Key")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.wallhaven_key_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                    }))
+                    .into_any_element(),
                 tokens,
             ));
         }
@@ -113,6 +129,7 @@ pub(super) fn append_sources(
     );
 
     if query.matches("图源 pexels api key 密钥 摄影师") {
+        let px_dirty = view.pexels_key_input.read(cx).value().trim() != cfg.pexels_api_key.trim();
         push_section_if_non_empty(
             sections,
             SettingsCategory::Sources,
@@ -124,9 +141,10 @@ pub(super) fn append_sources(
                 "使用个人 Key，界面保留摄影师署名",
                 Some(
                     Button::new("save-pexels-key-btn")
-                        .outline()
+                        .primary()
                         .small()
                         .label("保存")
+                        .disabled(!px_dirty)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.save_pexels_key(cx);
                         }))
@@ -143,6 +161,8 @@ pub(super) fn append_sources(
     }
 
     if query.matches("图源 unsplash access key 密钥 署名 下载上报") {
+        let us_dirty =
+            view.unsplash_key_input.read(cx).value().trim() != cfg.unsplash_access_key.trim();
         push_section_if_non_empty(
             sections,
             SettingsCategory::Sources,
@@ -154,9 +174,10 @@ pub(super) fn append_sources(
                 "需保留署名，应用壁纸时自动上报下载",
                 Some(
                     Button::new("save-unsplash-key-btn")
-                        .outline()
+                        .primary()
                         .small()
                         .label("保存")
+                        .disabled(!us_dirty)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.save_unsplash_key(cx);
                         }))
@@ -238,6 +259,7 @@ pub(super) fn append_local(
     }
 
     if query.matches("本地 添加目录 浏览 文件夹 路径") {
+        let local_input_empty = view.local_folder_input.read(cx).value().trim().is_empty();
         local_rows.push(render_stacked_row(
             "icons/plus.svg",
             "添加目录",
@@ -275,6 +297,7 @@ pub(super) fn append_local(
                         .primary()
                         .small()
                         .label("添加")
+                        .disabled(local_input_empty)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.add_local_folder_from_input(cx);
                         })),
@@ -295,6 +318,7 @@ pub(super) fn append_local(
 
 pub(super) fn append_network(
     view: &MainWindow,
+    cfg: &AppConfig,
     tokens: FluentTokens,
     query: &SettingsQuery,
     cx: &mut Context<MainWindow>,
@@ -308,30 +332,46 @@ pub(super) fn append_network(
             (ProxyMode::Custom, "自定义"),
         ]
         .into_iter()
-        .map(|(mode, label)| {
-            render_segmented_item(
-                SharedString::from(format!("proxy-mode-{mode:?}")),
-                label,
-                view.proxy_mode_selection == mode,
-                tokens,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_proxy_mode(mode, cx);
-                }),
-            )
+        .map(|(mode, label)| SegmentOption {
+            id: SharedString::from(format!("proxy-mode-{mode:?}")),
+            label,
+            active: view.proxy_mode_selection == mode,
+            on_click: Box::new(cx.listener(move |this, _, _, cx| {
+                this.set_proxy_mode(mode, cx);
+            })),
         })
         .collect();
 
         net_rows.push(render_row(
-            "icons/refresh-cw.svg",
+            "icons/globe.svg",
             "代理模式",
             "访问在线图源时使用的网络方式",
-            render_segmented_track(proxy_items, tokens),
+            render_segmented_group(proxy_items, tokens),
             tokens,
         ));
     }
     if (view.proxy_mode_selection == ProxyMode::Custom || query.is_searching())
         && query.matches("网络 代理 自定义地址 http socks5 proxy")
     {
+        let proxy_val = view.proxy_url_input.read(cx).value();
+        let proxy_dirty =
+            proxy_val.trim() != cfg.custom_proxy_url.trim() || cfg.proxy_mode != ProxyMode::Custom;
+        let mut field = div().w_full().flex().flex_col().gap_1().child(
+            Input::new(&view.proxy_url_input)
+                .small()
+                .aria_label("自定义代理地址"),
+        );
+        if let Some(err) = view.proxy_url_error.clone() {
+            field = field.child(
+                div()
+                    .id("proxy-url-error")
+                    .test_support()
+                    .aria_label(err.clone())
+                    .text_size(rem_px(FONT_CAPTION_PX))
+                    .text_color(cx.theme().danger)
+                    .child(err),
+            );
+        }
         net_rows.push(render_stacked_row(
             "icons/settings.svg",
             "自定义代理地址",
@@ -341,15 +381,13 @@ pub(super) fn append_network(
                     .primary()
                     .small()
                     .label("保存并应用")
+                    .disabled(!proxy_dirty)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_proxy_settings(cx);
                     }))
                     .into_any_element(),
             ),
-            Input::new(&view.proxy_url_input)
-                .small()
-                .aria_label("自定义代理地址")
-                .into_any_element(),
+            field.into_any_element(),
             tokens,
         ));
     }

@@ -1,17 +1,18 @@
-use app_domain::{AppConfig, RotationInterval, RotationSource, WallpaperFitMode};
+use app_domain::{AppConfig, WallpaperFitMode};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{Context, IntoElement as _, SharedString, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::provider_label;
+use crate::views::primitives::{provider_label, rem_px};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_row_with_tooltip,
-    render_segmented_item, render_segmented_track, render_stacked_row,
+    SegmentOption, SettingSection, SettingsQuery, push_section_if_non_empty, render_row,
+    render_row_with_tooltip, render_segmented_group,
 };
 
 fn format_blacklist_label(key: &str) -> (String, String) {
@@ -46,32 +47,16 @@ pub(super) fn append(
     if cfg.rotation_enabled || query.is_searching() {
         if query.matches("轮换 轮换间隔 频率 时间 15分钟 30分钟 1小时 4小时 每日")
         {
-            let interval_items = [
-                (RotationInterval::Min15, "15 分钟"),
-                (RotationInterval::Min30, "30 分钟"),
-                (RotationInterval::Hour1, "1 小时"),
-                (RotationInterval::Hour4, "4 小时"),
-                (RotationInterval::Daily, "每日"),
-            ]
-            .into_iter()
-            .map(|(interval, label)| {
-                render_segmented_item(
-                    SharedString::from(format!("rot-interval-{interval:?}")),
-                    label,
-                    cfg.rotation_interval == interval,
-                    tokens,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_rotation_interval(interval, cx);
-                    }),
-                )
-            })
-            .collect();
-            rot_rows.push(render_stacked_row(
+            rot_rows.push(render_row(
                 "icons/refresh-cw.svg",
                 "轮换间隔",
                 "每次自动切换的等待时间",
-                None,
-                render_segmented_track(interval_items, tokens),
+                Select::new(&view.rotation_interval_select)
+                    .id("rot-interval-select")
+                    .small()
+                    .menu_width(rem_px(180.0))
+                    .accessibility_label("轮换间隔")
+                    .into_any_element(),
                 tokens,
             ));
         }
@@ -79,34 +64,16 @@ pub(super) fn append(
         if query
             .matches("轮换 轮换来源 图源 bing wallhaven pexels unsplash konachan 二次元 收藏 本地")
         {
-            let source_items = [
-                (RotationSource::Bing, "Bing"),
-                (RotationSource::Wallhaven, "Wallhaven"),
-                (RotationSource::Pexels, "Pexels"),
-                (RotationSource::Unsplash, "Unsplash"),
-                (RotationSource::Konachan, "Konachan"),
-                (RotationSource::Favorites, "收藏"),
-                (RotationSource::Local, "本地"),
-            ]
-            .into_iter()
-            .map(|(source, label)| {
-                render_segmented_item(
-                    SharedString::from(format!("rot-source-{source:?}")),
-                    label,
-                    cfg.rotation_source == source,
-                    tokens,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_rotation_source(source, cx);
-                    }),
-                )
-            })
-            .collect();
-            rot_rows.push(render_stacked_row(
+            rot_rows.push(render_row(
                 "icons/images.svg",
                 "轮换来源",
                 "选择自动切换时的壁纸来源",
-                None,
-                render_segmented_track(source_items, tokens),
+                Select::new(&view.rotation_source_select)
+                    .id("rot-source-select")
+                    .small()
+                    .menu_width(rem_px(200.0))
+                    .accessibility_label("轮换来源")
+                    .into_any_element(),
                 tokens,
             ));
         }
@@ -158,23 +125,20 @@ pub(super) fn append(
             (WallpaperFitMode::Span, "跨屏"),
         ]
         .into_iter()
-        .map(|(fit, label)| {
-            render_segmented_item(
-                SharedString::from(format!("fit-{fit:?}")),
-                label,
-                cfg.default_fit == fit,
-                tokens,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_default_fit(fit, cx);
-                }),
-            )
+        .map(|(fit, label)| SegmentOption {
+            id: SharedString::from(format!("fit-{fit:?}")),
+            label,
+            active: cfg.default_fit == fit,
+            on_click: Box::new(cx.listener(move |this, _, _, cx| {
+                this.set_default_fit(fit, cx);
+            })),
         })
         .collect();
         rule_rows.push(render_row(
             "icons/monitor.svg",
             "默认适应模式",
             "壁纸在屏幕上的显示方式",
-            render_segmented_track(fit_items, tokens),
+            render_segmented_group(fit_items, tokens),
             tokens,
         ));
     }
@@ -186,7 +150,7 @@ pub(super) fn append(
         rule_rows,
     );
 
-    let blacklisted = view.service.sorted_blacklist();
+    let blacklisted = &view.cached_blacklist;
     let clear_action = (!blacklisted.is_empty()).then(|| {
         Button::new("clear-blacklist-btn")
             .ghost()
@@ -210,7 +174,7 @@ pub(super) fn append(
         }
     } else {
         for key in blacklisted {
-            let (provider, id) = format_blacklist_label(&key);
+            let (provider, id) = format_blacklist_label(key);
             if !query.matches(&format!("轮换 黑名单 屏蔽 恢复 {provider} {key}")) {
                 continue;
             }

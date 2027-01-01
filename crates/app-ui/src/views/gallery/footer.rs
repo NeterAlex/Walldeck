@@ -9,6 +9,7 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab};
+use crate::views::primitives::{FONT_CAPTION_PX, RADIUS_FULL_PX, focus_ring_visible, rem_px};
 
 use super::FOOTER_ROW_HEIGHT_PX;
 
@@ -46,17 +47,17 @@ pub(super) fn render_footer_row(
             .id("gallery-footer-loading")
             .test_support()
             .aria_label(label.clone())
-            .h(crate::views::primitives::rem_px(30.0))
+            .h(rem_px(30.0))
             .px_4()
-            .rounded(px(999.0))
+            .rounded(px(RADIUS_FULL_PX))
             .bg(tokens.segment_track)
             .border_1()
             .border_color(tokens.border)
             .flex()
             .flex_row()
             .items_center()
-            .gap(crate::views::primitives::rem_px(6.0))
-            .text_size(crate::views::primitives::rem_px(12.0))
+            .gap(rem_px(6.0))
+            .text_size(rem_px(FONT_CAPTION_PX))
             .text_color(tokens.muted)
             .child(Spinner::new().xsmall().color(tokens.muted))
             .child(label)
@@ -70,33 +71,34 @@ pub(super) fn render_footer_row(
             .flex()
             .flex_row()
             .items_center()
-            .gap(crate::views::primitives::rem_px(8.0))
+            .gap(rem_px(8.0))
             .child(
                 div()
-                    .max_w(crate::views::primitives::rem_px(360.0))
+                    .max_w(rem_px(360.0))
                     .truncate()
-                    .text_size(crate::views::primitives::rem_px(12.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .text_color(tokens.muted)
                     .child(msg),
             )
-            .child(
+            .child(focus_ring_visible(
                 BaseButton::new("gallery-footer-retry")
                     .accessibility_label("重试")
-                    .h(crate::views::primitives::rem_px(28.0))
+                    .h(rem_px(28.0))
                     .px_4()
-                    .rounded(px(999.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(tokens.segment_track)
                     .border_1()
-                    .border_color(tokens.border)
+                    .border_color(tokens.control_border)
                     .hover(|style| style.bg(tokens.hover))
-                    .text_size(crate::views::primitives::rem_px(12.0))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.retry_load_more(tab, cx);
                     }))
                     .child("重试"),
-            )
+                tokens.ring,
+            ))
             .into_any_element()
     } else if has_more {
         let label: SharedString = if let Some((y, m)) = bing_next_ym {
@@ -104,23 +106,26 @@ pub(super) fn render_footer_row(
         } else {
             "继续加载更多".into()
         };
-        BaseButton::new("load-more-btn")
-            .accessibility_label(label.clone())
-            .h(crate::views::primitives::rem_px(30.0))
-            .px_5()
-            .rounded(px(999.0))
-            .bg(tokens.segment_track)
-            .border_1()
-            .border_color(tokens.border)
-            .hover(|style| style.bg(tokens.hover))
-            .text_size(crate::views::primitives::rem_px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(tokens.text)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.retry_load_more(tab, cx);
-            }))
-            .child(label)
-            .into_any_element()
+        focus_ring_visible(
+            BaseButton::new("load-more-btn")
+                .accessibility_label(label.clone())
+                .h(rem_px(30.0))
+                .px_5()
+                .rounded(px(RADIUS_FULL_PX))
+                .bg(tokens.segment_track)
+                .border_1()
+                .border_color(tokens.control_border)
+                .hover(|style| style.bg(tokens.hover))
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.retry_load_more(tab, cx);
+                }))
+                .child(label),
+            tokens.ring,
+        )
+        .into_any_element()
     } else {
         let label: SharedString = if tab == NavTab::Bing {
             if bing_is_searching {
@@ -139,7 +144,7 @@ pub(super) fn render_footer_row(
             .id("gallery-footer-end")
             .test_support()
             .aria_label(label.clone())
-            .text_size(crate::views::primitives::rem_px(11.5))
+            .text_size(rem_px(FONT_CAPTION_PX))
             .text_color(tokens.muted)
             .child(label)
             .into_any_element()
@@ -148,7 +153,8 @@ pub(super) fn render_footer_row(
     div()
         .id("gallery-footer-row")
         .w_full()
-        .h(crate::views::primitives::rem_px(FOOTER_ROW_HEIGHT_PX))
+        .px_4()
+        .h(rem_px(FOOTER_ROW_HEIGHT_PX))
         .flex()
         .items_center()
         .justify_center()

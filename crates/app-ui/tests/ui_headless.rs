@@ -13,8 +13,27 @@ use app_domain::{
 };
 use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
-use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, Bounds, Role, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    App, AppContext, Bounds, MouseButton, Role, SharedString, TestAppContext, Window, WindowBounds,
+    WindowOptions, px, size,
+};
+
+fn click_card_menu_item(
+    window: &mut Window,
+    menu_id: &'static str,
+    item_label: &str,
+    cx: &mut App,
+) {
+    window.click(menu_id, cx);
+    window.render_frame(cx);
+    let snap = window.find_by_label(item_label);
+    let center = snap.bounds().center();
+    window.pointer_move(center, None, cx);
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
+    window.render_frame(cx);
+}
 
 type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send>;
 
@@ -598,14 +617,14 @@ async fn single_monitor_applies_favorites_and_blacklists(cx: &mut TestAppContext
     .await;
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("download-bing:s1", cx);
+        click_card_menu_item(window, "menu-bing:s1", "下载原图", cx);
         window.click("apply-bing:s1", cx);
         // Single monitor skips the picker dialog.
         assert!(window.try_find("monitor-picker-overlay").is_none());
-        window.click("fav-bing:s1", cx);
+        click_card_menu_item(window, "menu-bing:s1", "收藏", cx);
         window.click("tab-favorites", cx);
         assert!(window.try_find("card-bing:s1").is_some());
-        window.click("ban-bing:s1", cx);
+        click_card_menu_item(window, "menu-bing:s1", "拉黑壁纸", cx);
         window.click("tab-bing", cx);
         assert!(window.try_find("card-bing:s1").is_none());
     })
@@ -699,7 +718,7 @@ async fn phase2_byok_attribution_and_backdrop_settings(cx: &mut TestAppContext) 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.find("attr-unsplash:u1").label(),
-            Some("Photo by Alex Chen · Unsplash")
+            Some("Alex Chen · Unsplash")
         );
         window.click("apply-unsplash:u1", cx);
         window.click("tab-settings", cx);
@@ -779,7 +798,7 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
 
     cx.update_window(handle, |_, window, cx| {
         // Inner action button must not open preview overlay.
-        window.click("fav-bing:p1", cx);
+        click_card_menu_item(window, "menu-bing:p1", "收藏", cx);
         assert!(window.try_find("preview-overlay").is_none());
 
         // Clicking card opens preview overlay with counter and metadata.
@@ -864,6 +883,28 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
         window.render_frame(cx);
         assert!(window.try_find("blacklist-restore-bing:p2").is_none());
         assert!(window.try_find("clear-blacklist-btn").is_none());
+        // Reversible clear-blacklist offers an Undo toast that restores cleared keys.
+        assert!(window.try_find("toast-action-blacklist").is_some());
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window
+            .try_find("toast-action-blacklist")
+            .is_some_and(|snap| {
+                snap.visible()
+                    && f32::from(snap.bounds().origin.y + snap.bounds().size.height) <= 750.0
+            })
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("toast-action-blacklist", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("blacklist-restore-bing:p2").is_some());
+        window.click("clear-blacklist-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("blacklist-restore-bing:p2").is_none());
         window.click("settings-search-clear", cx);
 
         // Wallhaven purity toggles remain hidden until an API key is configured.
@@ -1567,11 +1608,13 @@ async fn renders_cleanly_across_multiple_rem_sizes(cx: &mut TestAppContext) {
     .await;
 
     cx.update_window(handle, |_, window, cx| {
-        for rem_px in [12.0_f32, 16.0, 24.0] {
+        for rem_px in [12.0_f32, 16.0, 20.0, 24.0] {
             window.set_rem_size(px(rem_px));
             window.render_frame(cx);
-            assert!(window.try_find("active-tab-title").is_some());
-            assert!(window.try_find("card-bing:r1").is_some());
+            let title = window.find("active-tab-title");
+            let card = window.find("card-bing:r1");
+            assert!(f32::from(title.bounds().size.width) > 0.0);
+            assert!(f32::from(card.bounds().size.width) > 0.0);
         }
     })
     .unwrap();
@@ -1888,7 +1931,7 @@ async fn transient_feedback_uses_toast_with_replace_and_dismiss(cx: &mut TestApp
         .expect("open test window");
 
     cx.wait_for(handle, Duration::from_secs(2), |window, _| {
-        window.try_find("fav-bing:t1").is_some()
+        window.try_find("menu-bing:t1").is_some()
     })
     .await;
 
@@ -1897,16 +1940,14 @@ async fn transient_feedback_uses_toast_with_replace_and_dismiss(cx: &mut TestApp
         window.render_frame(cx);
 
         // Favorite confirmation appears as a floating Alert toast, not a layout-shifting banner.
-        window.click("fav-bing:t1", cx);
-        window.render_frame(cx);
+        click_card_menu_item(window, "menu-bing:t1", "收藏", cx);
         assert!(window.try_find("status-banner").is_none());
         let toast = window.find("toast-favorite");
         assert_eq!(toast.role(), Some(Role::Alert));
         assert_eq!(toast.label(), Some("已收藏：Cloud Harbor"));
 
         // Toggling again replaces the keyed toast in-place.
-        window.click("fav-bing:t1", cx);
-        window.render_frame(cx);
+        click_card_menu_item(window, "menu-bing:t1", "取消收藏", cx);
         assert_eq!(
             window.find("toast-favorite").label(),
             Some("已取消收藏：Cloud Harbor")
@@ -1927,9 +1968,8 @@ async fn transient_feedback_uses_toast_with_replace_and_dismiss(cx: &mut TestApp
 
     // Subsequent toast triggered away from the bottom-right corner must still auto-hide.
     cx.update_window(handle, |_, window, cx| {
-        window.hover("fav-bing:t1", cx);
-        window.click("fav-bing:t1", cx);
-        window.render_frame(cx);
+        window.hover("card-bing:t1", cx);
+        click_card_menu_item(window, "menu-bing:t1", "收藏", cx);
         assert!(window.try_find("toast-favorite").is_some());
     })
     .unwrap();
@@ -2067,14 +2107,13 @@ async fn blacklist_toast_undo_restores_item(cx: &mut TestAppContext) {
         .expect("open test window");
 
     cx.wait_for(handle, Duration::from_secs(2), |window, _| {
-        window.try_find("ban-bing:u1").is_some()
+        window.try_find("menu-bing:u1").is_some()
     })
     .await;
 
     cx.update_window(handle, |_, window, cx| {
         cx.set_reduce_motion(true);
-        window.click("ban-bing:u1", cx);
-        window.render_frame(cx);
+        click_card_menu_item(window, "menu-bing:u1", "拉黑壁纸", cx);
         assert!(service_check.snapshot().state.is_blacklisted("bing:u1"));
         assert!(window.try_find("toast-blacklist").is_some());
         assert!(window.try_find("toast-action-blacklist").is_some());
@@ -2085,6 +2124,240 @@ async fn blacklist_toast_undo_restores_item(cx: &mut TestAppContext) {
         assert_eq!(
             window.find("toast-blacklist").label(),
             Some("已从黑名单恢复该壁纸")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn clear_cache_requires_alert_dialog_confirmation(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("clear_cache_dialog");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "c1", "Calm Lake", 1920, 1080)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.click("tab-settings", cx);
+        window.click("settings-nav-storage", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("clear-cache-btn").is_some());
+
+        // Clicking clear-cache-btn opens AlertDialog without clearing immediately.
+        window.click("clear-cache-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("cancel").is_some());
+        assert!(window.try_find("ok").is_some());
+        assert!(window.try_find("toast-cache").is_none());
+
+        // Cancel closes dialog without triggering cleanup.
+        window.click("cancel", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("cancel").is_none());
+        assert!(window.try_find("toast-cache").is_none());
+
+        // Open dialog again; yield so deferred initial_focus_pending clears before confirming.
+        window.click("clear-cache-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.executor().timer(Duration::from_millis(50)).await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("toast-cache").is_some()
+    })
+    .await;
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn settings_dirty_checks_and_inline_proxy_validation(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("dirty_proxy");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        Vec::new(),
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("tab-settings", cx);
+        window.click("settings-nav-sources", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("save-wh-key-btn").disabled(), Some(true));
+
+        view.update(cx, |v, cx| {
+            v.set_wallhaven_key_input("demo-key", window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("save-wh-key-btn").disabled(), None);
+
+        window.click("settings-nav-network", cx);
+        window.click("proxy-mode-Custom", cx);
+        window.render_frame(cx);
+        view.update(cx, |v, cx| {
+            v.set_proxy_url_input("invalid://bad", window, cx);
+        });
+        window.render_frame(cx);
+        window.click("save-proxy-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proxy-url-error").is_some());
+
+        view.update(cx, |v, cx| {
+            v.set_proxy_url_input("http://127.0.0.1:7890", window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("proxy-url-error").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn remove_local_folder_supports_undo_toast_and_compact_viewport(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("undo_local_compact");
+    let local_dir = root.join("pics");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let folder_hash = app_core::stable_hash_hex(&local_dir.display().to_string());
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "v1", "Valley Mist", 1920, 1080)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+    service
+        .update_config(|cfg| cfg.local_folder_paths.push(local_dir.clone()))
+        .unwrap();
+    let service_check = service.clone();
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(920.), px(560.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        let win_close = window.find("win-close");
+        assert!(f32::from(win_close.bounds().size.width) > 0.0);
+
+        window.click("tab-settings", cx);
+        window.click("settings-nav-local", cx);
+        window.render_frame(cx);
+        let remove_id = SharedString::from(format!("remove-local-dir-{folder_hash}"));
+        assert!(window.try_find(remove_id.clone()).is_some());
+
+        window.click(remove_id, cx);
+        window.render_frame(cx);
+        assert!(
+            !service_check
+                .config()
+                .local_folder_paths
+                .contains(&local_dir)
+        );
+        assert!(window.try_find("toast-action-local-folder").is_some());
+
+        window.click("toast-action-local-folder", cx);
+        window.render_frame(cx);
+        assert!(
+            service_check
+                .config()
+                .local_folder_paths
+                .contains(&local_dir)
         );
     })
     .unwrap();

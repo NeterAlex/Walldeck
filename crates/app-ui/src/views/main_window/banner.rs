@@ -14,6 +14,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::div;
 
+use crate::views::primitives::{FONT_BODY_SM_PX, RADIUS_MD_PX, rem_px};
 use crate::views::settings::SettingsCategory;
 
 use super::BannerKind;
@@ -28,25 +29,28 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let (bg, border, icon) = match banner.kind {
+        let (bg, border, icon_color, icon) = match banner.kind {
             BannerKind::Error => (
                 theme.danger.alpha(0.13),
-                theme.danger.alpha(0.40),
+                theme.danger.alpha(0.65),
+                theme.danger,
                 IconName::TriangleAlert,
             ),
             BannerKind::Warning => (
                 theme.warning.alpha(0.13),
-                theme.warning.alpha(0.40),
+                theme.warning.alpha(0.65),
+                theme.warning,
                 IconName::TriangleAlert,
             ),
             BannerKind::Info => (
                 theme.info.alpha(0.13),
-                theme.info.alpha(0.40),
+                theme.info.alpha(0.65),
+                theme.info,
                 IconName::Info,
             ),
         };
         let fg = theme.foreground;
-        let mut actions = div().flex().flex_row().items_center().gap_2();
+        let mut actions = div().flex().flex_none().flex_row().items_center().gap_2();
         if banner.show_network_actions {
             actions = actions
                 .child(
@@ -98,29 +102,35 @@ impl MainWindow {
             .mb_3()
             .px_3()
             .py_2()
-            .rounded(crate::views::primitives::rem_px(8.0))
+            .rounded(rem_px(RADIUS_MD_PX))
             .bg(bg)
             .border_1()
             .border_color(border)
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
             .justify_between()
             .gap_3()
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
+                    .items_start()
                     .gap_2()
                     .flex_1()
                     .min_w_0()
-                    .child(Icon::new(icon).small().text_color(fg))
                     .child(
                         div()
-                            .text_sm()
+                            .flex_none()
+                            .pt(rem_px(2.0))
+                            .child(Icon::new(icon).small().text_color(icon_color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(rem_px(FONT_BODY_SM_PX))
                             .text_color(fg)
-                            .truncate()
                             .child(banner.text.clone()),
                     ),
             )

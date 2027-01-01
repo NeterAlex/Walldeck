@@ -1,17 +1,34 @@
 use std::time::Duration;
 
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::base::Link as BaseLink;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, MouseButton,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, rems, transparent_black,
+    AnyElement, AnyView, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    MouseButton, ParentElement as _, Rems, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, rems, transparent_black,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
 
 /// Fixed width of the expanded main navigation sidebar in logical pixels at 16px root rem.
 pub(crate) const SIDEBAR_WIDTH_PX: f32 = 184.0;
+/// Fixed height of the top bar / titlebar drag strip at 16px root rem.
+pub(crate) const TOPBAR_HEIGHT_PX: f32 = 48.0;
+
+// 5-step typography scale (all scaled via `rem_px`).
+pub(crate) const FONT_CAPTION_PX: f32 = 12.0;
+pub(crate) const FONT_BODY_SM_PX: f32 = 13.0;
+pub(crate) const FONT_BODY_PX: f32 = 14.0;
+pub(crate) const FONT_TITLE_PX: f32 = 16.0;
+pub(crate) const FONT_PAGE_TITLE_PX: f32 = 18.0;
+
+// 4-step corner radius scale (concentric nesting: inner ≈ max(0, outer - gap)).
+pub(crate) const RADIUS_SM_PX: f32 = 6.0;
+pub(crate) const RADIUS_MD_PX: f32 = 8.0;
+pub(crate) const RADIUS_LG_PX: f32 = 12.0;
+pub(crate) const RADIUS_FULL_PX: f32 = 999.0;
 
 pub(crate) const MOTION_HOVER: Duration = Duration::from_millis(140);
 pub(crate) const MOTION_MEDIA_FADE: Duration = Duration::from_millis(180);
@@ -56,16 +73,43 @@ pub(crate) fn focus_ring_visible<E: InteractiveElement>(el: E, ring: Hsla) -> E 
     el.focus_visible(move |style| style.border_color(ring))
 }
 
+/// Renders an external link with `Role::Link`, pointing-hand cursor, and app-owned URL dispatch.
+pub(crate) fn external_link_button(
+    id: impl Into<ElementId>,
+    aria_label: impl Into<SharedString>,
+    href: impl Into<SharedString>,
+    ring: Hsla,
+    on_open: impl Fn(&str, &ClickEvent, &mut Window, &mut App) + 'static,
+) -> BaseLink {
+    focus_ring_visible(
+        BaseLink::new(id)
+            .href(href)
+            .accessibility_label(aria_label)
+            .cursor_pointer()
+            .border_1()
+            .border_color(transparent_black())
+            .open_with(on_open),
+        ring,
+    )
+}
+
+/// Shared monochrome numeric container aligned via the theme's monospace font family.
+pub(crate) fn numeric_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .child(text.into())
+}
+
 /// Shared keyboard-shortcut hint chip so Topbar (`Ctrl K`) and Settings (`Ctrl F`) stay uniform.
 pub(crate) fn shortcut_hint_badge(label: &'static str, tokens: FluentTokens) -> Div {
     div()
-        .px(rem_px(5.0))
+        .px(rem_px(6.0))
         .py(px(1.0))
-        .rounded(rem_px(4.0))
+        .rounded(rem_px(RADIUS_SM_PX))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border)
-        .text_size(rem_px(10.5))
+        .text_size(rem_px(FONT_CAPTION_PX))
         .text_color(tokens.muted)
         .child(label)
 }
@@ -73,11 +117,92 @@ pub(crate) fn shortcut_hint_badge(label: &'static str, tokens: FluentTokens) -> 
 /// Shared floating card shell for popovers (filter panel, search suggestions, archive picker).
 pub(crate) fn popover_card(tokens: FluentTokens) -> Div {
     div()
-        .rounded(rem_px(12.0))
+        .rounded(rem_px(RADIUS_LG_PX))
         .bg(tokens.surface)
         .border_1()
-        .border_color(tokens.border)
+        .border_color(tokens.control_border)
         .shadow_md()
+}
+
+/// Shared unified segmented-control container (single outer silhouette, equal dividers).
+pub(crate) fn segmented_container(tokens: FluentTokens) -> Div {
+    div()
+        .p(rem_px(2.0))
+        .rounded(rem_px(RADIUS_MD_PX))
+        .bg(tokens.segment_track)
+        .border_1()
+        .border_color(tokens.border)
+        .flex()
+        .flex_row()
+        .items_center()
+}
+
+pub(crate) struct SegmentButtonProps {
+    pub(crate) id: ElementId,
+    pub(crate) label: &'static str,
+    pub(crate) active: bool,
+    pub(crate) idx: usize,
+    pub(crate) total: usize,
+    pub(crate) height_px: f32,
+    pub(crate) px_pad: f32,
+}
+
+/// Shared segment button inside `segmented_container`: end items match inner corner radius,
+/// middle items stay square with a single hairline divider between adjacent options.
+pub(crate) fn segmented_button(
+    props: SegmentButtonProps,
+    tokens: FluentTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let is_first = props.idx == 0;
+    let is_last = props.idx + 1 == props.total;
+    let inner_r = rem_px(RADIUS_SM_PX);
+    let btn = focus_ring_visible(
+        BaseButton::new(props.id)
+            .role(Role::Tab)
+            .accessibility_label(props.label)
+            .selected(props.active)
+            .h(rem_px(props.height_px))
+            .px(rem_px(props.px_pad))
+            .when(is_first, |b| b.rounded_l(inner_r))
+            .when(is_last, |b| b.rounded_r(inner_r))
+            .bg(if props.active {
+                tokens.segment_active
+            } else {
+                transparent_black()
+            })
+            .border_1()
+            .border_color(if props.active {
+                tokens.control_border
+            } else {
+                transparent_black()
+            })
+            .when(!props.active, |b| b.hover(|style| style.bg(tokens.hover)))
+            .text_size(rem_px(FONT_CAPTION_PX))
+            .font_weight(if props.active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if props.active {
+                tokens.text
+            } else {
+                tokens.muted
+            })
+            .on_click(on_click)
+            .child(props.label),
+        tokens.ring,
+    );
+    let mut slot = div().flex().flex_row().items_center();
+    if props.idx > 0 {
+        slot = slot.child(
+            div()
+                .w(px(1.0))
+                .h(rem_px(props.height_px - 10.0))
+                .bg(tokens.border),
+        );
+    }
+    slot.child(btn)
 }
 
 pub(crate) type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
@@ -105,7 +230,7 @@ pub(crate) fn overlay_icon_button(
     } else {
         overlay.action_hover
     };
-    let radius: gpui_kit::AbsoluteLength = if props.radius_px >= 999.0 {
+    let radius: gpui_kit::AbsoluteLength = if props.radius_px >= RADIUS_FULL_PX {
         px(props.radius_px).into()
     } else {
         rem_px(props.radius_px).into()
@@ -164,11 +289,11 @@ pub(crate) fn overlay_pill_button(
             .disabled(disabled)
             .h(rem_px(30.0))
             .px_3()
-            .rounded(rem_px(6.0))
+            .rounded(rem_px(RADIUS_SM_PX))
             .bg(bg)
             .border_1()
             .border_color(transparent_black())
-            .text_size(rem_px(12.0))
+            .text_size(rem_px(FONT_CAPTION_PX))
             .text_color(fg)
             .flex()
             .flex_row()

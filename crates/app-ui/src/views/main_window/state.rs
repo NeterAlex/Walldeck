@@ -21,8 +21,13 @@ use app_domain::WallhavenTopRange;
 use app_domain::current_year_month;
 use gpui_kit::App;
 use gpui_kit::Context;
+use gpui_kit::DismissEvent;
+use gpui_kit::Entity;
+use gpui_kit::Focusable as _;
+use gpui_kit::SharedString;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;
+use gpui_kit::component::menu::PopupMenu;
 
 use crate::views::filters::CollectionSourceFilter;
 use crate::views::filters::FilterChipKind;
@@ -40,7 +45,34 @@ const MAX_THUMB_FAILED: usize = 256;
 
 impl MainWindow {
     pub(crate) fn config_snapshot(&self) -> AppConfig {
-        self.service.config()
+        self.cached_config.clone()
+    }
+
+    pub(crate) fn refresh_cached_config(&mut self) {
+        if let Some((rev, cfg)) = self.service.config_if_changed(self.cached_config_rev) {
+            self.cached_config_rev = rev;
+            self.cached_config = cfg;
+        }
+    }
+
+    pub(crate) fn refresh_sidebar_summary(&mut self) {
+        if let Some((rev, summary)) = self
+            .service
+            .sidebar_summary_if_changed(self.cached_sidebar_rev)
+        {
+            self.cached_sidebar_rev = rev;
+            self.cached_sidebar_summary = summary;
+        }
+    }
+
+    pub(crate) fn refresh_blacklist_cache(&mut self) {
+        if let Some((rev, keys)) = self
+            .service
+            .sorted_blacklist_if_changed(self.cached_blacklist_rev)
+        {
+            self.cached_blacklist_rev = rev;
+            self.cached_blacklist = keys;
+        }
     }
 
     pub(crate) fn paths_snapshot(&self) -> AppPaths {
@@ -306,8 +338,20 @@ impl MainWindow {
         };
         items
             .into_iter()
-            .map(|item| {
-                let key = item.key.clone().into();
+            .enumerate()
+            .map(|(idx, item)| {
+                let key: SharedString = item.key.clone().into();
+                let id_key: SharedString = if tab == NavTab::History {
+                    format!("hist-{idx}-{key}").into()
+                } else {
+                    key.clone()
+                };
+                let card_id = SharedString::from(format!("card-{id_key}"));
+                let apply_id = SharedString::from(format!("apply-{id_key}"));
+                let menu_id = SharedString::from(format!("menu-{id_key}"));
+                let thumb_fade_id = SharedString::from(format!("thumb-fade-{id_key}"));
+                let thumb_failed_id = SharedString::from(format!("thumb-failed-{id_key}"));
+                let attr_id = SharedString::from(format!("attr-{id_key}"));
                 let title = item.title.clone().into();
                 let dims = item.dimensions_label().into();
                 let badge = match item.resolution_badge() {
@@ -317,11 +361,18 @@ impl MainWindow {
                 };
                 let attribution = item.author_name.as_deref().map(|author| {
                     let provider = provider_label(&item.provider_id);
-                    format!("Photo by {author} · {provider}").into()
+                    format!("{author} · {provider}").into()
                 });
                 DisplayWallpaper {
                     item: Rc::new(item),
                     key,
+                    id_key,
+                    card_id,
+                    apply_id,
+                    menu_id,
+                    thumb_fade_id,
+                    thumb_failed_id,
+                    attr_id,
                     title,
                     dims,
                     badge,
@@ -337,6 +388,29 @@ impl MainWindow {
         self.pages_rev = self.pages_rev.wrapping_add(1);
     }
 
+    pub(crate) fn open_card_menu(
+        &mut self,
+        id_key: SharedString,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.close_card_menu(cx);
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.open_card_menu = Some((id_key, menu));
+        self.card_menu_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub(crate) fn close_card_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_card_menu.take().is_some() {
+            self.card_menu_sub = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn prepare_tab_activation(
         &mut self,
         tab: NavTab,
@@ -350,6 +424,8 @@ impl MainWindow {
         }
         self.active_tab = tab;
         self.hovered_card_id = None;
+        self.open_card_menu = None;
+        self.card_menu_sub = None;
         self.monitor_picker_item = None;
         self.picker_previous_focus = None;
         self.pending_picker_focus = false;
@@ -663,6 +739,32 @@ impl MainWindow {
         self.settings_search_input.update(cx, |input, cx| {
             input.set_value(query.to_string(), window, cx);
         });
+        cx.notify();
+    }
+
+    pub fn set_wallhaven_key_input(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.wallhaven_key_input.update(cx, |input, cx| {
+            input.set_value(value.to_string(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn set_proxy_url_input(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.proxy_url_input.update(cx, |input, cx| {
+            input.set_value(value.to_string(), window, cx);
+        });
+        // InputState::set_value suppresses InputEvent::Change, so clear stale validation here.
+        self.proxy_url_error = None;
         cx.notify();
     }
 

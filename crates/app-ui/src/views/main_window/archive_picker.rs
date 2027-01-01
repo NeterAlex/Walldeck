@@ -16,10 +16,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::transparent_black;
 
 use crate::theme::FluentTokens;
-use crate::views::primitives::{focus_ring_visible, popover_card};
+use crate::views::primitives::{
+    FONT_CAPTION_PX, RADIUS_MD_PX, TOPBAR_HEIGHT_PX, focus_ring_visible, popover_card, rem_px,
+    rem_scale,
+};
 
 use super::ArchivePickerKind;
 use super::MainWindow;
+
+// Matches Topbar leading inset: pl_4 (16) + title (~36) + gap (10) = 62;
+// when sidebar is collapsed, add expand-btn (30) + gap (10) = 102.
+const ARCHIVE_PICKER_LEFT_EXPANDED_PX: f32 = 62.0;
+const ARCHIVE_PICKER_LEFT_COLLAPSED_PX: f32 = 102.0;
 
 impl MainWindow {
     pub(super) fn render_archive_picker(
@@ -31,27 +39,21 @@ impl MainWindow {
     ) -> impl IntoElement {
         let max_ym = current_year_month();
         let left_offset = if self.sidebar_collapsed {
-            crate::views::primitives::rem_px(100.0)
+            rem_px(ARCHIVE_PICKER_LEFT_COLLAPSED_PX)
         } else {
-            crate::views::primitives::rem_px(60.0)
+            rem_px(ARCHIVE_PICKER_LEFT_EXPANDED_PX)
         };
         let dialog_label = match kind {
             ArchivePickerKind::Year => "选择年份",
             ArchivePickerKind::Month => "选择月份",
         };
 
-        let mut grid = div()
-            .flex()
-            .flex_col()
-            .gap(crate::views::primitives::rem_px(4.0));
+        let mut grid = div().flex().flex_col().gap(rem_px(4.0));
         match kind {
             ArchivePickerKind::Year => {
                 let years: Vec<i32> = (BING_ARCHIVE_MIN_YM.0..=max_ym.0).rev().collect();
                 for row in years.chunks(4) {
-                    let mut row_div = div()
-                        .flex()
-                        .flex_row()
-                        .gap(crate::views::primitives::rem_px(4.0));
+                    let mut row_div = div().flex().flex_row().gap(rem_px(4.0));
                     for &year in row {
                         let active = year == self.archive_year;
                         row_div = row_div.child(focus_ring_visible(
@@ -60,9 +62,9 @@ impl MainWindow {
                             )))
                             .accessibility_label(format!("{year}年"))
                             .selected(active)
-                            .w(crate::views::primitives::rem_px(58.0))
-                            .h(crate::views::primitives::rem_px(30.0))
-                            .rounded(crate::views::primitives::rem_px(8.0))
+                            .w(rem_px(58.0))
+                            .h(rem_px(30.0))
+                            .rounded(rem_px(RADIUS_MD_PX))
                             .bg(if active {
                                 tokens.primary_bg
                             } else {
@@ -71,7 +73,7 @@ impl MainWindow {
                             .border_1()
                             .border_color(transparent_black())
                             .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-                            .text_size(crate::views::primitives::rem_px(12.0))
+                            .text_size(rem_px(FONT_CAPTION_PX))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
@@ -82,8 +84,9 @@ impl MainWindow {
                             } else {
                                 tokens.text
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_archive_year_month(year, this.archive_month, cx);
+                                this.main_focus.focus(window, cx);
                             }))
                             .child(format!("{year}")),
                             tokens.ring,
@@ -95,10 +98,7 @@ impl MainWindow {
             ArchivePickerKind::Month => {
                 let months: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
                 for row in months.chunks(4) {
-                    let mut row_div = div()
-                        .flex()
-                        .flex_row()
-                        .gap(crate::views::primitives::rem_px(4.0));
+                    let mut row_div = div().flex().flex_row().gap(rem_px(4.0));
                     for &month in row {
                         let ym = (self.archive_year, month);
                         let enabled = ym >= BING_ARCHIVE_MIN_YM && ym <= max_ym;
@@ -110,9 +110,9 @@ impl MainWindow {
                             .accessibility_label(format!("{month}月"))
                             .selected(active && enabled)
                             .disabled(!enabled)
-                            .w(crate::views::primitives::rem_px(52.0))
-                            .h(crate::views::primitives::rem_px(30.0))
-                            .rounded(crate::views::primitives::rem_px(8.0))
+                            .w(rem_px(52.0))
+                            .h(rem_px(30.0))
+                            .rounded(rem_px(RADIUS_MD_PX))
                             .opacity(if enabled { 1.0 } else { 0.35 })
                             .bg(if active && enabled {
                                 tokens.primary_bg
@@ -124,7 +124,7 @@ impl MainWindow {
                             .when(enabled && !active, |d| {
                                 d.hover(|style| style.bg(tokens.hover))
                             })
-                            .text_size(crate::views::primitives::rem_px(12.0))
+                            .text_size(rem_px(FONT_CAPTION_PX))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
@@ -135,8 +135,9 @@ impl MainWindow {
                             } else {
                                 tokens.text
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_archive_year_month(this.archive_year, month, cx);
+                                this.main_focus.focus(window, cx);
                             }))
                             .child(format!("{month}月")),
                             tokens.ring,
@@ -151,8 +152,9 @@ impl MainWindow {
             .id("archive-picker-layer")
             .absolute()
             .inset_0()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.archive_picker = None;
+                this.main_focus.focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -162,7 +164,7 @@ impl MainWindow {
                     .test_support()
                     .aria_label(dialog_label)
                     .absolute()
-                    .top(crate::views::primitives::rem_px(46.0))
+                    .top(rem_px(TOPBAR_HEIGHT_PX))
                     .left(left_offset)
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.stop_propagation();
@@ -172,15 +174,9 @@ impl MainWindow {
                             crate::views::primitives::MOTION_POPOVER_ENTER,
                         )
                         .fade(0.15, 1.0)
-                        .slide_y(
-                            gpui_kit::px(-6.0 * crate::views::primitives::rem_scale(window)),
-                            gpui_kit::px(0.0),
-                        )
+                        .slide_y(gpui_kit::px(-6.0 * rem_scale(window)), gpui_kit::px(0.0))
                         .apply(
-                            popover_card(tokens)
-                                .relative()
-                                .p(crate::views::primitives::rem_px(8.0))
-                                .child(grid),
+                            popover_card(tokens).relative().p(rem_px(8.0)).child(grid),
                             "archive-picker-enter",
                         ),
                     ),

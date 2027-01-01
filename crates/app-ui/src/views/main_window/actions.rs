@@ -588,7 +588,7 @@ impl MainWindow {
             ToastKind::Info,
             "已拉黑该壁纸，后续将自动跳过",
             Some("blacklist"),
-            Some(super::toast::ToastAction::UndoBlacklist {
+            Some(super::toast::ToastUndo::Blacklist {
                 key: key.to_string(),
             }),
             cx,

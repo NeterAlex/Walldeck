@@ -1,17 +1,18 @@
 use app_domain::{AppConfig, ThemeMode, WindowBackdropMode};
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
+use crate::views::primitives::{FONT_CAPTION_PX, rem_px};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_segmented_item,
-    render_segmented_track, render_stacked_row,
+    SegmentOption, SettingSection, SettingsQuery, push_section_if_non_empty, render_row,
+    render_segmented_group, render_stacked_row,
 };
 
 pub(super) fn append(
@@ -31,23 +32,20 @@ pub(super) fn append(
             (ThemeMode::System, "跟随系统"),
         ]
         .into_iter()
-        .map(|(mode, label)| {
-            render_segmented_item(
-                SharedString::from(format!("theme-mode-{mode:?}")),
-                label,
-                cfg.theme_mode == mode,
-                tokens,
-                cx.listener(move |this, _, window, cx| {
-                    this.set_theme_mode(mode, window, cx);
-                }),
-            )
+        .map(|(mode, label)| SegmentOption {
+            id: SharedString::from(format!("theme-mode-{mode:?}")),
+            label,
+            active: cfg.theme_mode == mode,
+            on_click: Box::new(cx.listener(move |this, _, window, cx| {
+                this.set_theme_mode(mode, window, cx);
+            })),
         })
         .collect();
         theme_rows.push(render_row(
             "icons/eye.svg",
             "外观模式",
             "浅色、深色，或跟随系统设置",
-            render_segmented_track(theme_items, tokens),
+            render_segmented_group(theme_items, tokens),
             tokens,
         ));
     }
@@ -69,16 +67,13 @@ pub(super) fn append(
             (WindowBackdropMode::Acrylic, "Acrylic"),
         ]
         .into_iter()
-        .map(|(mode, label)| {
-            render_segmented_item(
-                SharedString::from(format!("backdrop-mode-{mode:?}")),
-                label,
-                cfg.backdrop_mode == mode,
-                tokens,
-                cx.listener(move |this, _, window, cx| {
-                    this.set_backdrop_mode(mode, window, cx);
-                }),
-            )
+        .map(|(mode, label)| SegmentOption {
+            id: SharedString::from(format!("backdrop-mode-{mode:?}")),
+            label,
+            active: cfg.backdrop_mode == mode,
+            on_click: Box::new(cx.listener(move |this, _, window, cx| {
+                this.set_backdrop_mode(mode, window, cx);
+            })),
         })
         .collect();
         window_rows.push(render_stacked_row(
@@ -86,7 +81,7 @@ pub(super) fn append(
             "窗口材质",
             "纯色最省资源，其余为系统半透明材质",
             None,
-            render_segmented_track(backdrop_items, tokens),
+            render_segmented_group(backdrop_items, tokens),
             tokens,
         ));
     }
@@ -94,23 +89,20 @@ pub(super) fn append(
         let motion_items = app_domain::MotionMode::ALL
             .iter()
             .copied()
-            .map(|mode| {
-                render_segmented_item(
-                    SharedString::from(format!("motion-mode-{mode:?}")),
-                    mode.label(),
-                    cfg.motion_mode == mode,
-                    tokens,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_motion_mode(mode, cx);
-                    }),
-                )
+            .map(|mode| SegmentOption {
+                id: SharedString::from(format!("motion-mode-{mode:?}")),
+                label: mode.label(),
+                active: cfg.motion_mode == mode,
+                on_click: Box::new(cx.listener(move |this, _, _, cx| {
+                    this.set_motion_mode(mode, cx);
+                })),
             })
             .collect();
         window_rows.push(render_row(
             "icons/sparkles.svg",
             "动态效果",
             "跟随系统「动画效果」设置，或手动开启/减弱",
-            render_segmented_track(motion_items, tokens),
+            render_segmented_group(motion_items, tokens),
             tokens,
         ));
     }
@@ -141,15 +133,21 @@ pub(super) fn append(
     if (cfg.sync_wallpaper_with_theme || query.is_searching())
         && query.matches("外观 主题联动 浅色关键词 深色关键词 搜索偏好")
     {
+        let light_dirty =
+            view.light_kw_input.read(cx).value().trim() != cfg.light_wallpaper_keyword.trim();
+        let dark_dirty =
+            view.dark_kw_input.read(cx).value().trim() != cfg.dark_wallpaper_keyword.trim();
+        let kw_dirty = light_dirty || dark_dirty;
         sync_rows.push(render_stacked_row(
             "icons/search.svg",
             "搜索关键词偏好",
             "可选，在线轮换时分别用于浅色与深色模式",
             Some(
                 Button::new("save-theme-kw-btn")
-                    .outline()
+                    .primary()
                     .small()
                     .label("保存")
+                    .disabled(!kw_dirty)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_theme_keywords(cx);
                     }))
@@ -168,7 +166,7 @@ pub(super) fn append(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(crate::views::primitives::rem_px(11.0))
+                                .text_size(rem_px(FONT_CAPTION_PX))
                                 .text_color(tokens.muted)
                                 .child("浅色"),
                         )
@@ -186,7 +184,7 @@ pub(super) fn append(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(crate::views::primitives::rem_px(11.0))
+                                .text_size(rem_px(FONT_CAPTION_PX))
                                 .text_color(tokens.muted)
                                 .child("深色"),
                         )

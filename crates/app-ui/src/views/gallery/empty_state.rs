@@ -10,7 +10,9 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab};
-use crate::views::primitives::{focus_ring_visible, rem_px};
+use crate::views::primitives::{
+    FONT_BODY_SM_PX, FONT_CAPTION_PX, FONT_TITLE_PX, RADIUS_FULL_PX, focus_ring_visible, rem_px,
+};
 use crate::views::settings::SettingsCategory;
 
 #[derive(Clone, Copy)]
@@ -57,7 +59,7 @@ pub(super) fn render_empty_state(
             ),
             NavTab::Wallhaven => (
                 "icons/images.svg",
-                "未找到匹配的壁纸",
+                "暂无 Wallhaven 壁纸",
                 "可以尝试更换搜索关键词、关闭屏幕筛选或检查代理设置",
                 Some("重新加载"),
                 Some(EmptyAction::Reload),
@@ -78,7 +80,7 @@ pub(super) fn render_empty_state(
             ),
             NavTab::Konachan => (
                 "icons/images.svg",
-                "未找到匹配的 Konachan 壁纸",
+                "暂无 Konachan 壁纸",
                 "可尝试放宽分辨率或方向筛选，或使用英文标签重新搜索",
                 Some("重新加载"),
                 Some(EmptyAction::Reload),
@@ -123,7 +125,7 @@ pub(super) fn render_empty_state(
         .child(
             div()
                 .size(rem_px(44.0))
-                .rounded(px(999.0))
+                .rounded(px(RADIUS_FULL_PX))
                 .bg(tokens.segment_track)
                 .flex()
                 .items_center()
@@ -132,7 +134,7 @@ pub(super) fn render_empty_state(
         )
         .child(
             div()
-                .text_base()
+                .text_size(rem_px(FONT_TITLE_PX))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .child(title),
@@ -141,7 +143,7 @@ pub(super) fn render_empty_state(
             div()
                 .max_w(rem_px(420.0))
                 .text_center()
-                .text_sm()
+                .text_size(rem_px(FONT_BODY_SM_PX))
                 .line_height(relative(1.6))
                 .text_color(muted_fg)
                 .child(desc),
@@ -152,12 +154,12 @@ pub(super) fn render_empty_state(
                     .accessibility_label(label)
                     .h(rem_px(32.0))
                     .px_4()
-                    .rounded(px(999.0))
+                    .rounded(px(RADIUS_FULL_PX))
                     .bg(tokens.primary_bg)
                     .border_1()
                     .border_color(transparent_black())
                     .hover(|style| style.opacity(0.9))
-                    .text_size(rem_px(12.5))
+                    .text_size(rem_px(FONT_CAPTION_PX))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.primary_fg)
                     .on_click(cx.listener(move |this, _, window, cx| match act {

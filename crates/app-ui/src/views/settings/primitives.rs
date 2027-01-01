@@ -1,14 +1,15 @@
-use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, relative, transparent_black,
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::ui_tooltip_text;
-use crate::views::primitives::focus_ring_visible;
+use crate::views::primitives::{
+    FONT_BODY_SM_PX, FONT_CAPTION_PX, RADIUS_LG_PX, RADIUS_MD_PX, SegmentButtonProps, rem_px,
+    segmented_button, segmented_container,
+};
 
 use super::SettingsCategory;
 
@@ -64,8 +65,8 @@ pub(super) fn push_section_if_non_empty(
 
 fn icon_badge(icon_path: &'static str, tokens: FluentTokens) -> AnyElement {
     div()
-        .size(crate::views::primitives::rem_px(28.0))
-        .rounded(crate::views::primitives::rem_px(8.0))
+        .size(rem_px(28.0))
+        .rounded(rem_px(RADIUS_MD_PX))
         .bg(tokens.segment_track)
         .flex()
         .flex_none()
@@ -116,16 +117,16 @@ pub(super) fn render_row_with_tooltip(
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .gap(crate::views::primitives::rem_px(2.0))
+                        .gap(rem_px(2.0))
                         .child(
                             div()
-                                .text_size(crate::views::primitives::rem_px(13.0))
+                                .text_size(rem_px(FONT_BODY_SM_PX))
                                 .text_color(tokens.text)
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(crate::views::primitives::rem_px(11.5))
+                                .text_size(rem_px(FONT_CAPTION_PX))
                                 .text_color(tokens.muted)
                                 .truncate()
                                 .child(subtitle),
@@ -149,17 +150,17 @@ pub(super) fn render_row(
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(crate::views::primitives::rem_px(2.0))
+        .gap(rem_px(2.0))
         .child(
             div()
-                .text_size(crate::views::primitives::rem_px(13.0))
+                .text_size(rem_px(FONT_BODY_SM_PX))
                 .text_color(tokens.text)
                 .child(title),
         );
     if !subtitle.is_empty() {
         text_col = text_col.child(
             div()
-                .text_size(crate::views::primitives::rem_px(11.5))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .line_height(relative(1.45))
                 .text_color(tokens.muted)
                 .child(subtitle),
@@ -204,17 +205,17 @@ pub(super) fn render_stacked_row(
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(crate::views::primitives::rem_px(2.0))
+        .gap(rem_px(2.0))
         .child(
             div()
-                .text_size(crate::views::primitives::rem_px(13.0))
+                .text_size(rem_px(FONT_BODY_SM_PX))
                 .text_color(tokens.text)
                 .child(title),
         );
     if !subtitle.is_empty() {
         text_col = text_col.child(
             div()
-                .text_size(crate::views::primitives::rem_px(11.5))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .line_height(relative(1.45))
                 .text_color(tokens.muted)
                 .child(subtitle),
@@ -251,12 +252,7 @@ pub(super) fn render_stacked_row(
         .flex_col()
         .gap_2()
         .child(header)
-        .child(
-            div()
-                .pl(crate::views::primitives::rem_px(40.0))
-                .w_full()
-                .child(body),
-        )
+        .child(div().pl(rem_px(40.0)).w_full().child(body))
         .into_any_element()
 }
 
@@ -268,7 +264,7 @@ pub(super) fn render_section_card_with_action(
 ) -> AnyElement {
     let mut card = div()
         .w_full()
-        .rounded(crate::views::primitives::rem_px(12.0))
+        .rounded(rem_px(RADIUS_LG_PX))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border)
@@ -293,7 +289,7 @@ pub(super) fn render_section_card_with_action(
         .justify_between()
         .child(
             div()
-                .text_size(crate::views::primitives::rem_px(12.0))
+                .text_size(rem_px(FONT_CAPTION_PX))
                 .text_color(tokens.muted)
                 .child(title),
         );
@@ -305,60 +301,43 @@ pub(super) fn render_section_card_with_action(
         .w_full()
         .flex()
         .flex_col()
-        .gap(crate::views::primitives::rem_px(6.0))
+        .gap(rem_px(6.0))
         .child(heading)
         .child(card)
         .into_any_element()
 }
 
-pub(super) fn render_segmented_item(
-    id: SharedString,
-    label: &'static str,
-    active: bool,
-    tokens: FluentTokens,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    focus_ring_visible(
-        BaseButton::new(id)
-            .role(Role::Tab)
-            .accessibility_label(label)
-            .selected(active)
-            .h(crate::views::primitives::rem_px(26.0))
-            .px(crate::views::primitives::rem_px(11.0))
-            .rounded(crate::views::primitives::rem_px(7.0))
-            .bg(if active {
-                tokens.segment_active
-            } else {
-                transparent_black()
-            })
-            .border_1()
-            .border_color(if active {
-                tokens.border
-            } else {
-                transparent_black()
-            })
-            .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-            .text_size(crate::views::primitives::rem_px(12.0))
-            .text_color(if active { tokens.text } else { tokens.muted })
-            .on_click(on_click)
-            .child(label),
-        tokens.ring,
-    )
-    .into_any_element()
+pub(super) type SegmentClickHandler =
+    Box<dyn Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static>;
+
+pub(super) struct SegmentOption {
+    pub(super) id: SharedString,
+    pub(super) label: &'static str,
+    pub(super) active: bool,
+    pub(super) on_click: SegmentClickHandler,
 }
 
-pub(super) fn render_segmented_track(items: Vec<AnyElement>, tokens: FluentTokens) -> AnyElement {
-    let mut track = div()
-        .p(crate::views::primitives::rem_px(3.0))
-        .rounded(crate::views::primitives::rem_px(9.0))
-        .bg(tokens.segment_track)
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(crate::views::primitives::rem_px(2.0));
-    for item in items {
-        track = track.child(item);
+pub(super) fn render_segmented_group(
+    options: Vec<SegmentOption>,
+    tokens: FluentTokens,
+) -> AnyElement {
+    let total = options.len();
+    let mut track = segmented_container(tokens);
+    for (idx, opt) in options.into_iter().enumerate() {
+        let on_click = opt.on_click;
+        track = track.child(segmented_button(
+            SegmentButtonProps {
+                id: opt.id.into(),
+                label: opt.label,
+                active: opt.active,
+                idx,
+                total,
+                height_px: 26.0,
+                px_pad: 11.0,
+            },
+            tokens,
+            move |ev, win, cx| on_click(ev, win, cx),
+        ));
     }
     track.into_any_element()
 }

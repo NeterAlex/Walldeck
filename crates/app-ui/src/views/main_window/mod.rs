@@ -19,13 +19,17 @@ use std::sync::atomic::AtomicU64;
 use app_core::ApplicationService;
 use app_core::CacheStats;
 use app_core::GalleryStateFlags;
+use app_core::SidebarSummary;
 use app_core::WallpaperItem;
+use app_domain::AppConfig;
 use app_domain::KonachanSorting;
 use app_domain::MAX_ORIGINAL_CACHE_MB;
 use app_domain::MAX_THUMB_CACHE_MB;
 use app_domain::MIN_ORIGINAL_CACHE_MB;
 use app_domain::MIN_THUMB_CACHE_MB;
 use app_domain::ProxyMode;
+use app_domain::RotationInterval;
+use app_domain::RotationSource;
 use app_domain::WallhavenSorting;
 use app_domain::current_year_month;
 use gpui_kit::AnyView;
@@ -49,8 +53,12 @@ use gpui_kit::Task;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::select::SelectEvent;
+use gpui_kit::component::select::SelectItem;
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::div;
@@ -71,6 +79,7 @@ use crate::views::filters::render_search_suggestions;
 use crate::views::gallery::render_gallery;
 use crate::views::monitor_picker::render_monitor_picker;
 use crate::views::preview::render_preview_overlay;
+use crate::views::primitives::{FONT_CAPTION_PX, RADIUS_LG_PX, RADIUS_SM_PX, rem_px};
 use crate::views::settings::SettingsCategory;
 use crate::views::settings::render_settings;
 
@@ -128,10 +137,47 @@ pub(crate) struct FeedTabPage {
     pub(crate) has_more: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RotationIntervalOption(pub(crate) RotationInterval);
+
+impl SelectItem for RotationIntervalOption {
+    type Value = RotationInterval;
+
+    fn title(&self) -> SharedString {
+        self.0.label().into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RotationSourceOption(pub(crate) RotationSource);
+
+impl SelectItem for RotationSourceOption {
+    type Value = RotationSource;
+
+    fn title(&self) -> SharedString {
+        self.0.label().into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DisplayWallpaper {
     pub(crate) item: Rc<WallpaperItem>,
     pub(crate) key: SharedString,
+    pub(crate) id_key: SharedString,
+    pub(crate) card_id: SharedString,
+    pub(crate) apply_id: SharedString,
+    pub(crate) menu_id: SharedString,
+    pub(crate) thumb_fade_id: SharedString,
+    pub(crate) thumb_failed_id: SharedString,
+    pub(crate) attr_id: SharedString,
     pub(crate) title: SharedString,
     pub(crate) dims: SharedString,
     pub(crate) badge: &'static str,
@@ -306,11 +352,11 @@ impl Render for TooltipLabel {
         div()
             .px_2()
             .py_1()
-            .rounded(crate::views::primitives::rem_px(5.0))
+            .rounded(rem_px(RADIUS_SM_PX))
             .bg(cx.theme().popover)
             .border_1()
             .border_color(cx.theme().border)
-            .text_xs()
+            .text_size(rem_px(FONT_CAPTION_PX))
             .text_color(cx.theme().popover_foreground)
             .child(self.text.clone())
     }
@@ -349,6 +395,7 @@ pub struct MainWindow {
     pub(crate) settings_category: SettingsCategory,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) proxy_mode_selection: ProxyMode,
+    pub(crate) proxy_url_error: Option<SharedString>,
     pub(crate) folder_picker_open: bool,
     pub(crate) tab_filters: TabFilterState,
     pub(crate) filter_popover_open: bool,
@@ -367,6 +414,12 @@ pub struct MainWindow {
     pages_rev: u64,
     filter_rev: u64,
     cached_flags: GalleryStateFlags,
+    pub(crate) cached_config_rev: u64,
+    pub(crate) cached_config: AppConfig,
+    pub(crate) cached_sidebar_rev: (u64, u64, u64),
+    pub(crate) cached_sidebar_summary: SidebarSummary,
+    pub(crate) cached_blacklist_rev: u64,
+    pub(crate) cached_blacklist: Vec<String>,
     cached_visible: Option<VisibleItemsCache>,
     pub(crate) row_sizes_cache: Option<RowSizesCache>,
     pub(crate) thumb_paths: HashMap<String, PathBuf>,
@@ -389,7 +442,11 @@ pub struct MainWindow {
     toast_stack_state: gpui_kit::base::ToastStackState,
     toast_seq: u64,
     toast_clock_running: bool,
+    toast_clock_interval: Option<std::time::Duration>,
+    toast_clock_task: Option<Task<()>>,
     pub(crate) hovered_card_id: Option<SharedString>,
+    pub(crate) open_card_menu: Option<(SharedString, Entity<gpui_kit::component::menu::PopupMenu>)>,
+    card_menu_sub: Option<Subscription>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
     apply_seq: Arc<AtomicU64>,
@@ -406,6 +463,8 @@ pub struct MainWindow {
     pub(crate) dark_kw_input: Entity<InputState>,
     pub(crate) local_folder_input: Entity<InputState>,
     pub(crate) proxy_url_input: Entity<InputState>,
+    pub(crate) rotation_interval_select: Entity<SelectState<Vec<RotationIntervalOption>>>,
+    pub(crate) rotation_source_select: Entity<SelectState<Vec<RotationSourceOption>>>,
     pub(crate) thumb_limit_slider: Entity<SliderState>,
     pub(crate) original_limit_slider: Entity<SliderState>,
     _subscriptions: Vec<Subscription>,
@@ -419,7 +478,15 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let cfg = service.config();
+        let (cached_config_rev, cfg) = service
+            .config_if_changed(0)
+            .unwrap_or_else(|| (1, service.config()));
+        let (cached_sidebar_rev, cached_sidebar_summary) = service
+            .sidebar_summary_if_changed((0, 0, 0))
+            .unwrap_or_else(|| ((1, 1, 1), service.sidebar_summary()));
+        let (cached_blacklist_rev, cached_blacklist) = service
+            .sorted_blacklist_if_changed(0)
+            .unwrap_or_else(|| (1, service.sorted_blacklist()));
         let cache_stats = CacheStats::default();
 
         let search_input = cx.new(|cx| InputState::new(window, cx));
@@ -472,6 +539,30 @@ impl MainWindow {
             s.set_value(cfg.custom_proxy_url.clone(), window, cx);
             s
         });
+
+        let interval_items: Vec<RotationIntervalOption> = RotationInterval::ALL
+            .iter()
+            .copied()
+            .map(RotationIntervalOption)
+            .collect();
+        let interval_idx = interval_items
+            .iter()
+            .position(|opt| opt.0 == cfg.rotation_interval)
+            .map(IndexPath::new);
+        let rotation_interval_select =
+            cx.new(|cx| SelectState::new(interval_items, interval_idx, window, cx));
+
+        let source_items: Vec<RotationSourceOption> = RotationSource::ALL
+            .iter()
+            .copied()
+            .map(RotationSourceOption)
+            .collect();
+        let source_idx = source_items
+            .iter()
+            .position(|opt| opt.0 == cfg.rotation_source)
+            .map(IndexPath::new);
+        let rotation_source_select =
+            cx.new(|cx| SelectState::new(source_items, source_idx, window, cx));
 
         let thumb_limit_slider = cx.new(|_| {
             SliderState::new()
@@ -546,6 +637,81 @@ impl MainWindow {
                 }
             }),
         );
+        subs.push(cx.subscribe(
+            &wallhaven_key_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save_wallhaven_key(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &pexels_key_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save_pexels_key(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &unsplash_key_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save_unsplash_key(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &light_kw_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save_theme_keywords(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &dark_kw_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save_theme_keywords(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &local_folder_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.add_local_folder_from_input(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &proxy_url_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.proxy_url_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.save_proxy_settings(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &rotation_interval_select,
+            |this, _, event: &SelectEvent<Vec<RotationIntervalOption>>, cx| {
+                if let SelectEvent::Confirm(Some(interval)) = event {
+                    this.set_rotation_interval(*interval, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &rotation_source_select,
+            |this, _, event: &SelectEvent<Vec<RotationSourceOption>>, cx| {
+                if let SelectEvent::Confirm(Some(source)) = event {
+                    this.set_rotation_source(*source, cx);
+                }
+            },
+        ));
         subs.push(
             cx.subscribe(&thumb_limit_slider, |this, _, event: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = event {
@@ -602,6 +768,7 @@ impl MainWindow {
             settings_category: SettingsCategory::Appearance,
             sidebar_collapsed: false,
             proxy_mode_selection: cfg.proxy_mode,
+            proxy_url_error: None,
             folder_picker_open: false,
             tab_filters: TabFilterState::default(),
             filter_popover_open: false,
@@ -620,6 +787,12 @@ impl MainWindow {
             pages_rev: 1,
             filter_rev: 1,
             cached_flags,
+            cached_config_rev,
+            cached_config: cfg,
+            cached_sidebar_rev,
+            cached_sidebar_summary,
+            cached_blacklist_rev,
+            cached_blacklist,
             cached_visible: None,
             row_sizes_cache: None,
             thumb_paths: HashMap::new(),
@@ -642,7 +815,11 @@ impl MainWindow {
             toast_stack_state: gpui_kit::base::ToastStackState::default(),
             toast_seq: 0,
             toast_clock_running: false,
+            toast_clock_interval: None,
+            toast_clock_task: None,
             hovered_card_id: None,
+            open_card_menu: None,
+            card_menu_sub: None,
             preview: None,
             preview_request_id: 0,
             apply_seq: Arc::new(AtomicU64::new(0)),
@@ -657,6 +834,8 @@ impl MainWindow {
             dark_kw_input,
             local_folder_input,
             proxy_url_input,
+            rotation_interval_select,
+            rotation_source_select,
             thumb_limit_slider,
             original_limit_slider,
             _subscriptions: subs,
@@ -743,6 +922,9 @@ impl Render for MainWindow {
             }
         }
         self.refresh_gallery_flags();
+        self.refresh_cached_config();
+        self.refresh_sidebar_summary();
+        self.refresh_blacklist_cache();
         let config = self.config_snapshot();
         let backdrop = config.backdrop_mode;
         let is_dark = resolve_is_dark(config.theme_mode);
@@ -760,7 +942,7 @@ impl Render for MainWindow {
         let body = if self.active_tab == NavTab::Settings {
             render_settings(self, &config, window, tokens, cx)
         } else {
-            render_gallery(self, &config, &monitors, window, tokens, cx)
+            render_gallery(self, &config, &monitors, is_maximized, window, tokens, cx)
         };
 
         let mut panel = div()
@@ -771,7 +953,7 @@ impl Render for MainWindow {
             .flex_col()
             .overflow_hidden()
             .when(!is_maximized, |d| {
-                d.rounded(crate::views::primitives::rem_px(14.0))
+                d.rounded(rem_px(RADIUS_LG_PX))
                     .border_1()
                     .border_color(tokens.border)
             })
