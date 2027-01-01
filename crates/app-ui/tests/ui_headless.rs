@@ -15,11 +15,16 @@ use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
 use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    App, AppContext, Bounds, MouseButton, Role, TestAppContext, Window, WindowBounds,
+    App, AppContext, Bounds, MouseButton, Role, SharedString, TestAppContext, Window, WindowBounds,
     WindowOptions, px, size,
 };
 
-fn click_card_menu_item(window: &mut Window, menu_id: &str, item_label: &str, cx: &mut App) {
+fn click_card_menu_item(
+    window: &mut Window,
+    menu_id: &'static str,
+    item_label: &str,
+    cx: &mut App,
+) {
     window.click(menu_id, cx);
     window.render_frame(cx);
     let snap = window.find_by_label(item_label);
@@ -2230,9 +2235,7 @@ async fn settings_dirty_checks_and_inline_proxy_validation(cx: &mut TestAppConte
         assert_eq!(window.find("save-wh-key-btn").disabled(), Some(true));
 
         view.update(cx, |v, cx| {
-            v.wallhaven_key_input
-                .update(cx, |input, cx| input.set_value("demo-key", window, cx));
-            cx.notify();
+            v.set_wallhaven_key_input("demo-key", window, cx);
         });
         window.render_frame(cx);
         assert_eq!(window.find("save-wh-key-btn").disabled(), Some(false));
@@ -2241,9 +2244,7 @@ async fn settings_dirty_checks_and_inline_proxy_validation(cx: &mut TestAppConte
         window.click("proxy-mode-Custom", cx);
         window.render_frame(cx);
         view.update(cx, |v, cx| {
-            v.proxy_url_input
-                .update(cx, |input, cx| input.set_value("invalid://bad", window, cx));
-            cx.notify();
+            v.set_proxy_url_input("invalid://bad", window, cx);
         });
         window.render_frame(cx);
         window.click("save-proxy-btn", cx);
@@ -2251,10 +2252,7 @@ async fn settings_dirty_checks_and_inline_proxy_validation(cx: &mut TestAppConte
         assert!(window.try_find("proxy-url-error").is_some());
 
         view.update(cx, |v, cx| {
-            v.proxy_url_input.update(cx, |input, cx| {
-                input.set_value("http://127.0.0.1:7890", window, cx)
-            });
-            cx.notify();
+            v.set_proxy_url_input("http://127.0.0.1:7890", window, cx);
         });
         window.render_frame(cx);
         assert!(window.try_find("proxy-url-error").is_none());
@@ -2318,10 +2316,10 @@ async fn remove_local_folder_supports_undo_toast_and_compact_viewport(cx: &mut T
         window.click("tab-settings", cx);
         window.click("settings-nav-local", cx);
         window.render_frame(cx);
-        let remove_id = format!("remove-local-dir-{folder_hash}");
-        assert!(window.try_find(remove_id.as_str()).is_some());
+        let remove_id = SharedString::from(format!("remove-local-dir-{folder_hash}"));
+        assert!(window.try_find(remove_id.clone()).is_some());
 
-        window.click(remove_id.as_str(), cx);
+        window.click(remove_id, cx);
         window.render_frame(cx);
         assert!(
             !service_check

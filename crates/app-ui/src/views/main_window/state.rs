@@ -713,6 +713,32 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn set_wallhaven_key_input(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.wallhaven_key_input.update(cx, |input, cx| {
+            input.set_value(value.to_string(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn set_proxy_url_input(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.proxy_url_input.update(cx, |input, cx| {
+            input.set_value(value.to_string(), window, cx);
+        });
+        // InputState::set_value suppresses InputEvent::Change, so clear stale validation here.
+        self.proxy_url_error = None;
+        cx.notify();
+    }
+
     pub fn reload_active_tab(&mut self, cx: &mut Context<Self>) {
         self.clear_thumb_failed();
         if self.active_tab.is_feed() {
