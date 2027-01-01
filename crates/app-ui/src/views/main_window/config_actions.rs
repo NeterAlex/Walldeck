@@ -412,6 +412,14 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn set_motion_mode(&mut self, mode: app_domain::MotionMode, cx: &mut Context<Self>) {
+        if !self.update_config(|c| c.motion_mode = mode, cx) {
+            return;
+        }
+        crate::theme::apply_motion_preference(mode, cx);
+        cx.notify();
+    }
+
     pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
         match self.service.apply_autostart(enabled) {
             Ok(()) => {

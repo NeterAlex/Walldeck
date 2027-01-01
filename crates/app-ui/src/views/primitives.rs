@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -10,6 +12,13 @@ use crate::theme::{FluentTokens, overlay_palette};
 
 /// Fixed width of the expanded main navigation sidebar in logical pixels at 16px root rem.
 pub(crate) const SIDEBAR_WIDTH_PX: f32 = 184.0;
+
+pub(crate) const MOTION_HOVER: Duration = Duration::from_millis(140);
+pub(crate) const MOTION_MEDIA_FADE: Duration = Duration::from_millis(180);
+pub(crate) const MOTION_POPOVER_ENTER: Duration = Duration::from_millis(150);
+pub(crate) const MOTION_OVERLAY_ENTER: Duration = Duration::from_millis(180);
+pub(crate) const MOTION_BANNER_ENTER: Duration = Duration::from_millis(160);
+pub(crate) const BANNER_AUTO_DISMISS_DELAY: Duration = Duration::from_secs(4);
 
 /// Converts a design pixel value (authored against a 16px root rem) into relative `Rems`.
 pub(crate) const fn rem_px(px_val: f32) -> Rems {

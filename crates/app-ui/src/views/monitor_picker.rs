@@ -15,6 +15,7 @@ pub fn render_monitor_picker(
     item: &WallpaperItem,
     monitors: &[MonitorInfo],
     focus: &FocusHandle,
+    window: &gpui_kit::Window,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
@@ -88,34 +89,46 @@ pub fn render_monitor_picker(
         .items_center()
         .justify_center()
         .child(
-            div()
-                .w(rem_px(380.0))
-                .p_5()
-                .rounded(rem_px(12.0))
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(div().text_base().text_color(fg).child("选择应用屏幕"))
-                .child(div().text_sm().text_color(muted_fg).child(format!(
-                    "{} · {}",
-                    item.title,
-                    item.dimensions_label()
-                )))
-                .child(target_buttons)
-                .child(
-                    div().pt_1().flex().justify_end().child(
-                        Button::new("picker-cancel")
-                            .ghost()
-                            .small()
-                            .label("取消")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cancel_monitor_picker(cx);
-                            })),
+            gpui_kit::base::animation::EffectTransition::new(
+                crate::views::primitives::MOTION_OVERLAY_ENTER,
+            )
+            .fade(0.2, 1.0)
+            .slide_y(
+                gpui_kit::px(8.0 * crate::views::primitives::rem_scale(window)),
+                gpui_kit::px(0.0),
+            )
+            .apply(
+                div()
+                    .relative()
+                    .w(rem_px(380.0))
+                    .p_5()
+                    .rounded(rem_px(12.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_base().text_color(fg).child("选择应用屏幕"))
+                    .child(div().text_sm().text_color(muted_fg).child(format!(
+                        "{} · {}",
+                        item.title,
+                        item.dimensions_label()
+                    )))
+                    .child(target_buttons)
+                    .child(
+                        div().pt_1().flex().justify_end().child(
+                            Button::new("picker-cancel")
+                                .ghost()
+                                .small()
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_monitor_picker(cx);
+                                })),
+                        ),
                     ),
-                ),
+                "monitor-picker-card-enter",
+            ),
         )
         .focus_trap("monitor-picker-overlay", focus)
         .into_any_element()

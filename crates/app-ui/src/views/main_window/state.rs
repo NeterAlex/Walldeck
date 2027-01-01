@@ -349,6 +349,7 @@ impl MainWindow {
             self.search_terms.insert(prev, cur);
         }
         self.active_tab = tab;
+        self.hovered_card_id = None;
         self.monitor_picker_item = None;
         self.picker_previous_focus = None;
         self.pending_picker_focus = false;

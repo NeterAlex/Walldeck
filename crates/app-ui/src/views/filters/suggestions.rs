@@ -29,6 +29,7 @@ const ANIME_INSPIRATION_TAGS: &[&str] = &[
 
 pub(crate) fn render_search_suggestions(
     view: &MainWindow,
+    window: &gpui_kit::Window,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
 ) -> Option<AnyElement> {
@@ -196,14 +197,26 @@ pub(crate) fn render_search_suggestions(
                     .flex()
                     .justify_center()
                     .child(
-                        popover_card(tokens)
-                            .id("search-suggest-card")
-                            .w(crate::views::primitives::rem_px(360.0))
-                            .p(crate::views::primitives::rem_px(12.0))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.stop_propagation();
-                            }))
-                            .child(content),
+                        gpui_kit::base::animation::EffectTransition::new(
+                            crate::views::primitives::MOTION_POPOVER_ENTER,
+                        )
+                        .fade(0.15, 1.0)
+                        .slide_y(
+                            px(-6.0 * crate::views::primitives::rem_scale(window)),
+                            px(0.0),
+                        )
+                        .apply(
+                            popover_card(tokens)
+                                .relative()
+                                .id("search-suggest-card")
+                                .w(crate::views::primitives::rem_px(360.0))
+                                .p(crate::views::primitives::rem_px(12.0))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                }))
+                                .child(content),
+                            "search-suggest-enter",
+                        ),
                     ),
             )
             .into_any_element(),

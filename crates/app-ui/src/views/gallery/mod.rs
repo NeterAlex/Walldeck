@@ -7,6 +7,7 @@ use std::rc::Rc;
 use app_domain::{AppConfig, MonitorInfo};
 use gpui_kit::base::v_virtual_list;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window,
     div, px, size,
@@ -203,6 +204,7 @@ pub fn render_gallery(
                             is_lock_screen,
                         },
                         tokens,
+                        window,
                         cx,
                     ));
                 }
@@ -270,9 +272,10 @@ fn render_skeleton_grid(
                     .flex_1()
                     .h_full()
                     .rounded(rem_px(12.0))
-                    .bg(tokens.segment_track)
                     .border_1()
-                    .border_color(tokens.border),
+                    .border_color(tokens.border)
+                    .overflow_hidden()
+                    .child(Skeleton::new().size_full().rounded(rem_px(12.0))),
             );
         }
         grid = grid.child(row);

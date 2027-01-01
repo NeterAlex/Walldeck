@@ -24,6 +24,7 @@ impl MainWindow {
     pub(super) fn render_archive_picker(
         &self,
         kind: ArchivePickerKind,
+        window: &gpui_kit::Window,
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -157,7 +158,7 @@ impl MainWindow {
                 cx.notify();
             }))
             .child(
-                popover_card(tokens)
+                div()
                     .id("archive-picker-popover")
                     .role(Role::Dialog)
                     .test_support()
@@ -165,11 +166,26 @@ impl MainWindow {
                     .absolute()
                     .top(crate::views::primitives::rem_px(46.0))
                     .left(left_offset)
-                    .p(crate::views::primitives::rem_px(8.0))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.stop_propagation();
                     }))
-                    .child(grid),
+                    .child(
+                        gpui_kit::base::animation::EffectTransition::new(
+                            crate::views::primitives::MOTION_POPOVER_ENTER,
+                        )
+                        .fade(0.15, 1.0)
+                        .slide_y(
+                            gpui_kit::px(-6.0 * crate::views::primitives::rem_scale(window)),
+                            gpui_kit::px(0.0),
+                        )
+                        .apply(
+                            popover_card(tokens)
+                                .relative()
+                                .p(crate::views::primitives::rem_px(8.0))
+                                .child(grid),
+                            "archive-picker-enter",
+                        ),
+                    ),
             )
     }
 }

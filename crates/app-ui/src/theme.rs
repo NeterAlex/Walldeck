@@ -1,10 +1,11 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use app_domain::{ThemeMode, WindowBackdropMode};
+use app_domain::{MotionMode, ThemeMode, WindowBackdropMode};
 use app_platform::{
     BackdropKind, apply_system_backdrop, read_apps_use_light_theme, set_immersive_dark_mode,
 };
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::theme::{Theme, ThemeMode as ComponentThemeMode};
 use gpui_kit::{App, Hsla, Styled as _, Window, WindowBackgroundAppearance, transparent_black};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
@@ -63,6 +64,16 @@ pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.colors.foreground = palette.text;
         theme.colors.muted_foreground = palette.muted;
     });
+}
+
+/// Applies the user's `MotionMode` preference onto `gpui-base`'s global reduced-motion state.
+pub fn apply_motion_preference(mode: MotionMode, cx: &mut App) {
+    let preference = match mode {
+        MotionMode::System => ReduceMotionPreference::System,
+        MotionMode::On => ReduceMotionPreference::Allow,
+        MotionMode::Reduced => ReduceMotionPreference::Reduce,
+    };
+    set_reduce_motion_preference(preference, cx);
 }
 
 pub fn backdrop_to_window_bg(mode: WindowBackdropMode) -> WindowBackgroundAppearance {

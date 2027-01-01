@@ -20,8 +20,8 @@ use crate::backend::{WindowsSystemActions, WindowsWallpaperPlatform};
 use crate::event_queue::{WakeSender, wake_channel};
 use crate::image_cache::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache};
 use crate::theme::{
-    apply_theme, apply_window_backdrop, backdrop_to_window_bg, resolve_is_dark,
-    set_cached_system_is_light,
+    apply_motion_preference, apply_theme, apply_window_backdrop, backdrop_to_window_bg,
+    resolve_is_dark, set_cached_system_is_light,
 };
 use crate::views::{BannerKind, BannerMessage, MainWindow};
 
@@ -174,7 +174,9 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             crate::views::main_window::ensure_keybindings(cx);
-            apply_theme(service_for_app.config().theme_mode, cx);
+            let startup_cfg = service_for_app.config();
+            apply_theme(startup_cfg.theme_mode, cx);
+            apply_motion_preference(startup_cfg.motion_mode, cx);
 
             let slot: Arc<Mutex<Option<WindowSlot>>> = Arc::new(Mutex::new(None));
             let opening: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));

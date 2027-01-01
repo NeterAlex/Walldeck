@@ -1,17 +1,23 @@
 use std::rc::Rc;
 
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::base::animation::ease_out_cubic;
+use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton, ObjectFit,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, div, img, px,
+    Animation, AnimationExt as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    MouseButton, ObjectFit, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
+    div, img, px,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
 use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
-use crate::views::primitives::{OverlayButtonProps, overlay_icon_button};
+use crate::views::primitives::{
+    MOTION_HOVER, MOTION_MEDIA_FADE, OverlayButtonProps, overlay_icon_button,
+};
 
 pub(super) struct CardProps<'a> {
     pub(super) display: &'a DisplayWallpaper,
@@ -27,6 +33,7 @@ pub(super) fn render_card(
     view: &MainWindow,
     props: CardProps<'_>,
     tokens: FluentTokens,
+    window: &mut Window,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     let CardProps {
@@ -73,11 +80,20 @@ pub(super) fn render_card(
             .bg(tokens.segment_track)
             .overflow_hidden()
             .child(
-                img(path)
-                    .image_cache(&view.l1_cache)
-                    .w_full()
-                    .h_full()
-                    .object_fit(ObjectFit::Cover),
+                div()
+                    .size_full()
+                    .child(
+                        img(path)
+                            .image_cache(&view.l1_cache)
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .with_animation(
+                        SharedString::from(format!("thumb-fade-{id_key}")),
+                        Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
+                        |el, delta| el.opacity(delta),
+                    ),
             )
             .into_any_element()
     } else if thumb_failed {
@@ -117,7 +133,7 @@ pub(super) fn render_card(
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(IconName::Loader).small().text_color(tokens.muted))
+            .child(Spinner::new().small().color(tokens.muted))
             .into_any_element()
     };
 
@@ -125,6 +141,15 @@ pub(super) fn render_card(
     let fav_id = SharedString::from(format!("fav-{id_key}"));
     let ban_id = SharedString::from(format!("ban-{id_key}"));
     let card_id = SharedString::from(format!("card-{id_key}"));
+    let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
+    let hover_key = id_key.clone();
+    let hover_opacity = transition(
+        (id_key.clone(), "card-hover-opacity"),
+        if is_hovered { 1.0_f32 } else { 0.0_f32 },
+        Transition::new(MOTION_HOVER),
+        window,
+        cx,
+    );
     let source_url = (!item.page_url.is_empty())
         .then(|| item.page_url.clone())
         .or_else(|| item.author_url.clone());
@@ -133,7 +158,6 @@ pub(super) fn render_card(
 
     let mut card = div()
         .relative()
-        .group("wallpaper-card")
         .id(card_id)
         .role(Role::Button)
         .test_support()
@@ -149,6 +173,17 @@ pub(super) fn render_card(
         .bg(tokens.surface)
         .overflow_hidden()
         .hover(|style| style.border_color(tokens.muted))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered {
+                if this.hovered_card_id.as_ref() != Some(&hover_key) {
+                    this.hovered_card_id = Some(hover_key.clone());
+                    cx.notify();
+                }
+            } else if this.hovered_card_id.as_ref() == Some(&hover_key) {
+                this.hovered_card_id = None;
+                cx.notify();
+            }
+        }))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_preview_at((*item_for_preview).clone(), history_idx, window, cx);
         }))
@@ -168,8 +203,7 @@ pub(super) fn render_card(
                 .text_size(crate::views::primitives::rem_px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(overlay.text_bright)
-                .opacity(0.0)
-                .group_hover("wallpaper-card", |style| style.opacity(1.0))
+                .opacity(hover_opacity)
                 .child(badge),
         );
     }
@@ -245,8 +279,7 @@ pub(super) fn render_card(
         .items_center()
         .justify_between()
         .gap(crate::views::primitives::rem_px(4.0))
-        .opacity(0.0)
-        .group_hover("wallpaper-card", |style| style.opacity(1.0));
+        .opacity(hover_opacity);
 
     let mut metadata = div().flex().flex_col().min_w_0().gap(px(1.0)).child(
         div()
@@ -312,15 +345,18 @@ pub(super) fn render_card(
             }))),
             stop_mouse_down: true,
         },
-        Icon::default()
-            .path(if is_downloading {
-                "icons/loader.svg"
-            } else {
-                "icons/download.svg"
-            })
-            .xsmall()
-            .text_color(overlay.text)
-            .into_any_element(),
+        if is_downloading {
+            Spinner::new()
+                .xsmall()
+                .color(overlay.text)
+                .into_any_element()
+        } else {
+            Icon::default()
+                .path("icons/download.svg")
+                .xsmall()
+                .text_color(overlay.text)
+                .into_any_element()
+        },
         cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.download_wallpaper((*item_for_download).clone(), cx);
@@ -401,15 +437,18 @@ pub(super) fn render_card(
             }))),
             stop_mouse_down: true,
         },
-        Icon::default()
-            .path(if is_lock_applying {
-                "icons/loader.svg"
-            } else {
-                "icons/lock.svg"
-            })
-            .xsmall()
-            .text_color(overlay.text)
-            .into_any_element(),
+        if is_lock_applying {
+            Spinner::new()
+                .xsmall()
+                .color(overlay.text)
+                .into_any_element()
+        } else {
+            Icon::default()
+                .path("icons/lock.svg")
+                .xsmall()
+                .text_color(overlay.text)
+                .into_any_element()
+        },
         cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.apply_lock_screen_item((*item_for_lock).clone(), cx);

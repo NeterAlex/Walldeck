@@ -14,7 +14,7 @@ use app_domain::{
 use app_store::{FileConfigRepository, FileStateRepository};
 use app_ui::{DEFAULT_L1_LIMIT_BYTES, L1ImageCache, MainWindow, NavTab};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext, Bounds, Role, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send>;
 
@@ -1573,6 +1573,260 @@ async fn renders_cleanly_across_multiple_rem_sizes(cx: &mut TestAppContext) {
             assert!(window.try_find("active-tab-title").is_some());
             assert!(window.try_find("card-bing:r1").is_some());
         }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn motion_mode_setting_updates_reduce_motion_flag(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("motion_mode");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "mm1", "Quiet Dawn", 1920, 1080)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("tab-settings", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("motion-mode-System").is_some());
+        assert!(window.try_find("motion-mode-On").is_some());
+        assert!(window.try_find("motion-mode-Reduced").is_some());
+
+        window.click("motion-mode-Reduced", cx);
+        assert!(cx.reduce_motion());
+
+        window.click("motion-mode-On", cx);
+        assert!(!cx.reduce_motion());
+
+        window.click("motion-mode-System", cx);
+        assert!(window.try_find("motion-mode-System").is_some());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn card_hover_tracks_single_active_card_without_clobber(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("card_hover");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![
+            sample_item("bing", "h1", "First Ridge", 3840, 2160),
+            sample_item("bing", "h2", "Second Valley", 3840, 2160),
+        ],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:h1").is_some() && window.try_find("card-bing:h2").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.hover("card-bing:h1", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).hovered_card_id(), Some("bing:h1"));
+
+        window.hover("card-bing:h2", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).hovered_card_id(), Some("bing:h2"));
+
+        // Traverse back to exercise the non-clobber guard in reverse element order.
+        window.hover("card-bing:h1", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).hovered_card_id(), Some("bing:h1"));
+
+        cx.set_reduce_motion(true);
+        window.hover("card-bing:h2", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).hovered_card_id(), Some("bing:h2"));
+
+        window.click("tab-favorites", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).hovered_card_id(), None);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn animations_respect_reduce_motion_and_preserve_overlay_a11y(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("reduce_motion_a11y");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![
+            MonitorInfo {
+                id: "mon-1".into(),
+                index: 1,
+                width: 3840,
+                height: 2160,
+                left: 0,
+                top: 0,
+                is_primary: true,
+            },
+            MonitorInfo {
+                id: "mon-2".into(),
+                index: 2,
+                width: 2560,
+                height: 1440,
+                left: 3840,
+                top: 0,
+                is_primary: false,
+            },
+        ],
+        vec![sample_item("bing", "a1", "Calm Horizon", 3840, 2160)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("card-bing:a1").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+
+        // Preview overlay keeps Role::Dialog and active focus trap.
+        window.click("card-bing:a1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("preview-overlay-host").role(),
+            Some(Role::Dialog)
+        );
+        assert!(window.try_find("preview-overlay").is_some());
+        let preview_trap = gpui_kit::base::active_focus_trap(window, cx);
+        assert!(preview_trap.is_some());
+
+        // Monitor picker overlay keeps Role::Dialog and layered focus trap.
+        window.click("preview-apply-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("monitor-picker-overlay-host").role(),
+            Some(Role::Dialog)
+        );
+        assert!(window.try_find("monitor-picker-overlay").is_some());
+        assert!(gpui_kit::base::active_focus_trap(window, cx).is_some());
+
+        // Escape dismisses immediately with no lingering exit phase.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("monitor-picker-overlay").is_none());
+        assert!(gpui_kit::base::active_focus_trap(window, cx) == preview_trap);
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("preview-overlay").is_none());
+        assert!(gpui_kit::base::active_focus_trap(window, cx).is_none());
+
+        // Filter popover keeps Role::Dialog and closes immediately on Escape.
+        window.click("tab-wallhaven", cx);
+        window.render_frame(cx);
+        window.click("toolbar-filter-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("filter-popover-panel").role(),
+            Some(Role::Dialog)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("filter-popover-panel").is_none());
+
+        // Trigger status banner via missing Pexels API key and verify Role::Status.
+        window.click("tab-pexels", cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("status-banner").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(window.find("status-banner").role(), Some(Role::Status));
     })
     .unwrap();
 
