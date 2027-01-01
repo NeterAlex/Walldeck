@@ -555,7 +555,13 @@ pub(crate) fn render_preview_overlay(
                     this.open_attribution_url(&url, cx);
                 }),
             )
-            .child("出处 ↗"),
+            .child("出处")
+            .child(
+                Icon::default()
+                    .path("icons/external-link.svg")
+                    .xsmall()
+                    .text_color(overlay.text_bright),
+            ),
         );
     }
 

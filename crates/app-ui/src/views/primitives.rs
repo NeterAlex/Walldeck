@@ -3,9 +3,9 @@ use std::time::Duration;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Div, ElementId, InteractiveElement as _, MouseButton,
+    AnyElement, AnyView, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, MouseButton,
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, rems,
+    div, px, rems, transparent_black,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
@@ -21,6 +21,7 @@ pub(crate) const MOTION_BANNER_ENTER: Duration = Duration::from_millis(160);
 pub(crate) const MOTION_TOAST_ENTER: Duration = Duration::from_millis(180);
 pub(crate) const MOTION_TOAST_EXIT: Duration = Duration::from_millis(160);
 pub(crate) const TOAST_AUTOHIDE_DELAY: Duration = Duration::from_secs(4);
+pub(crate) const TOAST_UNDO_AUTOHIDE_DELAY: Duration = Duration::from_secs(6);
 
 /// Converts a design pixel value (authored against a 16px root rem) into relative `Rems`.
 pub(crate) const fn rem_px(px_val: f32) -> Rems {
@@ -48,6 +49,25 @@ pub(crate) fn provider_label_or<'a>(provider_id: &'a str, fallback: &'a str) -> 
         "local" => "本地图库",
         _ => fallback,
     }
+}
+
+/// Applies a zero-layout-shift keyboard focus ring (caller must already reserve `border_1()`).
+pub(crate) fn focus_ring_visible<E: InteractiveElement>(el: E, ring: Hsla) -> E {
+    el.focus_visible(move |style| style.border_color(ring))
+}
+
+/// Shared keyboard-shortcut hint chip so Topbar (`Ctrl K`) and Settings (`Ctrl F`) stay uniform.
+pub(crate) fn shortcut_hint_badge(label: &'static str, tokens: FluentTokens) -> Div {
+    div()
+        .px(rem_px(5.0))
+        .py(px(1.0))
+        .rounded(rem_px(4.0))
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(tokens.border)
+        .text_size(rem_px(10.5))
+        .text_color(tokens.muted)
+        .child(label)
 }
 
 /// Shared floating card shell for popovers (filter panel, search suggestions, archive picker).
@@ -90,20 +110,25 @@ pub(crate) fn overlay_icon_button(
     } else {
         rem_px(props.radius_px).into()
     };
-    BaseButton::new(props.id)
-        .accessibility_label(props.aria_label)
-        .disabled(props.disabled)
-        .size(rem_px(props.size_px))
-        .rounded(radius)
-        .bg(overlay.action_bg)
-        .when(!props.disabled, |b| b.hover(move |s| s.bg(hover_bg)))
-        .when(props.disabled, |b| b.opacity(0.55))
-        .when_some(props.tooltip, |b, tip| b.tooltip(tip))
-        .when(props.stop_mouse_down, |b| {
-            b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        })
-        .on_click(on_click)
-        .child(icon)
+    focus_ring_visible(
+        BaseButton::new(props.id)
+            .accessibility_label(props.aria_label)
+            .disabled(props.disabled)
+            .size(rem_px(props.size_px))
+            .rounded(radius)
+            .bg(overlay.action_bg)
+            .border_1()
+            .border_color(transparent_black())
+            .when(!props.disabled, |b| b.hover(move |s| s.bg(hover_bg)))
+            .when(props.disabled, |b| b.opacity(0.55))
+            .when_some(props.tooltip, |b, tip| b.tooltip(tip))
+            .when(props.stop_mouse_down, |b| {
+                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .on_click(on_click)
+            .child(icon),
+        overlay.text_bright,
+    )
 }
 
 /// Shared dark-scrim pill action button (icon + label) backed by `gpui_kit::base::Button`.
@@ -133,21 +158,26 @@ pub(crate) fn overlay_pill_button(
             overlay.text_bright,
         )
     };
-    BaseButton::new(id)
-        .accessibility_label(aria_label)
-        .disabled(disabled)
-        .h(rem_px(30.0))
-        .px_3()
-        .rounded(rem_px(6.0))
-        .bg(bg)
-        .text_size(rem_px(12.0))
-        .text_color(fg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(rem_px(6.0))
-        .when(!disabled, |b| b.hover(move |s| s.bg(hover_bg)))
-        .when(disabled, |b| b.opacity(0.55))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
+    focus_ring_visible(
+        BaseButton::new(id)
+            .accessibility_label(aria_label)
+            .disabled(disabled)
+            .h(rem_px(30.0))
+            .px_3()
+            .rounded(rem_px(6.0))
+            .bg(bg)
+            .border_1()
+            .border_color(transparent_black())
+            .text_size(rem_px(12.0))
+            .text_color(fg)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(6.0))
+            .when(!disabled, |b| b.hover(move |s| s.bg(hover_bg)))
+            .when(disabled, |b| b.opacity(0.55))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click),
+        overlay.text_bright,
+    )
 }

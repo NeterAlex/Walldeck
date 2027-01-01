@@ -14,6 +14,7 @@ use gpui_kit::Styled as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::Window;
 use gpui_kit::WindowControlArea;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::Icon;
 use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable as _;
@@ -21,9 +22,10 @@ use gpui_kit::component::input::Input;
 use gpui_kit::div;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::px;
-use gpui_kit::rgba;
+use gpui_kit::transparent_black;
 
 use crate::theme::FluentTokens;
+use crate::views::primitives::{focus_ring_visible, rem_scale, shortcut_hint_badge};
 
 use super::ArchivePickerKind;
 use super::MainWindow;
@@ -45,7 +47,7 @@ impl MainWindow {
         let show_archive_pager = self.active_tab == NavTab::Bing;
         let show_search = self.active_tab.supports_search();
         let show_filter = self.active_tab.supports_filter();
-        let show_kbd_hint = f32::from(window.viewport_size().width) >= 1060.0;
+        let show_kbd_hint = f32::from(window.viewport_size().width) >= 1060.0 * rem_scale(window);
 
         let mut left = div()
             .h_full()
@@ -55,19 +57,15 @@ impl MainWindow {
             .gap(crate::views::primitives::rem_px(10.0));
 
         if self.sidebar_collapsed {
-            left = left.child(
-                div()
-                    .id("sidebar-expand-btn")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("展开侧栏")
+            left = left.child(focus_ring_visible(
+                BaseButton::new("sidebar-expand-btn")
+                    .accessibility_label("展开侧栏")
                     .size(crate::views::primitives::rem_px(30.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
+                    .border_1()
+                    .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .tooltip(ui_tooltip("展开侧栏"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_sidebar(cx);
@@ -78,22 +76,12 @@ impl MainWindow {
                             .small()
                             .text_color(tokens.muted),
                     ),
-            );
+                tokens.ring,
+            ));
         }
 
-        // Always keep exactly one `active-tab-title` heading node across all views.
-        if is_settings {
-            left = left.child(
-                div()
-                    .id("active-tab-title")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(self.active_tab.label())
-                    .absolute()
-                    .size(px(1.0))
-                    .opacity(0.0),
-            );
-        } else {
+        // Settings renders the single visible `active-tab-title` heading in its rail.
+        if !is_settings {
             left = left.child(
                 div()
                     .id("active-tab-title")
@@ -154,24 +142,19 @@ impl MainWindow {
                 .flex_row()
                 .items_center()
                 .gap(px(1.0))
-                .child(
-                    div()
-                        .id("archive-prev-month")
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label("上一月")
-                        .size(crate::views::primitives::rem_px(24.0))
+                .child(focus_ring_visible(
+                    BaseButton::new("archive-prev-month")
+                        .accessibility_label("上一月")
+                        .disabled(!can_prev)
+                        .size(crate::views::primitives::rem_px(26.0))
                         .rounded(px(999.0))
+                        .border_1()
+                        .border_color(transparent_black())
                         .opacity(if can_prev { 1.0 } else { 0.35 })
                         .when(can_prev, |d| d.hover(|style| style.bg(tokens.hover)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .tooltip(ui_tooltip("上一月"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if can_prev {
-                                this.step_archive_month(-1, cx);
-                            }
+                            this.step_archive_month(-1, cx);
                         }))
                         .child(
                             Icon::default()
@@ -179,26 +162,25 @@ impl MainWindow {
                                 .xsmall()
                                 .text_color(tokens.text),
                         ),
-                )
-                .child(
-                    div()
-                        .id("archive-year-btn")
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label(format!("{}年", self.archive_year))
-                        .h(crate::views::primitives::rem_px(24.0))
+                    tokens.ring,
+                ))
+                .child(focus_ring_visible(
+                    BaseButton::new("archive-year-btn")
+                        .accessibility_label(format!("{}年", self.archive_year))
+                        .selected(year_open)
+                        .h(crate::views::primitives::rem_px(26.0))
                         .px(crate::views::primitives::rem_px(8.0))
                         .rounded(px(999.0))
                         .bg(if year_open {
                             tokens.segment_active
                         } else {
-                            rgba(0x00000000).into()
+                            transparent_black()
                         })
                         .border_1()
                         .border_color(if year_open {
                             tokens.border
                         } else {
-                            rgba(0x00000000).into()
+                            transparent_black()
                         })
                         .when(!year_open, |d| d.hover(|style| style.bg(tokens.hover)))
                         .flex()
@@ -224,26 +206,25 @@ impl MainWindow {
                                 .xsmall()
                                 .text_color(tokens.muted),
                         ),
-                )
-                .child(
-                    div()
-                        .id("archive-month-btn")
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label(format!("{}月", self.archive_month))
-                        .h(crate::views::primitives::rem_px(24.0))
+                    tokens.ring,
+                ))
+                .child(focus_ring_visible(
+                    BaseButton::new("archive-month-btn")
+                        .accessibility_label(format!("{}月", self.archive_month))
+                        .selected(month_open)
+                        .h(crate::views::primitives::rem_px(26.0))
                         .px(crate::views::primitives::rem_px(8.0))
                         .rounded(px(999.0))
                         .bg(if month_open {
                             tokens.segment_active
                         } else {
-                            rgba(0x00000000).into()
+                            transparent_black()
                         })
                         .border_1()
                         .border_color(if month_open {
                             tokens.border
                         } else {
-                            rgba(0x00000000).into()
+                            transparent_black()
                         })
                         .when(!month_open, |d| d.hover(|style| style.bg(tokens.hover)))
                         .flex()
@@ -269,25 +250,21 @@ impl MainWindow {
                                 .xsmall()
                                 .text_color(tokens.muted),
                         ),
-                )
-                .child(
-                    div()
-                        .id("archive-next-month")
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label("下一月")
-                        .size(crate::views::primitives::rem_px(24.0))
+                    tokens.ring,
+                ))
+                .child(focus_ring_visible(
+                    BaseButton::new("archive-next-month")
+                        .accessibility_label("下一月")
+                        .disabled(!can_next)
+                        .size(crate::views::primitives::rem_px(26.0))
                         .rounded(px(999.0))
+                        .border_1()
+                        .border_color(transparent_black())
                         .opacity(if can_next { 1.0 } else { 0.35 })
                         .when(can_next, |d| d.hover(|style| style.bg(tokens.hover)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .tooltip(ui_tooltip("下一月"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if can_next {
-                                this.step_archive_month(1, cx);
-                            }
+                            this.step_archive_month(1, cx);
                         }))
                         .child(
                             Icon::default()
@@ -295,7 +272,8 @@ impl MainWindow {
                                 .xsmall()
                                 .text_color(tokens.text),
                         ),
-                );
+                    tokens.ring,
+                ));
             left = left.child(pager);
         }
 
@@ -323,24 +301,22 @@ impl MainWindow {
                 .gap(crate::views::primitives::rem_px(6.0))
                 .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.search_input).appearance(false).xsmall()),
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.search_input)
+                            .appearance(false)
+                            .xsmall()
+                            .aria_label("搜索壁纸"),
+                    ),
                 );
             if has_search {
-                search = search.child(
-                    div()
-                        .id("toolbar-search-clear")
-                        .role(Role::Button)
-                        .test_support()
-                        .aria_label("清空搜索")
-                        .size(crate::views::primitives::rem_px(20.0))
+                search = search.child(focus_ring_visible(
+                    BaseButton::new("toolbar-search-clear")
+                        .accessibility_label("清空搜索")
+                        .size(crate::views::primitives::rem_px(24.0))
                         .rounded(px(999.0))
+                        .border_1()
+                        .border_color(transparent_black())
                         .hover(|style| style.bg(tokens.hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .tooltip(ui_tooltip("清空搜索"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.search_terms.remove(&this.active_tab);
@@ -350,18 +326,10 @@ impl MainWindow {
                             this.reload_active_tab(cx);
                         }))
                         .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
-                );
+                    tokens.ring,
+                ));
             } else if show_kbd_hint {
-                search = search.child(
-                    div()
-                        .px(crate::views::primitives::rem_px(5.0))
-                        .py(px(1.0))
-                        .rounded(crate::views::primitives::rem_px(4.0))
-                        .bg(tokens.surface)
-                        .text_size(crate::views::primitives::rem_px(10.0))
-                        .text_color(tokens.muted)
-                        .child("Ctrl K"),
-                );
+                search = search.child(shortcut_hint_badge("Ctrl K", tokens));
             }
             Some(search)
         } else {
@@ -386,83 +354,83 @@ impl MainWindow {
                 .active_count(self.active_tab, wh_is_toplist);
             let open = self.filter_popover_open;
             let highlighted = open || active_count > 0;
-            let mut filter_btn = div()
-                .id("toolbar-filter-btn")
-                .role(Role::Button)
-                .test_support()
-                .aria_label(if active_count > 0 {
-                    format!("筛选，已启用 {active_count} 项")
-                } else {
-                    "筛选".to_string()
-                })
-                .h(crate::views::primitives::rem_px(30.0))
-                .px(crate::views::primitives::rem_px(10.0))
-                .rounded(px(999.0))
-                .bg(if highlighted {
-                    tokens.primary_bg
-                } else {
-                    tokens.segment_track
-                })
-                .border_1()
-                .border_color(if highlighted {
-                    tokens.primary_bg
-                } else {
-                    tokens.border
-                })
-                .when(!highlighted, |d| d.hover(|style| style.bg(tokens.hover)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(crate::views::primitives::rem_px(5.0))
-                .text_size(crate::views::primitives::rem_px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if highlighted {
-                    tokens.primary_fg
-                } else {
-                    tokens.text
-                })
-                .tooltip(ui_tooltip("筛选与排序"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.search_suggest_open = false;
-                    this.archive_picker = None;
-                    this.filter_popover_open = !this.filter_popover_open;
-                    if this.filter_popover_open {
-                        this.filter_focus.focus(window, cx);
+            let mut filter_btn = focus_ring_visible(
+                BaseButton::new("toolbar-filter-btn")
+                    .accessibility_label(if active_count > 0 {
+                        format!("筛选，已启用 {active_count} 项")
                     } else {
-                        this.main_focus.focus(window, cx);
-                    }
-                    cx.notify();
-                }))
-                .child(
-                    Icon::default()
-                        .path("icons/sliders.svg")
-                        .xsmall()
-                        .text_color(if highlighted {
-                            tokens.primary_fg
+                        "筛选".to_string()
+                    })
+                    .selected(open)
+                    .h(crate::views::primitives::rem_px(30.0))
+                    .px(crate::views::primitives::rem_px(10.0))
+                    .rounded(px(999.0))
+                    .bg(if highlighted {
+                        tokens.primary_bg
+                    } else {
+                        tokens.segment_track
+                    })
+                    .border_1()
+                    .border_color(if highlighted {
+                        tokens.primary_bg
+                    } else {
+                        tokens.border
+                    })
+                    .when(!highlighted, |d| d.hover(|style| style.bg(tokens.hover)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(crate::views::primitives::rem_px(5.0))
+                    .text_size(crate::views::primitives::rem_px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if highlighted {
+                        tokens.primary_fg
+                    } else {
+                        tokens.text
+                    })
+                    .tooltip(ui_tooltip("筛选与排序"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search_suggest_open = false;
+                        this.archive_picker = None;
+                        this.filter_popover_open = !this.filter_popover_open;
+                        if this.filter_popover_open {
+                            this.filter_focus.focus(window, cx);
                         } else {
-                            tokens.text
-                        }),
-                )
-                .child("筛选");
+                            this.main_focus.focus(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::default()
+                            .path("icons/sliders.svg")
+                            .xsmall()
+                            .text_color(if highlighted {
+                                tokens.primary_fg
+                            } else {
+                                tokens.text
+                            }),
+                    )
+                    .child("筛选"),
+                tokens.ring,
+            );
             if active_count > 0 {
                 filter_btn = filter_btn.child(
                     div()
                         .px(crate::views::primitives::rem_px(5.0))
+                        .py(px(1.0))
                         .rounded(px(999.0))
                         .bg(tokens.primary_fg.alpha(0.16))
-                        .text_size(crate::views::primitives::rem_px(10.0))
+                        .text_size(crate::views::primitives::rem_px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(active_count.to_string()),
                 );
             }
             quick_actions = quick_actions.child(filter_btn);
         }
 
-        quick_actions = quick_actions.child(
-            div()
-                .id("topbar-theme-toggle")
-                .role(Role::Button)
-                .test_support()
-                .aria_label(if is_dark {
+        quick_actions = quick_actions.child(focus_ring_visible(
+            BaseButton::new("topbar-theme-toggle")
+                .accessibility_label(if is_dark {
                     "切换到浅色模式"
                 } else {
                     "切换到深色模式"
@@ -470,10 +438,9 @@ impl MainWindow {
                 .size(crate::views::primitives::rem_px(30.0))
                 .rounded(px(999.0))
                 .bg(tokens.segment_track)
+                .border_1()
+                .border_color(transparent_black())
                 .hover(|style| style.bg(tokens.hover))
-                .flex()
-                .items_center()
-                .justify_center()
                 .tooltip(ui_tooltip(if is_dark {
                     "切换浅色模式"
                 } else {
@@ -492,22 +459,19 @@ impl MainWindow {
                         .small()
                         .text_color(tokens.text),
                 ),
-        );
+            tokens.ring,
+        ));
 
         if self.active_tab.is_feed() {
-            quick_actions = quick_actions.child(
-                div()
-                    .id("toolbar-refresh")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("刷新")
+            quick_actions = quick_actions.child(focus_ring_visible(
+                BaseButton::new("toolbar-refresh")
+                    .accessibility_label("刷新")
                     .size(crate::views::primitives::rem_px(30.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
+                    .border_1()
+                    .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .tooltip(ui_tooltip("刷新"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reload_active_tab(cx);
@@ -517,7 +481,8 @@ impl MainWindow {
                             .small()
                             .text_color(tokens.text),
                     ),
-            );
+                tokens.ring,
+            ));
         }
 
         let win_controls = div()
@@ -575,7 +540,11 @@ impl MainWindow {
                     .h(px(28.0))
                     .rounded(px(7.0))
                     .text_color(tokens.muted)
-                    .hover(|style| style.bg(rgba(0xe81123ff)).text_color(rgba(0xffffffff)))
+                    .hover(|style| {
+                        style
+                            .bg(tokens.window_close_hover_bg)
+                            .text_color(tokens.window_close_hover_fg)
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -625,8 +594,8 @@ fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
         let value = *item;
         let active = active_item == value;
         let label = label_of(value);
-        segments = segments.child(
-            gpui_kit::base::Button::new(SharedString::from(format!("{id_prefix}-{value:?}")))
+        segments = segments.child(focus_ring_visible(
+            BaseButton::new(SharedString::from(format!("{id_prefix}-{value:?}")))
                 .role(Role::Tab)
                 .accessibility_label(label)
                 .selected(active)
@@ -636,13 +605,13 @@ fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
                 .bg(if active {
                     tokens.segment_active
                 } else {
-                    rgba(0x00000000).into()
+                    transparent_black()
                 })
                 .border_1()
                 .border_color(if active {
                     tokens.border
                 } else {
-                    rgba(0x00000000).into()
+                    transparent_black()
                 })
                 .text_size(crate::views::primitives::rem_px(11.5))
                 .font_weight(if active {
@@ -655,7 +624,8 @@ fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     on_select(this, value, cx);
                 })),
-        );
+            tokens.ring,
+        ));
     }
     segments
 }

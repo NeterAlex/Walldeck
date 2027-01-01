@@ -2,14 +2,16 @@ use app_domain::{
     AspectFilter, CollectionSortMode, LocalSortMode, OrientationFilter, ResolutionTier,
     UnsplashOrder, WallhavenTopRange,
 };
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgba,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, div, px, rgba, transparent_black,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab};
+use crate::views::primitives::focus_ring_visible;
 
 use super::state::{CollectionSourceFilter, FilterChipKind};
 
@@ -242,27 +244,27 @@ pub(crate) fn render_active_filter_chips(
         .gap(crate::views::primitives::rem_px(6.0));
 
     for (kind, label, dot_rgba) in chips {
-        let mut chip = div()
-            .id(SharedString::from(format!("active-chip-{kind:?}")))
-            .role(Role::Button)
-            .test_support()
-            .aria_label(format!("移除筛选 {label}"))
-            .h(crate::views::primitives::rem_px(24.0))
-            .px(crate::views::primitives::rem_px(9.0))
-            .rounded(px(999.0))
-            .bg(tokens.segment_track)
-            .border_1()
-            .border_color(tokens.border)
-            .hover(|style| style.bg(tokens.hover))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(crate::views::primitives::rem_px(5.0))
-            .text_size(crate::views::primitives::rem_px(11.0))
-            .text_color(tokens.text)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.remove_filter_chip(tab, kind, cx);
-            }));
+        let mut chip = focus_ring_visible(
+            BaseButton::new(SharedString::from(format!("active-chip-{kind:?}")))
+                .accessibility_label(format!("移除筛选 {label}"))
+                .h(crate::views::primitives::rem_px(24.0))
+                .px(crate::views::primitives::rem_px(9.0))
+                .rounded(px(999.0))
+                .bg(tokens.segment_track)
+                .border_1()
+                .border_color(tokens.border)
+                .hover(|style| style.bg(tokens.hover))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(crate::views::primitives::rem_px(5.0))
+                .text_size(crate::views::primitives::rem_px(11.0))
+                .text_color(tokens.text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_filter_chip(tab, kind, cx);
+                })),
+            tokens.ring,
+        );
         if let Some(hex) = dot_rgba {
             chip = chip.child(
                 div()
@@ -279,26 +281,23 @@ pub(crate) fn render_active_filter_chips(
         strip = strip.child(chip);
     }
 
-    strip = strip.child(
-        div()
-            .id("active-chips-reset-btn")
-            .role(Role::Button)
-            .test_support()
-            .aria_label("重置筛选")
+    strip = strip.child(focus_ring_visible(
+        BaseButton::new("active-chips-reset-btn")
+            .accessibility_label("重置筛选")
             .h(crate::views::primitives::rem_px(24.0))
             .px(crate::views::primitives::rem_px(8.0))
             .rounded(px(999.0))
+            .border_1()
+            .border_color(transparent_black())
             .hover(|style| style.bg(tokens.hover))
-            .flex()
-            .items_center()
-            .justify_center()
             .text_size(crate::views::primitives::rem_px(11.0))
             .text_color(tokens.muted)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.reset_tab_filters(tab, cx);
             }))
             .child("重置"),
-    );
+        tokens.ring,
+    ));
 
     Some(strip.into_any_element())
 }

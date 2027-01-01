@@ -1,12 +1,14 @@
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    StatefulInteractiveElement as _, Styled as _, div, relative, transparent_black,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::ui_tooltip_text;
+use crate::views::primitives::focus_ring_visible;
 
 use super::SettingsCategory;
 
@@ -158,8 +160,8 @@ pub(super) fn render_row(
         text_col = text_col.child(
             div()
                 .text_size(crate::views::primitives::rem_px(11.5))
+                .line_height(relative(1.45))
                 .text_color(tokens.muted)
-                .truncate()
                 .child(subtitle),
         );
     }
@@ -213,8 +215,8 @@ pub(super) fn render_stacked_row(
         text_col = text_col.child(
             div()
                 .text_size(crate::views::primitives::rem_px(11.5))
+                .line_height(relative(1.45))
                 .text_color(tokens.muted)
-                .truncate()
                 .child(subtitle),
         );
     }
@@ -316,35 +318,33 @@ pub(super) fn render_segmented_item(
     tokens: FluentTokens,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .test_support()
-        .aria_label(label)
-        .tab_index(0)
-        .h(crate::views::primitives::rem_px(26.0))
-        .px(crate::views::primitives::rem_px(11.0))
-        .rounded(crate::views::primitives::rem_px(7.0))
-        .bg(if active {
-            tokens.segment_active
-        } else {
-            gpui_kit::rgba(0x00000000).into()
-        })
-        .border_1()
-        .border_color(if active {
-            tokens.border
-        } else {
-            gpui_kit::rgba(0x00000000).into()
-        })
-        .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(crate::views::primitives::rem_px(12.0))
-        .text_color(if active { tokens.text } else { tokens.muted })
-        .on_click(on_click)
-        .child(label)
-        .into_any_element()
+    focus_ring_visible(
+        BaseButton::new(id)
+            .role(Role::Tab)
+            .accessibility_label(label)
+            .selected(active)
+            .h(crate::views::primitives::rem_px(26.0))
+            .px(crate::views::primitives::rem_px(11.0))
+            .rounded(crate::views::primitives::rem_px(7.0))
+            .bg(if active {
+                tokens.segment_active
+            } else {
+                transparent_black()
+            })
+            .border_1()
+            .border_color(if active {
+                tokens.border
+            } else {
+                transparent_black()
+            })
+            .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
+            .text_size(crate::views::primitives::rem_px(12.0))
+            .text_color(if active { tokens.text } else { tokens.muted })
+            .on_click(on_click)
+            .child(label),
+        tokens.ring,
+    )
+    .into_any_element()
 }
 
 pub(super) fn render_segmented_track(items: Vec<AnyElement>, tokens: FluentTokens) -> AnyElement {

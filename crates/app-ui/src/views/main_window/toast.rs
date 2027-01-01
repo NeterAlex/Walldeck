@@ -8,14 +8,15 @@ use gpui_kit::base::{
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement as _,
+    Anchor, AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    px, transparent_black,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::primitives::{
-    MOTION_TOAST_ENTER, MOTION_TOAST_EXIT, TOAST_AUTOHIDE_DELAY, popover_card, rem_px, rem_scale,
+    MOTION_TOAST_ENTER, MOTION_TOAST_EXIT, TOAST_AUTOHIDE_DELAY, TOAST_UNDO_AUTOHIDE_DELAY,
+    focus_ring_visible, popover_card, rem_px, rem_scale,
 };
 
 use super::{MainWindow, ui_tooltip};
@@ -30,12 +31,18 @@ pub(super) enum ToastKind {
     Progress,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ToastAction {
+    UndoBlacklist { key: String },
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ToastItem {
     kind: ToastKind,
     text: SharedString,
     seq: u64,
     autohide: bool,
+    action: Option<ToastAction>,
 }
 
 fn toast_motion(scale: f32) -> ToastMotion {
@@ -61,6 +68,17 @@ impl MainWindow {
         key: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        self.push_toast_with_action(kind, text, key, None, cx);
+    }
+
+    pub(super) fn push_toast_with_action(
+        &mut self,
+        kind: ToastKind,
+        text: impl Into<String>,
+        key: Option<&str>,
+        action: Option<ToastAction>,
+        cx: &mut Context<Self>,
+    ) {
         let seq = self.toast_seq.wrapping_add(1);
         self.toast_seq = seq;
         let id = match key {
@@ -68,8 +86,13 @@ impl MainWindow {
             None => SharedString::from(format!("auto-{seq}")),
         };
         let autohide = !matches!(kind, ToastKind::Progress);
+        let delay = if action.is_some() {
+            TOAST_UNDO_AUTOHIDE_DELAY
+        } else {
+            TOAST_AUTOHIDE_DELAY
+        };
         let options = ToastOptions {
-            timeout: autohide.then_some(TOAST_AUTOHIDE_DELAY),
+            timeout: autohide.then_some(delay),
         };
         let now = cx.background_executor().now();
         self.toasts.push(
@@ -79,6 +102,7 @@ impl MainWindow {
                 text: text.into().into(),
                 seq,
                 autohide,
+                action,
             },
             options,
             now,
@@ -173,24 +197,26 @@ impl MainWindow {
 
             let id_for_close = id.clone();
             let id_for_mid = id.clone();
-            let close_btn = BaseButton::new(SharedString::from(format!("toast-close-{id}")))
-                .accessibility_label("关闭通知")
-                .tooltip(ui_tooltip("关闭通知"))
-                .flex_none()
-                .size(rem_px(22.0))
-                .rounded(rem_px(6.0))
-                .hover(|style| style.bg(tokens.hover))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.dismiss_toast(&id_for_close, cx);
-                    cx.notify();
-                }))
-                .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted));
+            let close_btn = focus_ring_visible(
+                BaseButton::new(SharedString::from(format!("toast-close-{id}")))
+                    .accessibility_label("关闭通知")
+                    .tooltip(ui_tooltip("关闭通知"))
+                    .flex_none()
+                    .size(rem_px(26.0))
+                    .rounded(rem_px(6.0))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .hover(|style| style.bg(tokens.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_toast(&id_for_close, cx);
+                        cx.notify();
+                    }))
+                    .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
+                tokens.ring,
+            );
 
-            let card = popover_card(tokens)
+            let mut card = popover_card(tokens)
                 .relative()
                 .w_full()
                 .overflow_hidden()
@@ -200,7 +226,7 @@ impl MainWindow {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem_px(10.0))
+                .gap(rem_px(8.0))
                 .child(
                     div()
                         .flex_none()
@@ -216,8 +242,33 @@ impl MainWindow {
                         .text_size(rem_px(12.5))
                         .text_color(tokens.text)
                         .child(item.text.clone()),
-                )
-                .child(close_btn);
+                );
+
+            if let Some(ToastAction::UndoBlacklist { key }) = item.action.clone() {
+                card = card.child(focus_ring_visible(
+                    BaseButton::new(SharedString::from(format!("toast-action-{id}")))
+                        .accessibility_label("撤销拉黑")
+                        .flex_none()
+                        .h(rem_px(24.0))
+                        .px(rem_px(8.0))
+                        .rounded(rem_px(6.0))
+                        .bg(tokens.segment_track)
+                        .border_1()
+                        .border_color(tokens.border)
+                        .hover(|style| style.bg(tokens.hover))
+                        .text_size(rem_px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            // Replaces the keyed "blacklist" toast with the restored confirmation.
+                            this.remove_blacklist_key(&key, cx);
+                        }))
+                        .child("撤销"),
+                    tokens.ring,
+                ));
+            }
+            card = card.child(close_btn);
 
             let animated_card = if status == ToastTransitionStatus::Ending {
                 EffectTransition::new(MOTION_TOAST_EXIT)

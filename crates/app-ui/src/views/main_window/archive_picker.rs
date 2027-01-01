@@ -10,12 +10,13 @@ use gpui_kit::SharedString;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::Styled as _;
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::div;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::rgba;
+use gpui_kit::transparent_black;
 
 use crate::theme::FluentTokens;
-use crate::views::primitives::popover_card;
+use crate::views::primitives::{focus_ring_visible, popover_card};
 
 use super::ArchivePickerKind;
 use super::MainWindow;
@@ -53,41 +54,40 @@ impl MainWindow {
                         .gap(crate::views::primitives::rem_px(4.0));
                     for &year in row {
                         let active = year == self.archive_year;
-                        row_div = row_div.child(
-                            div()
-                                .id(SharedString::from(format!("archive-pick-year-{year}")))
-                                .role(Role::Button)
-                                .test_support()
-                                .aria_label(format!("{year}年"))
-                                .tab_index(0)
-                                .w(crate::views::primitives::rem_px(58.0))
-                                .h(crate::views::primitives::rem_px(30.0))
-                                .rounded(crate::views::primitives::rem_px(8.0))
-                                .bg(if active {
-                                    tokens.primary_bg
-                                } else {
-                                    rgba(0x00000000).into()
-                                })
-                                .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(crate::views::primitives::rem_px(12.0))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if active {
-                                    tokens.primary_fg
-                                } else {
-                                    tokens.text
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_archive_year_month(year, this.archive_month, cx);
-                                }))
-                                .child(format!("{year}")),
-                        );
+                        row_div = row_div.child(focus_ring_visible(
+                            BaseButton::new(SharedString::from(format!(
+                                "archive-pick-year-{year}"
+                            )))
+                            .accessibility_label(format!("{year}年"))
+                            .selected(active)
+                            .w(crate::views::primitives::rem_px(58.0))
+                            .h(crate::views::primitives::rem_px(30.0))
+                            .rounded(crate::views::primitives::rem_px(8.0))
+                            .bg(if active {
+                                tokens.primary_bg
+                            } else {
+                                transparent_black()
+                            })
+                            .border_1()
+                            .border_color(transparent_black())
+                            .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
+                            .text_size(crate::views::primitives::rem_px(12.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active {
+                                tokens.primary_fg
+                            } else {
+                                tokens.text
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_archive_year_month(year, this.archive_month, cx);
+                            }))
+                            .child(format!("{year}")),
+                            tokens.ring,
+                        ));
                     }
                     grid = grid.child(row_div);
                 }
@@ -103,46 +103,44 @@ impl MainWindow {
                         let ym = (self.archive_year, month);
                         let enabled = ym >= BING_ARCHIVE_MIN_YM && ym <= max_ym;
                         let active = month == self.archive_month;
-                        row_div = row_div.child(
-                            div()
-                                .id(SharedString::from(format!("archive-pick-month-{month}")))
-                                .role(Role::Button)
-                                .test_support()
-                                .aria_label(format!("{month}月"))
-                                .when(enabled, |d| d.tab_index(0))
-                                .w(crate::views::primitives::rem_px(52.0))
-                                .h(crate::views::primitives::rem_px(30.0))
-                                .rounded(crate::views::primitives::rem_px(8.0))
-                                .opacity(if enabled { 1.0 } else { 0.35 })
-                                .bg(if active && enabled {
-                                    tokens.primary_bg
-                                } else {
-                                    rgba(0x00000000).into()
-                                })
-                                .when(enabled && !active, |d| {
-                                    d.hover(|style| style.bg(tokens.hover))
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(crate::views::primitives::rem_px(12.0))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if active && enabled {
-                                    tokens.primary_fg
-                                } else {
-                                    tokens.text
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if enabled {
-                                        this.set_archive_year_month(this.archive_year, month, cx);
-                                    }
-                                }))
-                                .child(format!("{month}月")),
-                        );
+                        row_div = row_div.child(focus_ring_visible(
+                            BaseButton::new(SharedString::from(format!(
+                                "archive-pick-month-{month}"
+                            )))
+                            .accessibility_label(format!("{month}月"))
+                            .selected(active && enabled)
+                            .disabled(!enabled)
+                            .w(crate::views::primitives::rem_px(52.0))
+                            .h(crate::views::primitives::rem_px(30.0))
+                            .rounded(crate::views::primitives::rem_px(8.0))
+                            .opacity(if enabled { 1.0 } else { 0.35 })
+                            .bg(if active && enabled {
+                                tokens.primary_bg
+                            } else {
+                                transparent_black()
+                            })
+                            .border_1()
+                            .border_color(transparent_black())
+                            .when(enabled && !active, |d| {
+                                d.hover(|style| style.bg(tokens.hover))
+                            })
+                            .text_size(crate::views::primitives::rem_px(12.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active && enabled {
+                                tokens.primary_fg
+                            } else {
+                                tokens.text
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_archive_year_month(this.archive_year, month, cx);
+                            }))
+                            .child(format!("{month}月")),
+                            tokens.ring,
+                        ));
                     }
                     grid = grid.child(row_div);
                 }

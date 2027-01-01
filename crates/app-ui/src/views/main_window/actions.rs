@@ -584,10 +584,13 @@ impl MainWindow {
         } else {
             self.notify_controller(AppCommand::SyncTray);
         }
-        self.push_toast(
+        self.push_toast_with_action(
             ToastKind::Info,
             "已拉黑该壁纸，后续将自动跳过",
             Some("blacklist"),
+            Some(super::toast::ToastAction::UndoBlacklist {
+                key: key.to_string(),
+            }),
             cx,
         );
         cx.notify();
