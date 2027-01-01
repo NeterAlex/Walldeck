@@ -1941,3 +1941,138 @@ async fn transient_feedback_uses_toast_with_replace_and_dismiss(cx: &mut TestApp
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[gpui_kit::test]
+async fn empty_state_deep_links_and_settings_semantics(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("empty_deep_link");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+
+        // Missing Pexels API key empty-state CTA jumps directly to Settings -> Sources.
+        window.click("tab-pexels", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("empty-action-btn").is_some());
+        window.click("empty-action-btn", cx);
+        window.render_frame(cx);
+        let heading = window.find("active-tab-title");
+        assert_eq!(heading.role(), Some(Role::Heading));
+        assert_eq!(heading.label(), Some(NavTab::Settings.label()));
+        assert!(window.try_find("wh-default-sort-Toplist").is_some());
+
+        // Missing Local directory empty-state CTA jumps directly to Settings -> Local.
+        window.click("tab-local", cx);
+        window.render_frame(cx);
+        window.click("empty-action-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("add-local-dir-btn").is_some());
+        assert!(window.try_find("wh-default-sort-Toplist").is_none());
+
+        // Settings segmented controls expose Tab semantics consistent with topbar sort tabs.
+        window.click("settings-nav-appearance", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("theme-mode-Light").role(), Some(Role::Tab));
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+async fn blacklist_toast_undo_restores_item(cx: &mut TestAppContext) {
+    let (root, paths) = make_temp_paths("blacklist_undo");
+    let dummy = paths.wallpapers_dir.join("dummy.jpg");
+    let backend = Arc::new(FakeBackend::new(
+        vec![MonitorInfo {
+            id: "mon-1".into(),
+            index: 1,
+            width: 1920,
+            height: 1080,
+            left: 0,
+            top: 0,
+            is_primary: true,
+        }],
+        vec![sample_item("bing", "u1", "Silver Ridge", 3840, 2160)],
+        dummy,
+    ));
+    let service = make_service(paths, backend);
+    let service_check = service.clone();
+
+    cx.update(gpui_kit::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            let cache = L1ImageCache::new(DEFAULT_L1_LIMIT_BYTES, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1200.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| MainWindow::new(service, cache, None, window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("ban-bing:u1").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.click("ban-bing:u1", cx);
+        window.render_frame(cx);
+        assert!(service_check.snapshot().state.is_blacklisted("bing:u1"));
+        assert!(window.try_find("toast-blacklist").is_some());
+        assert!(window.try_find("toast-action-blacklist").is_some());
+
+        window.click("toast-action-blacklist", cx);
+        window.render_frame(cx);
+        assert!(!service_check.snapshot().state.is_blacklisted("bing:u1"));
+        assert_eq!(
+            window.find("toast-blacklist").label(),
+            Some("已从黑名单恢复该壁纸")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}

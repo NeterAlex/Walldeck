@@ -8,15 +8,15 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     Animation, AnimationExt as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ObjectFit, ParentElement as _, Role, SharedString,
+    KeyDownEvent, MouseButton, ObjectFit, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
-    div, img, px,
+    div, img, px, transparent_black,
 };
 
 use crate::theme::{FluentTokens, overlay_palette};
 use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
 use crate::views::primitives::{
-    MOTION_HOVER, MOTION_MEDIA_FADE, OverlayButtonProps, overlay_icon_button,
+    MOTION_HOVER, MOTION_MEDIA_FADE, OverlayButtonProps, focus_ring_visible, overlay_icon_button,
 };
 
 pub(super) struct CardProps<'a> {
@@ -143,9 +143,19 @@ pub(super) fn render_card(
     let card_id = SharedString::from(format!("card-{id_key}"));
     let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
     let hover_key = id_key.clone();
+    let card_focus = window
+        .use_keyed_state(
+            SharedString::from(format!("card-focus-{id_key}")),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone();
+    let card_focus_for_key = card_focus.clone();
+    let actions_visible = is_hovered || card_focus.within_focused(window, cx);
     let hover_opacity = transition(
         (id_key.clone(), "card-hover-opacity"),
-        if is_hovered { 1.0_f32 } else { 0.0_f32 },
+        if actions_visible { 1.0_f32 } else { 0.0_f32 },
         Transition::new(MOTION_HOVER),
         window,
         cx,
@@ -155,41 +165,55 @@ pub(super) fn render_card(
         .or_else(|| item.author_url.clone());
     let menu_source_url = source_url.clone();
     let menu_entity = cx.entity().downgrade();
+    let item_for_key = Rc::clone(&item_for_preview);
 
-    let mut card = div()
-        .relative()
-        .id(card_id)
-        .role(Role::Button)
-        .test_support()
-        .aria_label(display.title.clone())
-        .tab_index(0)
-        .w(px(card_w))
-        .h(px(img_h))
-        .flex_1()
-        .min_w_0()
-        .rounded(crate::views::primitives::rem_px(12.0))
-        .border_1()
-        .border_color(border_color)
-        .bg(tokens.surface)
-        .overflow_hidden()
-        .hover(|style| style.border_color(tokens.muted))
-        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-            if *hovered {
-                if this.hovered_card_id.as_ref() != Some(&hover_key) {
-                    this.hovered_card_id = Some(hover_key.clone());
+    let mut card = focus_ring_visible(
+        div()
+            .relative()
+            .id(card_id)
+            .role(Role::Button)
+            .test_support()
+            .aria_label(display.title.clone())
+            .track_focus(&card_focus.tab_index(0).tab_stop(true))
+            .w(px(card_w))
+            .h(px(img_h))
+            .flex_1()
+            .min_w_0()
+            .rounded(crate::views::primitives::rem_px(12.0))
+            .border_1()
+            .border_color(border_color)
+            .bg(tokens.surface)
+            .overflow_hidden()
+            .hover(|style| style.border_color(tokens.muted))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if card_focus_for_key.is_focused(window)
+                    && !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.open_preview_at((*item_for_key).clone(), history_idx, window, cx);
+                }
+            }))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    if this.hovered_card_id.as_ref() != Some(&hover_key) {
+                        this.hovered_card_id = Some(hover_key.clone());
+                        cx.notify();
+                    }
+                } else if this.hovered_card_id.as_ref() == Some(&hover_key) {
+                    this.hovered_card_id = None;
                     cx.notify();
                 }
-            } else if this.hovered_card_id.as_ref() == Some(&hover_key) {
-                this.hovered_card_id = None;
-                cx.notify();
-            }
-        }))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_preview_at((*item_for_preview).clone(), history_idx, window, cx);
-        }))
-        .child(preview);
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_preview_at((*item_for_preview).clone(), history_idx, window, cx);
+            }))
+            .child(preview),
+        tokens.ring,
+    );
 
-    // Keep wallpaper surfaces pure by default; show resolution pill softly on hover.
+    // Keep wallpaper surfaces pure by default; show resolution pill softly on hover or focus.
     if !badge.is_empty() {
         card = card.child(
             div()
@@ -200,7 +224,7 @@ pub(super) fn render_card(
                 .py(crate::views::primitives::rem_px(2.0))
                 .rounded(px(999.0))
                 .bg(overlay.pill_dark)
-                .text_size(crate::views::primitives::rem_px(10.0))
+                .text_size(crate::views::primitives::rem_px(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(overlay.text_bright)
                 .opacity(hover_opacity)
@@ -293,7 +317,7 @@ pub(super) fn render_card(
         metadata = metadata.child(
             div()
                 .id(SharedString::from(format!("attr-{id_key}")))
-                .text_size(crate::views::primitives::rem_px(10.0))
+                .text_size(crate::views::primitives::rem_px(10.5))
                 .text_color(overlay.text_meta)
                 .truncate()
                 .test_support()
@@ -302,28 +326,33 @@ pub(super) fn render_card(
         );
     }
 
-    let apply = BaseButton::new(apply_id)
-        .accessibility_label("设为壁纸")
-        .h(crate::views::primitives::rem_px(24.0))
-        .px(crate::views::primitives::rem_px(9.0))
-        .rounded(px(999.0))
-        .bg(overlay.primary_bg)
-        .hover(move |style| style.bg(overlay.primary_hover))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(crate::views::primitives::rem_px(4.0))
-        .text_size(crate::views::primitives::rem_px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(overlay.primary_fg)
-        .tooltip(ui_tooltip("设为壁纸"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.on_click_apply_item((*item_for_apply).clone(), cx);
-        }))
-        .child(Icon::default().path("icons/monitor.svg").xsmall())
-        .child("应用");
+    let apply = focus_ring_visible(
+        BaseButton::new(apply_id)
+            .accessibility_label("应用为壁纸")
+            .h(crate::views::primitives::rem_px(26.0))
+            .px(crate::views::primitives::rem_px(9.0))
+            .rounded(px(999.0))
+            .bg(overlay.primary_bg)
+            .border_1()
+            .border_color(transparent_black())
+            .hover(move |style| style.bg(overlay.primary_hover))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(crate::views::primitives::rem_px(4.0))
+            .text_size(crate::views::primitives::rem_px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(overlay.primary_fg)
+            .tooltip(ui_tooltip("应用为壁纸"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.on_click_apply_item((*item_for_apply).clone(), cx);
+            }))
+            .child(Icon::default().path("icons/monitor.svg").xsmall())
+            .child("应用"),
+        overlay.text_bright,
+    );
 
     let download_action = overlay_icon_button(
         OverlayButtonProps {
@@ -334,7 +363,7 @@ pub(super) fn render_card(
                 "下载原图"
             }
             .into(),
-            size_px: 24.0,
+            size_px: 26.0,
             radius_px: 999.0,
             disabled: is_downloading,
             danger: false,
@@ -367,7 +396,7 @@ pub(super) fn render_card(
         OverlayButtonProps {
             id: fav_id.into(),
             aria_label: if is_fav { "取消收藏" } else { "收藏" }.into(),
-            size_px: 24.0,
+            size_px: 26.0,
             radius_px: 999.0,
             disabled: false,
             danger: false,
@@ -400,7 +429,7 @@ pub(super) fn render_card(
         OverlayButtonProps {
             id: ban_id.into(),
             aria_label: "拉黑壁纸".into(),
-            size_px: 24.0,
+            size_px: 26.0,
             radius_px: 999.0,
             disabled: false,
             danger: true,
@@ -426,7 +455,7 @@ pub(super) fn render_card(
                 "设为锁屏"
             }
             .into(),
-            size_px: 24.0,
+            size_px: 26.0,
             radius_px: 999.0,
             disabled: is_lock_applying,
             danger: false,
@@ -460,28 +489,36 @@ pub(super) fn render_card(
         .flex_none()
         .flex_row()
         .items_center()
-        .gap(crate::views::primitives::rem_px(3.0))
+        .gap(crate::views::primitives::rem_px(4.0))
         .child(apply)
         .child(lock_action)
         .child(download_action)
         .child(fav_action)
+        // Visual separator reduces accidental clicks on the destructive ban action next to favorite.
+        .child(
+            div()
+                .w(px(1.0))
+                .h(crate::views::primitives::rem_px(16.0))
+                .mx(crate::views::primitives::rem_px(3.0))
+                .bg(overlay.border_subtle),
+        )
         .child(ban_action);
     if let Some(url) = source_url {
         actions = actions.child(overlay_icon_button(
             OverlayButtonProps {
                 id: SharedString::from(format!("source-{id_key}")).into(),
                 aria_label: "查看出处".into(),
-                size_px: 24.0,
+                size_px: 26.0,
                 radius_px: 999.0,
                 disabled: false,
                 danger: false,
                 tooltip: Some(Box::new(ui_tooltip("查看出处"))),
                 stop_mouse_down: true,
             },
-            div()
-                .text_size(crate::views::primitives::rem_px(12.0))
+            Icon::default()
+                .path("icons/external-link.svg")
+                .xsmall()
                 .text_color(overlay.text)
-                .child("↗")
                 .into_any_element(),
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();

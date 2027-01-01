@@ -63,6 +63,20 @@ pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.colors.accent = palette.accent;
         theme.colors.foreground = palette.text;
         theme.colors.muted_foreground = palette.muted;
+        theme.colors.ring = palette.ring;
+        if is_dark {
+            theme.colors.success = gpui_kit::rgba(0x6ccb5fff).into();
+            theme.colors.info = gpui_kit::rgba(0x60cdffff).into();
+            theme.colors.warning = gpui_kit::rgba(0xfce100ff).into();
+            theme.colors.danger = gpui_kit::rgba(0xff99a4ff).into();
+            theme.colors.accent_foreground = gpui_kit::rgba(0x0f172aff).into();
+        } else {
+            theme.colors.success = gpui_kit::rgba(0x0f7b0fff).into();
+            theme.colors.info = gpui_kit::rgba(0x0067c0ff).into();
+            theme.colors.warning = gpui_kit::rgba(0x9d5d00ff).into();
+            theme.colors.danger = gpui_kit::rgba(0xc42b1cff).into();
+            theme.colors.accent_foreground = gpui_kit::rgba(0xffffffff).into();
+        }
     });
 }
 
@@ -151,8 +165,8 @@ pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
 pub fn panel_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
     match mode {
         WindowBackdropMode::None => base,
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.52),
-        WindowBackdropMode::Acrylic => base.alpha(0.36),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.72),
+        WindowBackdropMode::Acrylic => base.alpha(0.60),
     }
 }
 
@@ -169,8 +183,11 @@ pub struct FluentTokens {
     pub primary_bg: Hsla,
     pub primary_fg: Hsla,
     pub accent: Hsla,
+    pub ring: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
+    pub window_close_hover_bg: Hsla,
+    pub window_close_hover_fg: Hsla,
 }
 
 /// Centralized palette for wallpaper-overlay scrims, pills, and preview controls.
@@ -241,7 +258,7 @@ pub fn overlay_palette() -> OverlayPalette {
         lock_bg: gpui_kit::rgba(0x10b98133).into(),
         lock_border: gpui_kit::rgba(0x34d39977).into(),
         lock_fg: gpui_kit::rgba(0xd1fae5ff).into(),
-        loading_bg: gpui_kit::rgba(0x1e2430cc).into(),
+        loading_bg: gpui_kit::rgba(0x1e2430d9).into(),
         error_bg: gpui_kit::rgba(0x7f1d1dcc).into(),
         error_border: gpui_kit::rgba(0xf8717166).into(),
         error_fg: gpui_kit::rgba(0xfee2e2ff).into(),
@@ -249,7 +266,7 @@ pub fn overlay_palette() -> OverlayPalette {
         border_subtle: gpui_kit::rgba(0xffffff1a).into(),
         border: gpui_kit::rgba(0xffffff22).into(),
         border_faint: gpui_kit::rgba(0xffffff1f).into(),
-        action_bg: gpui_kit::rgba(0x26303bcc).into(),
+        action_bg: gpui_kit::rgba(0x26303bd9).into(),
         action_bg_alt: gpui_kit::rgba(0x26303bd9).into(),
         action_hover: gpui_kit::rgba(0x3f4c5cf2).into(),
         action_hover_alt: gpui_kit::rgba(0x394653f2).into(),
@@ -263,9 +280,9 @@ pub fn overlay_palette() -> OverlayPalette {
         text: gpui_kit::rgba(0xf8fafaff).into(),
         text_bright: gpui_kit::rgba(0xf8fafcff).into(),
         text_dim: gpui_kit::rgba(0xf8fafae8).into(),
-        text_meta: gpui_kit::rgba(0xf8fafab8).into(),
+        text_meta: gpui_kit::rgba(0xf8fafadc).into(),
         text_muted: gpui_kit::rgba(0xcbd5e1ff).into(),
-        text_muted_dim: gpui_kit::rgba(0xcbd5e1cc).into(),
+        text_muted_dim: gpui_kit::rgba(0xcbd5e1e0).into(),
         text_soft: gpui_kit::rgba(0xe2e8f0ff).into(),
         nav_hover: gpui_kit::rgba(0x334155e6).into(),
         star_active: gpui_kit::rgba(0xf59e0bff).into(),
@@ -285,8 +302,11 @@ pub fn fluent_tokens_from_theme(theme: &Theme) -> FluentTokens {
         primary_bg: theme.colors.primary,
         primary_fg: theme.colors.primary_foreground,
         accent: theme.colors.accent,
+        ring: theme.colors.ring,
         text: theme.colors.foreground,
         muted: theme.colors.muted_foreground,
+        window_close_hover_bg: gpui_kit::rgba(0xe81123ff).into(),
+        window_close_hover_fg: gpui_kit::rgba(0xffffffff).into(),
     }
 }
 
@@ -303,8 +323,11 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             primary_bg: gpui_kit::rgba(0xf4f4f5ff).into(),
             primary_fg: gpui_kit::rgba(0x18181bff).into(),
             accent: gpui_kit::rgba(0x60cdffff).into(),
+            ring: gpui_kit::rgba(0x60cdffff).into(),
             text: gpui_kit::rgba(0xf4f4f5ff).into(),
             muted: gpui_kit::rgba(0x9ca3afff).into(),
+            window_close_hover_bg: gpui_kit::rgba(0xe81123ff).into(),
+            window_close_hover_fg: gpui_kit::rgba(0xffffffff).into(),
         }
     } else {
         FluentTokens {
@@ -318,12 +341,118 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             primary_bg: gpui_kit::rgba(0x18181bff).into(),
             primary_fg: gpui_kit::rgba(0xffffffff).into(),
             accent: gpui_kit::rgba(0x0067c0ff).into(),
+            ring: gpui_kit::rgba(0x0067c0ff).into(),
             text: gpui_kit::rgba(0x18181bff).into(),
-            muted: gpui_kit::rgba(0x6b7280ff).into(),
+            muted: gpui_kit::rgba(0x555c69ff).into(),
+            window_close_hover_bg: gpui_kit::rgba(0xe81123ff).into(),
+            window_close_hover_fg: gpui_kit::rgba(0xffffffff).into(),
         }
     }
 }
 
 pub fn fluent_tokens(mode: ThemeMode) -> FluentTokens {
     fluent_tokens_for_dark(resolve_is_dark(mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to_rgb(color: Hsla) -> (f32, f32, f32, f32) {
+        let rgba: gpui_kit::Rgba = color.into();
+        (rgba.r, rgba.g, rgba.b, rgba.a)
+    }
+
+    fn blend(fg: Hsla, bg: Hsla) -> (f32, f32, f32) {
+        let (fr, fg_, fb, fa) = to_rgb(fg);
+        let (br, bg_, bb, _) = to_rgb(bg);
+        (
+            fr * fa + br * (1.0 - fa),
+            fg_ * fa + bg_ * (1.0 - fa),
+            fb * fa + bb * (1.0 - fa),
+        )
+    }
+
+    fn rel_luminance((r, g, b): (f32, f32, f32)) -> f32 {
+        let lin = |c: f32| {
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    fn contrast(fg: Hsla, bg_rgb: (f32, f32, f32)) -> f32 {
+        let (fr, fg_, fb, fa) = to_rgb(fg);
+        let fg_rgb = (
+            fr * fa + bg_rgb.0 * (1.0 - fa),
+            fg_ * fa + bg_rgb.1 * (1.0 - fa),
+            fb * fa + bg_rgb.2 * (1.0 - fa),
+        );
+        let l1 = rel_luminance(fg_rgb);
+        let l2 = rel_luminance(bg_rgb);
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn wcag_contrast_meets_aa_for_static_palettes() {
+        for is_dark in [false, true] {
+            let t = fluent_tokens_for_dark(is_dark);
+            let bgs = [
+                ("canvas", blend(t.canvas, t.canvas)),
+                ("surface", blend(t.surface, t.surface)),
+                ("sidebar", blend(t.sidebar, t.sidebar)),
+                ("segment_active", blend(t.segment_active, t.segment_active)),
+                ("seg_track@sidebar", blend(t.segment_track, t.sidebar)),
+                ("seg_track@canvas", blend(t.segment_track, t.canvas)),
+                ("seg_track@surface", blend(t.segment_track, t.surface)),
+                ("hover@sidebar", blend(t.hover, t.sidebar)),
+            ];
+            for (bg_name, bg_rgb) in bgs {
+                let text_ratio = contrast(t.text, bg_rgb);
+                assert!(
+                    text_ratio >= 4.5,
+                    "is_dark={is_dark} text on {bg_name}: {text_ratio:.2}"
+                );
+                let muted_ratio = contrast(t.muted, bg_rgb);
+                assert!(
+                    muted_ratio >= 4.5,
+                    "is_dark={is_dark} muted on {bg_name}: {muted_ratio:.2}"
+                );
+            }
+            let primary_ratio = contrast(t.primary_fg, blend(t.primary_bg, t.primary_bg));
+            assert!(
+                primary_ratio >= 4.5,
+                "is_dark={is_dark} primary_fg/bg: {primary_ratio:.2}"
+            );
+            let ring_ratio = contrast(t.ring, blend(t.surface, t.surface));
+            assert!(
+                ring_ratio >= 4.5,
+                "is_dark={is_dark} ring on surface: {ring_ratio:.2}"
+            );
+        }
+
+        let ov = overlay_palette();
+        let white: Hsla = gpui_kit::rgba(0xffffffff).into();
+        let meta_on_white = contrast(ov.text_meta, blend(ov.action_bg, white));
+        assert!(
+            meta_on_white >= 4.5,
+            "overlay text_meta/action_bg on white: {meta_on_white:.2}"
+        );
+        let muted_on_white = contrast(ov.text_muted_dim, blend(ov.loading_bg, white));
+        assert!(
+            muted_on_white >= 4.5,
+            "overlay text_muted_dim/loading_bg on white: {muted_on_white:.2}"
+        );
+        let win_close = contrast(
+            fluent_tokens_for_dark(false).window_close_hover_fg,
+            blend(
+                fluent_tokens_for_dark(false).window_close_hover_bg,
+                fluent_tokens_for_dark(false).window_close_hover_bg,
+            ),
+        );
+        assert!(win_close >= 4.5, "window close hover: {win_close:.2}");
+    }
 }

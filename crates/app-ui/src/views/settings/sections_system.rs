@@ -1,13 +1,15 @@
 use app_core::CacheStats;
 use app_domain::AppConfig;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::{Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
+use crate::views::primitives::{focus_ring_visible, rem_px};
 
 use super::SettingsCategory;
 use super::primitives::{
@@ -207,14 +209,36 @@ pub(super) fn append_about(
             "icons/images.svg",
             "项目主页",
             "查看源码、更新日志与反馈问题",
-            Button::new("about-github-btn")
-                .outline()
-                .small()
-                .label("GitHub ↗")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_attribution_url(GITHUB_URL, cx);
-                }))
-                .into_any_element(),
+            focus_ring_visible(
+                BaseButton::new("about-github-btn")
+                    .accessibility_label("GitHub 项目主页")
+                    .h(rem_px(28.0))
+                    .px(rem_px(10.0))
+                    .rounded(rem_px(6.0))
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .hover(|style| style.bg(tokens.hover))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(5.0))
+                    .text_size(rem_px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.text)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_attribution_url(GITHUB_URL, cx);
+                    }))
+                    .child("GitHub")
+                    .child(
+                        Icon::default()
+                            .path("icons/external-link.svg")
+                            .xsmall()
+                            .text_color(tokens.muted),
+                    ),
+                tokens.ring,
+            )
+            .into_any_element(),
             tokens,
         ));
     }

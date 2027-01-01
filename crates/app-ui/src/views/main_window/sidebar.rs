@@ -13,18 +13,20 @@ use gpui_kit::Styled as _;
 use gpui_kit::StyledImage as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::WindowControlArea;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::Icon;
 use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::div;
 use gpui_kit::img;
 use gpui_kit::px;
-use gpui_kit::rgba;
+use gpui_kit::transparent_black;
 
 use crate::app_shell::AppCommand;
 use crate::theme::FluentTokens;
 use crate::theme::sidebar_bg_with_backdrop;
 use crate::views::primitives::SIDEBAR_WIDTH_PX;
+use crate::views::primitives::focus_ring_visible;
 use crate::views::primitives::provider_label_or;
 
 use super::MainWindow;
@@ -76,14 +78,13 @@ impl MainWindow {
                             .child("Walldeck"),
                     ),
             )
-            .child(
-                div()
-                    .id("sidebar-collapse-btn")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("收起侧栏")
-                    .size(crate::views::primitives::rem_px(26.0))
+            .child(focus_ring_visible(
+                BaseButton::new("sidebar-collapse-btn")
+                    .accessibility_label("收起侧栏")
+                    .size(crate::views::primitives::rem_px(28.0))
                     .rounded(crate::views::primitives::rem_px(7.0))
+                    .border_1()
+                    .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .flex_none()
@@ -99,7 +100,8 @@ impl MainWindow {
                             .small()
                             .text_color(tokens.muted),
                     ),
-            );
+                tokens.ring,
+            ));
 
         let mut online = div()
             .flex()
@@ -189,66 +191,73 @@ impl MainWindow {
         let icon_color = if active { tokens.text } else { tokens.muted };
         let tab_for_click = tab;
 
-        let mut row = gpui_kit::base::Button::new(tab.id_str())
-            .role(Role::Tab)
-            .accessibility_label(tab.label())
-            .selected(active)
-            .w_full()
-            .h(crate::views::primitives::rem_px(34.0))
-            .px(crate::views::primitives::rem_px(10.0))
-            .rounded(crate::views::primitives::rem_px(9.0))
-            .bg(if active {
-                tokens.segment_active
-            } else {
-                rgba(0x00000000).into()
-            })
-            .border_1()
-            .border_color(if active {
-                tokens.border
-            } else {
-                rgba(0x00000000).into()
-            })
-            .hover(|style| {
-                if active {
-                    style
+        let nav_aria = match badge_count {
+            Some(count) => format!("{}，{count} 项", tab.label()),
+            None => tab.label().to_string(),
+        };
+        let mut row = focus_ring_visible(
+            BaseButton::new(tab.id_str())
+                .role(Role::Tab)
+                .accessibility_label(nav_aria)
+                .selected(active)
+                .w_full()
+                .h(crate::views::primitives::rem_px(34.0))
+                .px(crate::views::primitives::rem_px(10.0))
+                .rounded(crate::views::primitives::rem_px(9.0))
+                .bg(if active {
+                    tokens.segment_active
                 } else {
-                    style.bg(tokens.hover)
-                }
-            })
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(crate::views::primitives::rem_px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(crate::views::primitives::rem_px(9.0))
-                    .min_w_0()
-                    .child(
-                        Icon::default()
-                            .path(tab.icon_path())
-                            .small()
-                            .text_color(icon_color),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::views::primitives::rem_px(13.0))
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active { tokens.text } else { tokens.muted })
-                            .truncate()
-                            .child(tab.label()),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.switch_tab_with_window(tab_for_click, window, cx);
-            }));
+                    transparent_black()
+                })
+                .border_1()
+                .border_color(if active {
+                    tokens.border
+                } else {
+                    transparent_black()
+                })
+                .hover(|style| {
+                    if active {
+                        style
+                    } else {
+                        style.bg(tokens.hover)
+                    }
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(crate::views::primitives::rem_px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(crate::views::primitives::rem_px(9.0))
+                        .min_w_0()
+                        .child(
+                            Icon::default()
+                                .path(tab.icon_path())
+                                .small()
+                                .text_color(icon_color),
+                        )
+                        .child(
+                            div()
+                                .text_size(crate::views::primitives::rem_px(13.0))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active { tokens.text } else { tokens.muted })
+                                .truncate()
+                                .child(tab.label()),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.switch_tab_with_window(tab_for_click, window, cx);
+                })),
+            tokens.ring,
+        );
 
         if let Some(count) = badge_count {
             row = row.child(
@@ -358,7 +367,7 @@ impl MainWindow {
                                     .gap(crate::views::primitives::rem_px(4.0))
                                     .child(
                                         div()
-                                            .text_size(crate::views::primitives::rem_px(10.0))
+                                            .text_size(crate::views::primitives::rem_px(11.0))
                                             .text_color(tokens.muted)
                                             .child("当前壁纸"),
                                     );
@@ -392,30 +401,27 @@ impl MainWindow {
                     ),
             );
         if let Some(url) = source_link {
-            header = header.child(
-                div()
-                    .id("status-attribution-link")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label("查看出处")
-                    .size(crate::views::primitives::rem_px(22.0))
+            header = header.child(focus_ring_visible(
+                BaseButton::new("status-attribution-link")
+                    .accessibility_label("查看出处")
+                    .size(crate::views::primitives::rem_px(26.0))
                     .rounded(crate::views::primitives::rem_px(6.0))
+                    .border_1()
+                    .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .tooltip(ui_tooltip("查看出处"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_attribution_url(&url, cx);
                     }))
                     .child(
-                        div()
-                            .text_size(crate::views::primitives::rem_px(12.0))
-                            .text_color(tokens.muted)
-                            .child("↗"),
+                        Icon::default()
+                            .path("icons/external-link.svg")
+                            .xsmall()
+                            .text_color(tokens.muted),
                     ),
-            );
+                tokens.ring,
+            ));
         }
 
         let controls = div()
@@ -425,22 +431,21 @@ impl MainWindow {
             .items_center()
             .justify_between()
             .gap(crate::views::primitives::rem_px(4.0))
-            .child(
-                div()
-                    .id("status-rotation-toggle")
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label(if paused {
+            .child(focus_ring_visible(
+                BaseButton::new("status-rotation-toggle")
+                    .accessibility_label(if paused {
                         "恢复自动轮换"
                     } else if summary.rotation_enabled {
                         "关闭自动轮换"
                     } else {
                         "开启自动轮换"
                     })
-                    .h(crate::views::primitives::rem_px(24.0))
-                    .px(crate::views::primitives::rem_px(7.0))
+                    .h(crate::views::primitives::rem_px(26.0))
+                    .px(crate::views::primitives::rem_px(8.0))
                     .rounded(px(999.0))
                     .bg(tokens.segment_track)
+                    .border_1()
+                    .border_color(transparent_black())
                     .hover(|style| style.bg(tokens.hover))
                     .flex()
                     .flex_row()
@@ -469,25 +474,22 @@ impl MainWindow {
                             .text_color(tokens.muted),
                     )
                     .child(rotation_label),
-            )
+                tokens.ring,
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(crate::views::primitives::rem_px(2.0))
-                    .child(
-                        div()
-                            .id("toolbar-prev")
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label("上一张壁纸")
-                            .size(crate::views::primitives::rem_px(24.0))
+                    .child(focus_ring_visible(
+                        BaseButton::new("toolbar-prev")
+                            .accessibility_label("上一张壁纸")
+                            .size(crate::views::primitives::rem_px(26.0))
                             .rounded(px(999.0))
+                            .border_1()
+                            .border_color(transparent_black())
                             .hover(|style| style.bg(tokens.hover))
-                            .flex()
-                            .items_center()
-                            .justify_center()
                             .tooltip(ui_tooltip("上一张"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notify_controller(AppCommand::PrevWallpaper);
@@ -498,19 +500,16 @@ impl MainWindow {
                                     .xsmall()
                                     .text_color(tokens.muted),
                             ),
-                    )
-                    .child(
-                        div()
-                            .id("toolbar-next")
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label("下一张壁纸")
-                            .size(crate::views::primitives::rem_px(24.0))
+                        tokens.ring,
+                    ))
+                    .child(focus_ring_visible(
+                        BaseButton::new("toolbar-next")
+                            .accessibility_label("下一张壁纸")
+                            .size(crate::views::primitives::rem_px(26.0))
                             .rounded(px(999.0))
+                            .border_1()
+                            .border_color(transparent_black())
                             .hover(|style| style.bg(tokens.hover))
-                            .flex()
-                            .items_center()
-                            .justify_center()
                             .tooltip(ui_tooltip("下一张"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notify_controller(AppCommand::NextWallpaper);
@@ -521,7 +520,8 @@ impl MainWindow {
                                     .xsmall()
                                     .text_color(tokens.muted),
                             ),
-                    ),
+                        tokens.ring,
+                    )),
             );
 
         div()

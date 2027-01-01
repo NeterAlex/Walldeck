@@ -758,7 +758,7 @@ impl Render for MainWindow {
         let monitors = self.monitors_snapshot();
 
         let body = if self.active_tab == NavTab::Settings {
-            render_settings(self, &config, tokens, cx)
+            render_settings(self, &config, window, tokens, cx)
         } else {
             render_gallery(self, &config, &monitors, window, tokens, cx)
         };
