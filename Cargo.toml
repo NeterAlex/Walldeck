@@ -19,7 +19,7 @@ app-store = { path = "crates/app-store" }
 app-core = { path = "crates/app-core" }
 app-domain = { path = "crates/app-domain" }
 
-gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component"] }
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-pre", "component"] }
 windows = { version = "0.101", default-features = false }
 reqwest = { version = "0.13.6", default-features = false, features = ["native-tls", "json", "stream", "system-proxy"] }
 tokio = { version = "1.55.1", default-features = false, features = ["rt", "net", "time", "macros", "sync"] }
