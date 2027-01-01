@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.2](https://github.com/NeterAlex/Walldeck/compare/v0.8.1...v0.8.2) (2027-01-01)
+
+
+### 🐛 问题修复
+
+* **app-platform:** restore transitive windows feature gates and RPC_S_SERVER_UNAVAILABLE constant ([dbe7e46](https://github.com/NeterAlex/Walldeck/commit/dbe7e465314ed935c5f031a64ef2446880d77b3a))
+* **app-ui:** avoid duplicate RT_MANIFEST already embedded by gpui.lib ([73df42f](https://github.com/NeterAlex/Walldeck/commit/73df42f38d4d53b7dc5ef1295c99e6d3925f3322))
+* **app-ui:** normalize card preview types and use presentation().is_masked() ([48049ed](https://github.com/NeterAlex/Walldeck/commit/48049ed43390b36384a929f010d092958251ca0c))
+* **app-ui:** resolve trait and unused import errors from Phase C split ([c6408d1](https://github.com/NeterAlex/Walldeck/commit/c6408d1fa438cb9ce7f41ca3f767af866df9e0df))
+* **app-ui:** satisfy clippy::drop_non_drop in event_queue test ([7f4bfcd](https://github.com/NeterAlex/Walldeck/commit/7f4bfcdda75b8076814c366f6fac6d47a6cedf72))
+* complete Phase A safety, error-reporting, and masking fixes ([6e1c462](https://github.com/NeterAlex/Walldeck/commit/6e1c4625ee8434c27c5f49543bf59a47e50175d1))
+* Phase A 正确性、安全与错误反馈补漏 ([923a1a8](https://github.com/NeterAlex/Walldeck/commit/923a1a844ba1f4ec6895b850abe0985d3588c30d))
+* resolve tray shutdown deadlock, CJK path slice panic, and SOCKS5 proxy feature ([#27](https://github.com/NeterAlex/Walldeck/issues/27)) ([cf2142e](https://github.com/NeterAlex/Walldeck/commit/cf2142e36a4dd70550998b8b9d9a292c331118f6))
+
+
+### ♻️ 重构与架构
+
+* apply GPUI-KIT 1.1.0 best practices across app-core and app-ui ([#28](https://github.com/NeterAlex/Walldeck/issues/28)) ([05ba65a](https://github.com/NeterAlex/Walldeck/commit/05ba65a89ab67cb06e1f1b27c1bd4a9d5ea92a32))
+* Phase C deduplication, UI splits, theme cache, and a11y ([c3044f9](https://github.com/NeterAlex/Walldeck/commit/c3044f901919b3cd3262bb581be342d09894eca3))
+* Phase C deduplication, UI splits, theme cache, and a11y ([3c94981](https://github.com/NeterAlex/Walldeck/commit/3c9498175736918e2d6b7f98c672fdaf71c843e0))
+
 ## [0.8.1](https://github.com/NeterAlex/Walldeck/compare/v0.8.0...v0.8.1) (2026-12-31)
 
 
