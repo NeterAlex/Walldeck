@@ -25,28 +25,14 @@ fn click_card_menu_item(
     item_label: &str,
     cx: &mut App,
 ) {
-    let open_before = window.try_find("popup-menu").is_some();
-    let btn_before = window.try_find(menu_id).map(|s| (s.visible(), s.bounds()));
     window.click(menu_id, cx);
     window.render_frame(cx);
-    let open_after_click = window.try_find("popup-menu").is_some();
-    if !open_after_click {
-        eprintln!(
-            "DIAG click_card_menu_item({menu_id}, {item_label}): open_before={open_before} btn_before={btn_before:?} open_after_click={open_after_click}"
-        );
-    }
     let snap = window.find_by_label(item_label);
     let center = snap.bounds().center();
     window.pointer_move(center, None, cx);
     window.pointer_down(center, MouseButton::Left, cx);
     window.pointer_up(center, MouseButton::Left, cx);
     window.render_frame(cx);
-    let open_after_item = window.try_find("popup-menu").is_some();
-    if open_after_item {
-        eprintln!(
-            "DIAG click_card_menu_item({menu_id}, {item_label}): menu still open after item click!"
-        );
-    }
 }
 
 type WallhavenHandler = Box<dyn Fn(&FeedQuery) -> Result<FeedPage, AppError> + Send>;
@@ -905,22 +891,16 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
     cx.wait_for(handle, Duration::from_secs(2), |window, _| {
         window
             .try_find("toast-action-blacklist")
-            .is_some_and(|snap| snap.visible())
+            .is_some_and(|snap| {
+                snap.visible()
+                    && f32::from(snap.bounds().origin.y + snap.bounds().size.height) <= 750.0
+            })
     })
     .await;
 
     cx.update_window(handle, |_, window, cx| {
         window.click("toast-action-blacklist", cx);
         window.render_frame(cx);
-        if window.try_find("blacklist-restore-bing:p2").is_none() {
-            let toast = window
-                .try_find("toast-blacklist")
-                .map(|s| (s.visible(), s.label().map(str::to_owned), s.bounds()));
-            let btn = window
-                .try_find("toast-action-blacklist")
-                .map(|s| (s.visible(), s.bounds()));
-            eprintln!("DIAG preview_overlay undo failed: toast={toast:?} btn={btn:?}");
-        }
         assert!(window.try_find("blacklist-restore-bing:p2").is_some());
         window.click("clear-blacklist-btn", cx);
         window.render_frame(cx);
@@ -2221,12 +2201,6 @@ async fn clear_cache_requires_alert_dialog_confirmation(cx: &mut TestAppContext)
         window.render_frame(cx);
         window.click("ok", cx);
         window.render_frame(cx);
-        if window.try_find("ok").is_some() {
-            let ok_snap = window
-                .try_find("ok")
-                .map(|s| (s.visible(), s.disabled(), s.bounds()));
-            eprintln!("DIAG clear_cache ok still open after click: ok={ok_snap:?}");
-        }
     })
     .unwrap();
 
