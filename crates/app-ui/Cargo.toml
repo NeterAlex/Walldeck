@@ -27,7 +27,7 @@ embed-resource = "3.0"
 
 [dev-dependencies]
 # Explicitly re-declare gpui-kit to enable `test-support` only for headless UI tests.
-gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "test-support"] }
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-pre", "component", "test-support"] }
 
 [lints]
 workspace = true
