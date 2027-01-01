@@ -1985,8 +1985,15 @@ async fn empty_state_deep_links_and_settings_semantics(cx: &mut TestAppContext) 
 
         // Missing Pexels API key empty-state CTA jumps directly to Settings -> Sources.
         window.click("tab-pexels", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("empty-action-btn").is_some());
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("empty-action-btn").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
         window.click("empty-action-btn", cx);
         window.render_frame(cx);
         let heading = window.find("active-tab-title");
@@ -1996,7 +2003,15 @@ async fn empty_state_deep_links_and_settings_semantics(cx: &mut TestAppContext) 
 
         // Missing Local directory empty-state CTA jumps directly to Settings -> Local.
         window.click("tab-local", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(2), |window, _| {
+        window.try_find("empty-action-btn").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
         window.click("empty-action-btn", cx);
         window.render_frame(cx);
         assert!(window.try_find("add-local-dir-btn").is_some());
