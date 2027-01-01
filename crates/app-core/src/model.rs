@@ -15,8 +15,27 @@ pub fn matches_all_terms(haystack: &str, query: &str) -> bool {
     if q.is_empty() {
         return true;
     }
+    let terms: Vec<&str> = q.split_whitespace().collect();
     let hay = haystack.to_lowercase();
-    q.split_whitespace().all(|term| hay.contains(term))
+    matches_prepared_terms(&hay, &terms)
+}
+
+/// Checks that an already-lowercased haystack contains every pre-lowercased term.
+pub(crate) fn matches_prepared_terms(haystack_lower: &str, terms: &[&str]) -> bool {
+    terms.iter().all(|term| haystack_lower.contains(term))
+}
+
+/// Normalizes a supported image extension without heap allocation.
+pub(crate) fn normalize_image_ext(ext: &str) -> Option<&'static str> {
+    if ext.eq_ignore_ascii_case("png") {
+        Some("png")
+    } else if ext.eq_ignore_ascii_case("webp") {
+        Some("webp")
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        Some("jpg")
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,9 +101,10 @@ impl WallpaperItem {
             .as_deref()
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str())
+            .and_then(normalize_image_ext)
             .or_else(|| infer_ext_from_url(&entry.full_url))
             .unwrap_or("jpg")
-            .to_ascii_lowercase();
+            .to_string();
         Self {
             key: entry.key.clone(),
             provider_id: entry.provider_id.clone(),
@@ -107,13 +127,15 @@ impl WallpaperItem {
 }
 
 pub fn infer_ext_from_url(url: &str) -> Option<&'static str> {
-    let base = url.split(['?', '#']).next().unwrap_or(url);
-    let lower = base.to_ascii_lowercase();
-    if lower.ends_with(".png") {
+    let base = url.split(['?', '#']).next().unwrap_or(url).as_bytes();
+    let has_suffix = |suffix: &[u8]| {
+        base.len() >= suffix.len() && base[base.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    };
+    if has_suffix(b".png") {
         Some("png")
-    } else if lower.ends_with(".webp") {
+    } else if has_suffix(b".webp") {
         Some("webp")
-    } else if lower.ends_with(".jpeg") || lower.ends_with(".jpg") {
+    } else if has_suffix(b".jpeg") || has_suffix(b".jpg") {
         Some("jpg")
     } else {
         None

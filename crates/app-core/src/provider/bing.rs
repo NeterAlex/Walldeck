@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
+use crate::model::{FeedPage, FeedQuery, WallpaperItem, matches_prepared_terms};
 use crate::provider::{BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
 
@@ -36,6 +36,13 @@ struct BingImage {
 struct BingEntry {
     item: WallpaperItem,
     search_text: String,
+}
+
+pub(super) fn bing_uhd_urls(origin: &str, safe_urlbase: &str) -> (String, String) {
+    (
+        format!("{origin}{safe_urlbase}_UHD.jpg&pid=hp&w=640&h=360"),
+        format!("{origin}{safe_urlbase}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160"),
+    )
 }
 
 pub(super) fn safe_bing_rel_path(raw: &str) -> &str {
@@ -93,21 +100,12 @@ impl BingProvider {
     fn build_entry(&self, img: BingImage) -> BingEntry {
         let base = &self.base_url;
         let urlbase = safe_bing_rel_path(&img.urlbase);
-        let rel_url = safe_bing_rel_path(&img.url);
-        let uhd_url = if !urlbase.is_empty() {
-            format!("{base}{urlbase}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160")
+        let (thumb_url, uhd_url, fallback_url) = if !urlbase.is_empty() {
+            let (thumb, uhd) = bing_uhd_urls(base, urlbase);
+            (thumb, uhd, format!("{base}{urlbase}_1920x1080.jpg"))
         } else {
-            crate::provider::join_origin_relative(base, rel_url).unwrap_or_default()
-        };
-        let fallback_url = if urlbase.is_empty() {
-            crate::provider::join_origin_relative(base, rel_url).unwrap_or_default()
-        } else {
-            format!("{base}{urlbase}_1920x1080.jpg")
-        };
-        let thumb_url = if urlbase.is_empty() {
-            fallback_url.clone()
-        } else {
-            format!("{base}{urlbase}_UHD.jpg&pid=hp&w=640&h=360")
+            let joined = crate::provider::join_origin_relative(base, &img.url).unwrap_or_default();
+            (joined.clone(), joined.clone(), joined)
         };
         let title = bing_title(&img.title, &img.copyright);
         let search_text = format!("{title} {}", img.copyright).to_lowercase();
@@ -165,9 +163,11 @@ impl BingProvider {
         let page = query.page.max(1);
         let idx = if page <= 1 { 0 } else { 7 };
         let (entries, from_cache) = self.fetch_entries(idx).await?;
+        let q_lower = query.keyword.trim().to_lowercase();
+        let terms: Vec<&str> = q_lower.split_whitespace().collect();
         let items: Vec<WallpaperItem> = entries
             .into_iter()
-            .filter(|entry| matches_all_terms(&entry.search_text, &query.keyword))
+            .filter(|entry| terms.is_empty() || matches_prepared_terms(&entry.search_text, &terms))
             .map(|entry| entry.item)
             .collect();
 
@@ -192,25 +192,5 @@ impl WallpaperProvider for BingProvider {
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
         let q = query.clone();
         Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
-        let q = query.clone();
-        Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn resolve_download_url(
-        &self,
-        item: &WallpaperItem,
-    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>> {
-        let item = item.clone();
-        Box::pin(async move {
-            Ok(DownloadSource {
-                primary_url: item.full_url,
-                fallback_url: item.fallback_full_url,
-                local_path: None,
-                ext: "jpg".to_string(),
-            })
-        })
     }
 }

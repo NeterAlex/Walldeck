@@ -7,7 +7,7 @@ use app_domain::{LocalSortMode, OrientationFilter};
 
 use crate::CoreError;
 use crate::cache::stable_hash_hex;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
+use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 use crate::provider::{BoxFuture, WallpaperProvider};
 
 const MAX_SCAN_DEPTH: usize = 8;
@@ -53,16 +53,10 @@ impl LocalFolderProvider {
 }
 
 fn supported_ext(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "jpg" | "jpeg" => Some("jpg"),
-        "png" => Some("png"),
-        "webp" => Some("webp"),
-        _ => None,
-    }
+    crate::model::normalize_image_ext(path.extension()?.to_str()?)
 }
 
-fn walk_dir_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn walk_dir_recursive(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, &'static str)>) {
     if depth > MAX_SCAN_DEPTH || out.len() >= MAX_SCAN_FILES {
         return;
     }
@@ -79,8 +73,10 @@ fn walk_dir_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         };
         if file_type.is_dir() {
             walk_dir_recursive(&path, depth + 1, out);
-        } else if file_type.is_file() && supported_ext(&path).is_some() {
-            out.push(path);
+        } else if file_type.is_file()
+            && let Some(ext) = supported_ext(&path)
+        {
+            out.push((path, ext));
         }
     }
 }
@@ -119,25 +115,23 @@ pub fn scan_local_folders_with_options(
 ) -> Vec<WallpaperItem> {
     let mut files = Vec::new();
     for folder in folders {
-        if folder.is_dir() {
-            walk_dir_recursive(folder, 0, &mut files);
-        }
+        walk_dir_recursive(folder, 0, &mut files);
     }
-    files.sort();
-    files.dedup();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
 
+    let q_lower = keyword.trim().to_lowercase();
+    let terms: Vec<&str> = q_lower.split_whitespace().collect();
     let mut entries: Vec<(WallpaperItem, SystemTime)> = Vec::new();
 
-    for path in files {
-        let Some(ext) = supported_ext(&path) else {
-            continue;
-        };
+    for (path, ext) in files {
         let title = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("本地壁纸")
             .to_string();
-        if !matches_all_terms(&title, keyword) {
+        if !terms.is_empty() && !crate::model::matches_prepared_terms(&title.to_lowercase(), &terms)
+        {
             continue;
         }
         let Ok((width, height)) = image::image_dimensions(&path) else {
@@ -215,10 +209,6 @@ impl WallpaperProvider for LocalFolderProvider {
                 from_cache: false,
             })
         })
-    }
-
-    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
-        self.fetch_featured(query)
     }
 
     fn resolve_download_url(

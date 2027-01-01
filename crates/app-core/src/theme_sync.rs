@@ -30,7 +30,7 @@ pub fn effective_theme_keyword<'a>(
 /// format sniffing and explicit decode limits, downscaling to `32x32` first.
 pub fn mean_luminance_from_file(path: &Path) -> Option<f32> {
     let img = decode_image_with_limits(path).ok()?;
-    let small = img.resize_exact(32, 32, FilterType::Nearest).to_rgb8();
+    let small = img.resize_exact(32, 32, FilterType::Nearest).into_rgb8();
     let pixels = small.pixels();
     let mut sum = 0.0f64;
     let mut count = 0u64;
@@ -65,30 +65,25 @@ pub fn pick_candidate_for_tone<'a>(
     cursor_seed: usize,
     mut probe_luminance: impl FnMut(&WallpaperItem) -> Option<f32>,
 ) -> Option<&'a WallpaperItem> {
-    let eligible: Vec<&WallpaperItem> = candidates
-        .iter()
-        .filter(|i| !blacklist.contains(&i.key) && current_key != Some(i.key.as_str()))
-        .collect();
-    let pool = if eligible.is_empty() {
-        candidates
-            .iter()
-            .filter(|i| !blacklist.contains(&i.key))
-            .collect::<Vec<_>>()
-    } else {
-        eligible
+    let (count, exclude_current) =
+        crate::scheduler::candidate_pool_info(candidates, blacklist, current_key)?;
+    let start = cursor_seed % count;
+    let probe_count = count.min(MAX_TONE_PROBES);
+    let pool = || {
+        candidates.iter().filter(|i| {
+            !blacklist.contains(&i.key) && (!exclude_current || current_key != Some(i.key.as_str()))
+        })
     };
-    if pool.is_empty() {
-        return None;
-    }
-    let start = cursor_seed % pool.len();
-    let probe_count = pool.len().min(MAX_TONE_PROBES);
-    for offset in 0..probe_count {
-        let item = pool[(start + offset) % pool.len()];
+    let mut fallback = None;
+    for item in pool().cycle().skip(start).take(probe_count) {
+        if fallback.is_none() {
+            fallback = Some(item);
+        }
         if probe_luminance(item).is_some_and(|lum| luminance_matches_tone(lum, tone)) {
             return Some(item);
         }
     }
-    Some(pool[start])
+    fallback
 }
 
 #[cfg(test)]

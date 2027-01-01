@@ -1,8 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::CoreError;
+use crate::{CoreError, lock_unpoisoned};
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
@@ -31,7 +31,7 @@ const USER_AGENT: &str = concat!(
 );
 static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn validate_proxy_url(raw: &str) -> Result<&str, CoreError> {
+fn validate_proxy_url(raw: &str) -> Result<Url, CoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(CoreError::InvalidProxy(
@@ -41,7 +41,7 @@ fn validate_proxy_url(raw: &str) -> Result<&str, CoreError> {
     let parsed = Url::parse(trimmed)
         .map_err(|e| CoreError::InvalidProxy(format!("无法解析代理地址：{e}")))?;
     match parsed.scheme() {
-        "http" | "https" | "socks5" | "socks5h" => Ok(trimmed),
+        "http" | "https" | "socks5" | "socks5h" => Ok(parsed),
         scheme => Err(CoreError::InvalidProxy(format!(
             "不支持的代理协议：{scheme}（仅支持 http/https/socks5/socks5h）"
         ))),
@@ -52,7 +52,7 @@ pub(crate) fn body_preview(body: &[u8]) -> String {
     String::from_utf8_lossy(&body[..body.len().min(200)]).into_owned()
 }
 
-fn origin_tuple(url: &Url) -> Option<(&str, &str, Option<u16>)> {
+pub(crate) fn origin_tuple(url: &Url) -> Option<(&str, &str, Option<u16>)> {
     Some((url.scheme(), url.host_str()?, url.port_or_known_default()))
 }
 
@@ -116,8 +116,8 @@ fn build_reqwest_client_inner(
             builder = builder.no_proxy();
         }
         ProxyMode::Custom => {
-            let trimmed = validate_proxy_url(&proxy.custom_url)?;
-            let p = Proxy::all(trimmed)
+            let parsed = validate_proxy_url(&proxy.custom_url)?;
+            let p = Proxy::all(parsed)
                 .map_err(|e| CoreError::InvalidProxy(format!("无法解析代理地址：{e}")))?;
             builder = builder.no_proxy().proxy(p);
         }
@@ -155,14 +155,14 @@ pub struct RawHttpResponse {
 }
 
 /// Single-threaded Tokio runtime dedicated exclusively to HTTP requests via `reqwest`.
-/// Disk writes are offloaded to a dedicated writer thread so `walldeck-net` never blocks.
+/// Disk writes are offloaded to Tokio's blocking pool so `walldeck-net` never blocks.
 #[derive(Clone)]
 pub struct NetRuntime {
     handle: Handle,
     thread_id: ThreadId,
     clients: Arc<RwLock<HttpClients>>,
-    shutdown: Arc<RwLock<Option<oneshot::Sender<()>>>>,
-    thread: Arc<RwLock<Option<JoinHandle<()>>>>,
+    shutdown: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl NetRuntime {
@@ -196,8 +196,8 @@ impl NetRuntime {
             handle,
             thread_id,
             clients: Arc::new(RwLock::new(clients)),
-            shutdown: Arc::new(RwLock::new(Some(shutdown_tx))),
-            thread: Arc::new(RwLock::new(Some(thread))),
+            shutdown: Arc::new(Mutex::new(Some(shutdown_tx))),
+            thread: Arc::new(Mutex::new(Some(thread))),
         })
     }
 
@@ -262,19 +262,10 @@ impl NetRuntime {
     }
 
     pub fn shutdown(&self) {
-        if let Some(tx) = self
-            .shutdown
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(tx) = lock_unpoisoned(&self.shutdown).take() {
             let _ = tx.send(());
         }
-        let handle = self
-            .thread
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let handle = lock_unpoisoned(&self.thread).take();
         if let Some(handle) = handle
             && handle.thread().id() != thread::current().id()
         {
@@ -303,12 +294,18 @@ impl NetRuntime {
             req = req.headers(headers);
         }
         let mut resp = req.send().await.map_err(map_reqwest_err)?;
-        if resp.content_length().is_some_and(|len| len > max_bytes) {
+        let content_len = resp.content_length();
+        if content_len.is_some_and(|len| len > max_bytes) {
             return Err(CoreError::Decode("response exceeded max size limit".into()));
         }
         let status = resp.status();
-        let headers = resp.headers().clone();
-        let mut body = Vec::new();
+        let headers = if status == StatusCode::TOO_MANY_REQUESTS {
+            resp.headers().clone()
+        } else {
+            HeaderMap::new()
+        };
+        let mut body =
+            Vec::with_capacity(content_len.filter(|&len| len <= max_bytes).unwrap_or(0) as usize);
         while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
             let next_len = (body.len() as u64).saturating_add(chunk.len() as u64);
             if next_len > max_bytes {
@@ -339,6 +336,15 @@ impl NetRuntime {
     }
 
     pub async fn download_to_file(&self, url: &str, dest: &Path) -> Result<u64, CoreError> {
+        self.download_to_file_checked(url, dest, false).await
+    }
+
+    pub(crate) async fn download_to_file_checked(
+        &self,
+        url: &str,
+        dest: &Path,
+        verify_magic: bool,
+    ) -> Result<u64, CoreError> {
         let parent = dest
             .parent()
             .ok_or_else(|| CoreError::Decode("destination path has no parent".into()))?
@@ -373,46 +379,56 @@ impl NetRuntime {
             crate::cache::stable_hash_hex(url)
         ));
 
-        let (chunk_tx, mut chunk_rx) = mpsc::channel::<Vec<u8>>(DOWNLOAD_CHANNEL_DEPTH);
-        let (done_tx, done_rx) = oneshot::channel::<Result<u64, CoreError>>();
+        let (chunk_tx, mut chunk_rx) = mpsc::channel(DOWNLOAD_CHANNEL_DEPTH);
         let should_commit = Arc::new(AtomicBool::new(false));
         let commit_for_writer = should_commit.clone();
 
-        let tmp_writer = tmp.clone();
-        thread::Builder::new()
-            .name("walldeck-dl-writer".to_string())
-            .spawn(move || {
-                let res = (|| -> Result<u64, CoreError> {
-                    fs::create_dir_all(&parent)?;
-                    let mut file = OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&tmp_writer)?;
-                    let mut written = 0u64;
-                    while let Some(chunk) = chunk_rx.blocking_recv() {
-                        written = written.saturating_add(chunk.len() as u64);
-                        if written > MAX_DOWNLOAD_BYTES {
-                            return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
-                        }
-                        file.write_all(&chunk)?;
-                    }
-                    if !commit_for_writer.load(Ordering::Acquire) {
-                        return Err(CoreError::Network("下载未完整结束".to_string()));
-                    }
-                    if written == 0 {
-                        return Err(CoreError::Decode("empty image body".into()));
-                    }
-                    file.flush()?;
-                    file.sync_all()?;
-                    drop(file);
-                    fs::rename(&tmp_writer, &dest_path)?;
-                    Ok(written)
-                })();
-                if res.is_err() {
-                    let _ = fs::remove_file(&tmp_writer);
+        let writer_handle = self.handle.spawn_blocking(move || {
+            let res = (|| -> Result<u64, CoreError> {
+                fs::create_dir_all(&parent)?;
+                let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+                let mut writer = BufWriter::new(file);
+                let mut written = 0u64;
+                let mut head = [0u8; 12];
+                let mut head_len = 0usize;
+                fn as_slice<T: AsRef<[u8]>>(chunk: &T) -> &[u8] {
+                    chunk.as_ref()
                 }
-                let _ = done_tx.send(res);
-            })?;
+                while let Some(chunk) = chunk_rx.blocking_recv() {
+                    let bytes = as_slice(&chunk);
+                    if verify_magic && head_len < head.len() {
+                        let copy_n = (head.len() - head_len).min(bytes.len());
+                        head[head_len..head_len + copy_n].copy_from_slice(&bytes[..copy_n]);
+                        head_len += copy_n;
+                    }
+                    written = written.saturating_add(bytes.len() as u64);
+                    writer.write_all(bytes)?;
+                }
+                if !commit_for_writer.load(Ordering::Acquire) {
+                    return Err(CoreError::Network("下载未完整结束".to_string()));
+                }
+                if written == 0 {
+                    return Err(CoreError::Decode("empty image body".into()));
+                }
+                if verify_magic && crate::cache::sniff_image_kind_bytes(&head[..head_len]).is_none()
+                {
+                    return Err(CoreError::Decode(
+                        "downloaded wallpaper is not a supported image".into(),
+                    ));
+                }
+                writer.flush()?;
+                writer
+                    .into_inner()
+                    .map_err(std::io::Error::from)?
+                    .sync_all()?;
+                fs::rename(&tmp, &dest_path)?;
+                Ok(written)
+            })();
+            if res.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            res
+        });
 
         let mut received = 0u64;
         let mut send_failed = false;
@@ -420,17 +436,17 @@ impl NetRuntime {
             Ok(chunk) => chunk,
             Err(err) => {
                 drop(chunk_tx);
-                let _ = done_rx.await;
+                let _ = writer_handle.await;
                 return Err(map_reqwest_err(err));
             }
         } {
             received = received.saturating_add(chunk.len() as u64);
             if received > MAX_DOWNLOAD_BYTES {
                 drop(chunk_tx);
-                let _ = done_rx.await;
+                let _ = writer_handle.await;
                 return Err(CoreError::Decode("image exceeded 64 MB limit".into()));
             }
-            if chunk_tx.send(chunk.to_vec()).await.is_err() {
+            if chunk_tx.send(chunk).await.is_err() {
                 send_failed = true;
                 break;
             }
@@ -440,9 +456,9 @@ impl NetRuntime {
         }
         drop(chunk_tx);
 
-        done_rx
+        writer_handle
             .await
-            .map_err(|_| CoreError::Network("下载写入线程意外终止".to_string()))?
+            .map_err(|_| CoreError::Network("下载写入任务意外终止".to_string()))?
     }
 }
 

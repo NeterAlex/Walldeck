@@ -1,13 +1,18 @@
+use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::AUTHORIZATION;
 use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
-use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
+use crate::model::{FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
+use crate::provider::{
+    BoxFuture, WallpaperProvider, effective_search_keyword, encode_query_component,
+    get_cached_feed, needs_search_endpoint, put_cached_feed, require_api_key, sensitive_header,
+};
 use crate::rate_limit::{RetryPolicy, TtlCache};
 
 const DEFAULT_PEXELS_BASE_URL: &str = "https://api.pexels.com";
@@ -77,25 +82,12 @@ impl PexelsProvider {
         crate::lock_unpoisoned(&self.cache).clear();
     }
 
-    fn require_key(query: &FeedQuery) -> Result<&str, CoreError> {
-        query
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .ok_or(CoreError::ApiKeyRequired("请先在设置中填写 Pexels API Key"))
-    }
-
     async fn get_json_with_backoff(
         &self,
         url: &str,
         api_key: &str,
     ) -> Result<PexelsResponse, CoreError> {
-        let mut headers = HeaderMap::new();
-        let mut val = HeaderValue::from_str(api_key)
-            .map_err(|_| CoreError::ApiKeyRequired("Pexels API Key 格式无效"))?;
-        val.set_sensitive(true);
-        headers.insert(AUTHORIZATION, val);
+        let headers = sensitive_header(AUTHORIZATION, api_key, "Pexels API Key 格式无效")?;
         crate::provider::fetch_json_with_backoff(
             &self.net,
             url,
@@ -111,40 +103,26 @@ impl PexelsProvider {
         query: &FeedQuery,
         force_search: bool,
     ) -> Result<FeedPage, CoreError> {
-        let api_key = Self::require_key(query)?;
+        let api_key = require_api_key(query, "请先在设置中填写 Pexels API Key")?;
         let cache_key = query.cache_key("pexels");
-        if let Some(mut cached) =
-            crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now())
-        {
-            cached.from_cache = true;
+        if let Some(cached) = get_cached_feed(&self.cache, &cache_key) {
             return Ok(cached);
         }
 
-        let effective_kw = if !query.keyword.trim().is_empty() {
-            Some(query.keyword.trim().to_string())
-        } else {
-            query
-                .theme_tone
-                .map(|t| crate::theme_sync::effective_theme_keyword(t, "", "").to_string())
-        };
-
-        let needs_search = force_search
-            || effective_kw.is_some()
-            || query.color.is_some()
-            || query.orientation == app_domain::OrientationFilter::Portrait;
-        let url = if needs_search {
-            let q = effective_kw.unwrap_or_else(|| "wallpaper".to_string());
+        let effective_kw = effective_search_keyword(query);
+        let url = if needs_search_endpoint(query, force_search, effective_kw.is_some()) {
+            let q = effective_kw.unwrap_or("wallpaper");
             let mut u = format!(
                 "{}/v1/search?query={}&per_page=24&page={}",
                 self.base_url,
-                encode_query_component(&q),
+                encode_query_component(q),
                 query.page.max(1)
             );
             if let Some(orientation) = query.orientation.api_param() {
-                u.push_str(&format!("&orientation={orientation}"));
+                let _ = write!(u, "&orientation={orientation}");
             }
             if let Some(color) = query.color {
-                u.push_str(&format!("&color={}", color.pexels_color()));
+                let _ = write!(u, "&color={}", color.pexels_color());
             }
             u
         } else {
@@ -156,10 +134,12 @@ impl PexelsProvider {
         };
 
         let resp = self.get_json_with_backoff(&url, api_key).await?;
-        let mut items: Vec<WallpaperItem> = resp
+        let mut seen = HashSet::new();
+        let items: Vec<WallpaperItem> = resp
             .photos
             .into_iter()
             .filter(|p| crate::provider::matches_query_dims(query, p.width, p.height))
+            .filter(|p| seen.insert(p.id))
             .map(|p| {
                 let thumb = if !p.src.large.is_empty() {
                     p.src.large
@@ -200,21 +180,13 @@ impl PexelsProvider {
             })
             .collect();
 
-        // Remove duplicates by key.
-        let mut seen = std::collections::HashSet::new();
-        items.retain(|i| seen.insert(i.key.clone()));
-
         let feed = FeedPage {
             items,
             page: resp.page,
             has_more: resp.next_page.is_some(),
             from_cache: false,
         };
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            cache_key,
-            feed.clone(),
-            Instant::now(),
-        );
+        put_cached_feed(&self.cache, cache_key, &feed);
         Ok(feed)
     }
 }
@@ -236,20 +208,5 @@ impl WallpaperProvider for PexelsProvider {
     fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
         let q = query.clone();
         Box::pin(async move { self.fetch_inner(&q, true).await })
-    }
-
-    fn resolve_download_url(
-        &self,
-        item: &WallpaperItem,
-    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>> {
-        let item = item.clone();
-        Box::pin(async move {
-            Ok(DownloadSource {
-                primary_url: item.full_url,
-                fallback_url: None,
-                local_path: None,
-                ext: item.file_ext,
-            })
-        })
     }
 }

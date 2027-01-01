@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{StatusCode, Url};
 
 pub use bing::BingProvider;
@@ -24,8 +24,8 @@ pub use pexels::PexelsProvider;
 pub use unsplash::UnsplashProvider;
 pub use wallhaven::WallhavenProvider;
 
-use crate::http::{NetRuntime, body_preview};
-use crate::rate_limit::{RetryPolicy, TokenBucket, parse_retry_after_secs};
+use crate::http::{NetRuntime, body_preview, origin_tuple};
+use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
 use crate::{CoreError, DownloadSource, FeedPage, FeedQuery, WallpaperItem, lock_unpoisoned};
 use serde::de::DeserializeOwned;
 
@@ -37,13 +37,79 @@ pub trait WallpaperProvider: Send + Sync {
     fn name(&self) -> &'static str;
 
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>>;
-    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>>;
+
+    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
+        self.fetch_featured(query)
+    }
+
     fn resolve_download_url(
         &self,
         item: &WallpaperItem,
-    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>>;
+    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>> {
+        let item = item.clone();
+        Box::pin(async move {
+            Ok(DownloadSource {
+                primary_url: item.full_url,
+                fallback_url: item.fallback_full_url,
+                local_path: None,
+                ext: item.file_ext,
+            })
+        })
+    }
 
     fn on_applied(&self, _item: &WallpaperItem) {}
+}
+
+pub(crate) fn require_api_key<'a>(
+    query: &'a FeedQuery,
+    err_msg: &'static str,
+) -> Result<&'a str, CoreError> {
+    query
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or(CoreError::ApiKeyRequired(err_msg))
+}
+
+pub(crate) fn sensitive_header(
+    name: HeaderName,
+    value: &str,
+    err_msg: &'static str,
+) -> Result<HeaderMap, CoreError> {
+    let mut headers = HeaderMap::new();
+    let mut val = HeaderValue::from_str(value).map_err(|_| CoreError::ApiKeyRequired(err_msg))?;
+    val.set_sensitive(true);
+    headers.insert(name, val);
+    Ok(headers)
+}
+
+pub(crate) fn get_cached_feed(cache: &Mutex<TtlCache<FeedPage>>, key: &str) -> Option<FeedPage> {
+    let mut cached = lock_unpoisoned(cache).get(key, Instant::now())?;
+    cached.from_cache = true;
+    Some(cached)
+}
+
+pub(crate) fn put_cached_feed(cache: &Mutex<TtlCache<FeedPage>>, key: String, feed: &FeedPage) {
+    lock_unpoisoned(cache).insert(key, feed.clone(), Instant::now());
+}
+
+pub(crate) fn effective_search_keyword(query: &FeedQuery) -> Option<&str> {
+    let kw = query.keyword.trim();
+    if !kw.is_empty() {
+        Some(kw)
+    } else {
+        query
+            .theme_tone
+            .map(|t| crate::theme_sync::effective_theme_keyword(t, "", ""))
+    }
+}
+
+pub(crate) fn needs_search_endpoint(query: &FeedQuery, force_search: bool, has_kw: bool) -> bool {
+    force_search
+        || has_kw
+        || query.color.is_some()
+        || query.orientation == app_domain::OrientationFilter::Portrait
 }
 
 /// Checks both orientation and minimum-dimension constraints against `query`.
@@ -93,10 +159,8 @@ pub(crate) fn is_same_origin(base_url: &str, candidate: &str) -> bool {
         return false;
     };
     matches!(cand.scheme(), "http" | "https")
-        && base.scheme() == cand.scheme()
-        && base.host_str().is_some()
-        && base.host_str() == cand.host_str()
-        && base.port_or_known_default() == cand.port_or_known_default()
+        && origin_tuple(&base).is_some()
+        && origin_tuple(&base) == origin_tuple(&cand)
 }
 
 /// Joins a relative Bing path onto `origin`, rejecting non-leading-slash or protocol-relative values.
@@ -119,15 +183,21 @@ pub(crate) async fn acquire_bucket_token(bucket: &Mutex<TokenBucket>) {
 pub(crate) async fn fetch_bytes_with_backoff(
     net: &NetRuntime,
     url: &str,
-    headers: Option<HeaderMap>,
+    mut headers: Option<HeaderMap>,
     bucket: Option<&Mutex<TokenBucket>>,
     retry_policy: RetryPolicy,
 ) -> Result<Vec<u8>, CoreError> {
-    for attempt in 0..=retry_policy.max_retries {
+    let mut attempt = 0;
+    loop {
         if let Some(bucket) = bucket {
             acquire_bucket_token(bucket).await;
         }
-        let raw = net.get_raw(url, headers.clone()).await?;
+        let req_headers = if attempt == retry_policy.max_retries {
+            headers.take()
+        } else {
+            headers.clone()
+        };
+        let raw = net.get_raw(url, req_headers).await?;
         if raw.status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = parse_retry_after_secs(&raw.headers);
             let delay = retry_policy.backoff_delay(attempt, retry_after);
@@ -136,6 +206,7 @@ pub(crate) async fn fetch_bytes_with_backoff(
                     retry_after_secs: delay.as_secs().max(1),
                 });
             }
+            attempt += 1;
             tokio::time::sleep(delay).await;
             continue;
         }
@@ -147,9 +218,6 @@ pub(crate) async fn fetch_bytes_with_backoff(
         }
         return Ok(raw.body);
     }
-    Err(CoreError::RateLimited {
-        retry_after_secs: retry_policy.base_delay_secs,
-    })
 }
 
 /// Fetches a URL with optional pacing/backoff and deserializes its JSON body.
