@@ -21,9 +21,13 @@ use app_domain::WallhavenTopRange;
 use app_domain::current_year_month;
 use gpui_kit::App;
 use gpui_kit::Context;
+use gpui_kit::DismissEvent;
+use gpui_kit::Entity;
+use gpui_kit::Focusable as _;
 use gpui_kit::SharedString;
 use gpui_kit::Window;
 use gpui_kit::base::VirtualListScrollHandle;
+use gpui_kit::component::menu::PopupMenu;
 
 use crate::views::filters::CollectionSourceFilter;
 use crate::views::filters::FilterChipKind;
@@ -384,6 +388,29 @@ impl MainWindow {
         self.pages_rev = self.pages_rev.wrapping_add(1);
     }
 
+    pub(crate) fn open_card_menu(
+        &mut self,
+        id_key: SharedString,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.close_card_menu(cx);
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.open_card_menu = Some((id_key, menu));
+        self.card_menu_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub(crate) fn close_card_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_card_menu.take().is_some() {
+            self.card_menu_sub = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn prepare_tab_activation(
         &mut self,
         tab: NavTab,
@@ -397,6 +424,8 @@ impl MainWindow {
         }
         self.active_tab = tab;
         self.hovered_card_id = None;
+        self.open_card_menu = None;
+        self.card_menu_sub = None;
         self.monitor_picker_item = None;
         self.picker_previous_focus = None;
         self.pending_picker_focus = false;

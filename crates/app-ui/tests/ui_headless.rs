@@ -912,6 +912,15 @@ async fn preview_overlay_navigation_actions_and_escape_priority(cx: &mut TestApp
     cx.update_window(handle, |_, window, cx| {
         window.click("toast-action-blacklist", cx);
         window.render_frame(cx);
+        if window.try_find("blacklist-restore-bing:p2").is_none() {
+            let toast = window
+                .try_find("toast-blacklist")
+                .map(|s| (s.visible(), s.label().map(str::to_owned), s.bounds()));
+            let btn = window
+                .try_find("toast-action-blacklist")
+                .map(|s| (s.visible(), s.bounds()));
+            eprintln!("DIAG preview_overlay undo failed: toast={toast:?} btn={btn:?}");
+        }
         assert!(window.try_find("blacklist-restore-bing:p2").is_some());
         window.click("clear-blacklist-btn", cx);
         window.render_frame(cx);
@@ -2190,7 +2199,6 @@ async fn clear_cache_requires_alert_dialog_confirmation(cx: &mut TestAppContext)
         // Clicking clear-cache-btn opens AlertDialog without clearing immediately.
         window.click("clear-cache-btn", cx);
         window.render_frame(cx);
-        window.render_frame(cx);
         assert!(window.try_find("cancel").is_some());
         assert!(window.try_find("ok").is_some());
         assert!(window.try_find("toast-cache").is_none());
@@ -2201,12 +2209,24 @@ async fn clear_cache_requires_alert_dialog_confirmation(cx: &mut TestAppContext)
         assert!(window.try_find("cancel").is_none());
         assert!(window.try_find("toast-cache").is_none());
 
-        // Confirm triggers cache cleanup and displays confirmation toast.
+        // Open dialog again; yield so deferred initial_focus_pending clears before confirming.
         window.click("clear-cache-btn", cx);
         window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.executor().timer(Duration::from_millis(50)).await;
+
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("ok", cx);
         window.render_frame(cx);
+        if window.try_find("ok").is_some() {
+            let ok_snap = window
+                .try_find("ok")
+                .map(|s| (s.visible(), s.disabled(), s.bounds()));
+            eprintln!("DIAG clear_cache ok still open after click: ok={ok_snap:?}");
+        }
     })
     .unwrap();
 

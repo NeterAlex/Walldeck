@@ -7,7 +7,8 @@ use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::{
     Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
 };
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -60,6 +61,7 @@ fn build_card_menu(
                 .icon(Icon::default().path("icons/monitor.svg"))
                 .on_click(move |_, _, cx| {
                     let _ = e_apply.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
                         this.on_click_apply_item((*i_apply).clone(), cx);
                     });
                 }),
@@ -70,6 +72,7 @@ fn build_card_menu(
                 .disabled(is_lock_applying)
                 .on_click(move |_, _, cx| {
                     let _ = e_lock.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
                         this.apply_lock_screen_item((*i_lock).clone(), cx);
                     });
                 }),
@@ -80,6 +83,7 @@ fn build_card_menu(
                 .disabled(is_downloading)
                 .on_click(move |_, _, cx| {
                     let _ = e_dl.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
                         this.download_wallpaper((*i_dl).clone(), cx);
                     });
                 }),
@@ -93,6 +97,7 @@ fn build_card_menu(
                 }))
                 .on_click(move |_, _, cx| {
                     let _ = e_fav.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
                         this.toggle_favorite_item((*i_fav).clone(), cx);
                     });
                 }),
@@ -104,6 +109,7 @@ fn build_card_menu(
                 .danger()
                 .on_click(move |_, _, cx| {
                     let _ = e_ban.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
                         this.blacklist_item(&i_ban.key, cx);
                     });
                 }),
@@ -114,6 +120,7 @@ fn build_card_menu(
                 .icon(Icon::default().path("icons/external-link.svg"))
                 .on_click(move |_, _, cx| {
                     let _ = e_src.update(cx, |this, cx| {
+                        this.close_card_menu(cx);
                         this.open_attribution_url(&url, cx);
                     });
                 }),
@@ -445,6 +452,15 @@ pub(super) fn render_card(
         .foreground(overlay.text_bright)
         .hover(overlay.action_hover_alt)
         .active(overlay.nav_hover);
+    let is_menu_open = view
+        .open_card_menu
+        .as_ref()
+        .is_some_and(|(open_id, _)| open_id == &id_key);
+    let open_menu_entity = view
+        .open_card_menu
+        .as_ref()
+        .filter(|(open_id, _)| open_id == &id_key)
+        .map(|(_, menu)| menu.clone());
     let menu_btn = Button::new(display.menu_id.clone())
         .custom(menu_variant)
         .small()
@@ -454,24 +470,49 @@ pub(super) fn render_card(
         .tab_stop(actions_visible)
         .accessibility_label("更多操作")
         .tooltip("更多操作")
-        .icon(Icon::default().path("icons/ellipsis.svg").xsmall())
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            build_card_menu(
-                menu,
-                dropdown_entity.clone(),
-                Rc::clone(&item_for_dropdown),
-                dropdown_source_url.clone(),
-                is_fav,
-                is_lock_applying,
-                is_downloading,
-            )
-        });
+        .icon(Icon::default().path("icons/ellipsis.svg").xsmall());
+    let id_for_open = id_key.clone();
+    let mut menu_popover = Popover::new(SharedString::from(format!("menu-popover-{id_key}")))
+        .appearance(false)
+        .anchor(Anchor::TopRight)
+        .offset(px(4.0))
+        .open(is_menu_open)
+        .overlay_closable(true)
+        .on_open_change(move |open: &bool, window, cx| {
+            if *open {
+                let menu_entity = dropdown_entity.clone();
+                let item = Rc::clone(&item_for_dropdown);
+                let source_url = dropdown_source_url.clone();
+                let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+                    build_card_menu(
+                        menu,
+                        menu_entity,
+                        item,
+                        source_url,
+                        is_fav,
+                        is_lock_applying,
+                        is_downloading,
+                    )
+                });
+                let _ = dropdown_entity.update(cx, |this, cx| {
+                    this.open_card_menu(id_for_open.clone(), menu, window, cx);
+                });
+            } else {
+                let _ = dropdown_entity.update(cx, |this, cx| {
+                    this.close_card_menu(cx);
+                });
+            }
+        })
+        .trigger(menu_btn);
+    if let Some(menu) = open_menu_entity {
+        menu_popover = menu_popover.content(move |_, _, _| menu.clone());
+    }
     let menu_wrap = div()
         .id(SharedString::from(format!("menu-wrap-{id_key}")))
         .flex_none()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(menu_btn);
+        .child(menu_popover);
 
     let actions = div()
         .flex()
