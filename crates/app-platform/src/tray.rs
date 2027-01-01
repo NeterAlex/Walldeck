@@ -244,6 +244,7 @@ struct TrayContext {
     hotkeys_mask: Cell<u8>,
     hotkeys_attempted: Cell<bool>,
     v4_enabled: Cell<bool>,
+    destroyed: Cell<bool>,
     alive: Arc<AtomicBool>,
     state: Arc<Mutex<TrayMenuState>>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
@@ -575,15 +576,17 @@ unsafe extern "system" fn tray_wnd_proc(
                 ctx.alive.store(false, Ordering::Release);
                 unregister_global_hotkeys(ctx);
                 remove_tray_icon(ctx);
-                // SAFETY: Clears `GWLP_USERDATA` before destroying the tray window.
+                // Keep `GWLP_USERDATA` intact so the synchronous `WM_DESTROY` dispatched
+                // by `DestroyWindow` reaches our handler and posts `WM_QUIT`.
+                // SAFETY: `hwnd` is owned by this thread and `ctx_ptr` outlives `DestroyWindow`.
                 unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     let _ = DestroyWindow(hwnd);
                 }
                 LRESULT(0)
             }
             WM_DESTROY => {
                 ctx.alive.store(false, Ordering::Release);
+                ctx.destroyed.set(true);
                 // SAFETY: Clears `GWLP_USERDATA` on any destruction path and terminates the message loop.
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -681,6 +684,7 @@ fn tray_thread_main(
         hotkeys_mask: Cell::new(0),
         hotkeys_attempted: Cell::new(false),
         v4_enabled: Cell::new(false),
+        destroyed: Cell::new(false),
         alive: alive.clone(),
         state,
         on_event,
@@ -750,7 +754,19 @@ fn tray_thread_main(
     alive.store(false, Ordering::Release);
     unregister_global_hotkeys(ctx);
     remove_tray_icon(ctx);
-    // SAFETY: Message loop exited and no window procedure can access `ctx_ptr` again.
+    if !ctx.destroyed.get() {
+        let hwnd = ctx.hwnd.get();
+        if !hwnd.0.is_null() {
+            // SAFETY: Abnormal loop exit (e.g. `GetMessageW` error or external `WM_QUIT`)
+            // left `hwnd` alive; detach `GWLP_USERDATA` and destroy it before freeing `ctx_ptr`.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+    // SAFETY: Message loop exited and `GWLP_USERDATA` is cleared, so no window procedure
+    // can access `ctx_ptr` again.
     unsafe {
         drop(Box::from_raw(ctx_ptr));
     }
