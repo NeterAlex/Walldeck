@@ -96,19 +96,6 @@ pub enum WallpaperFitMode {
     Span,
 }
 
-impl WallpaperFitMode {
-    pub const ALL: &'static [Self] = &[Self::Fill, Self::Fit, Self::Center, Self::Span];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fill => "填充",
-            Self::Fit => "适应",
-            Self::Center => "居中",
-            Self::Span => "跨屏拼接",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyMode {
@@ -116,18 +103,6 @@ pub enum ProxyMode {
     System,
     Direct,
     Custom,
-}
-
-impl ProxyMode {
-    pub const ALL: &'static [Self] = &[Self::System, Self::Direct, Self::Custom];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => "跟随系统代理",
-            Self::Direct => "直连（不使用代理）",
-            Self::Custom => "自定义代理",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -139,18 +114,6 @@ pub enum ThemeMode {
     Dark,
 }
 
-impl ThemeMode {
-    pub const ALL: &'static [Self] = &[Self::System, Self::Light, Self::Dark];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => "跟随系统",
-            Self::Light => "浅色",
-            Self::Dark => "深色",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowBackdropMode {
@@ -159,19 +122,6 @@ pub enum WindowBackdropMode {
     Mica,
     MicaAlt,
     Acrylic,
-}
-
-impl WindowBackdropMode {
-    pub const ALL: &'static [Self] = &[Self::None, Self::Mica, Self::MicaAlt, Self::Acrylic];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "纯色（默认）",
-            Self::Mica => "Mica 云母",
-            Self::MicaAlt => "Mica Alt",
-            Self::Acrylic => "Acrylic 亚克力",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

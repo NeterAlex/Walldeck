@@ -233,18 +233,6 @@ pub enum NavTab {
 }
 
 impl NavTab {
-    pub const ALL: &'static [Self] = &[
-        Self::Bing,
-        Self::Wallhaven,
-        Self::Pexels,
-        Self::Unsplash,
-        Self::Konachan,
-        Self::Local,
-        Self::Favorites,
-        Self::History,
-        Self::Settings,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Bing => "Bing",
@@ -403,8 +391,6 @@ pub struct MainWindow {
     search_terms: HashMap<NavTab, String>,
     pending_search_sync: Option<String>,
     local_filter_seq: u64,
-    pub(crate) wallhaven_sorting: WallhavenSorting,
-    pub(crate) konachan_sorting: KonachanSorting,
     pub(crate) archive_year: i32,
     pub(crate) archive_month: u32,
     pub(crate) archive_picker: Option<ArchivePickerKind>,
@@ -441,7 +427,6 @@ pub struct MainWindow {
     toasts: gpui_kit::base::ToastManager<SharedString, toast::ToastItem>,
     toast_stack_state: gpui_kit::base::ToastStackState,
     toast_seq: u64,
-    toast_clock_running: bool,
     toast_clock_interval: Option<std::time::Duration>,
     toast_clock_task: Option<Task<()>>,
     pub(crate) hovered_card_id: Option<SharedString>,
@@ -776,8 +761,6 @@ impl MainWindow {
             search_terms: HashMap::new(),
             pending_search_sync: None,
             local_filter_seq: 0,
-            wallhaven_sorting: cfg.wallhaven_sorting,
-            konachan_sorting: cfg.konachan_sorting,
             archive_year,
             archive_month,
             archive_picker: None,
@@ -814,7 +797,6 @@ impl MainWindow {
             toasts: toast::new_toast_manager(),
             toast_stack_state: gpui_kit::base::ToastStackState::default(),
             toast_seq: 0,
-            toast_clock_running: false,
             toast_clock_interval: None,
             toast_clock_task: None,
             hovered_card_id: None,
@@ -984,18 +966,6 @@ impl Render for MainWindow {
             );
         }
 
-        let body = if self.active_tab == NavTab::Settings {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .w_full()
-                .min_h_0()
-                .child(body)
-                .into_any_element()
-        } else {
-            body
-        };
         panel = panel.child(body);
 
         if self.active_tab == NavTab::Bing

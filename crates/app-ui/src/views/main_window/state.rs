@@ -777,10 +777,6 @@ impl MainWindow {
         }
     }
 
-    pub fn load_next_page(&mut self, cx: &mut Context<Self>) {
-        self.load_next_page_for(self.active_tab, cx);
-    }
-
     pub(crate) fn load_next_page_for(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         let state = self.pagination.entry(tab).or_default();
         if state.loading_initial || state.loading_more {

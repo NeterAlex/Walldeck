@@ -31,8 +31,8 @@ impl MainWindow {
         let mut query = FeedQuery {
             keyword: self.search_terms.get(&tab).cloned().unwrap_or_default(),
             page: page.max(1),
-            sorting: self.wallhaven_sorting,
-            konachan_sorting: self.konachan_sorting,
+            sorting: cfg.wallhaven_sorting,
+            konachan_sorting: cfg.konachan_sorting,
             purity: if cfg.wallhaven_api_key.trim().is_empty() {
                 "100".to_string()
             } else {

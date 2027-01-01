@@ -38,9 +38,7 @@ pub struct AppState {
     pub history: VecDeque<HistoryRecord>,
     pub blacklist: HashSet<String>,
     pub current: Option<HistoryRecord>,
-    #[serde(default)]
     pub lock_screen: Option<HistoryRecord>,
-    #[serde(default)]
     pub recent_searches: Vec<String>,
     pub history_cursor: Option<usize>,
 }
@@ -140,7 +138,7 @@ impl AppState {
             self.history.pop_front();
         }
         self.history.push_front(record.clone());
-        self.sanitize();
+        self.history.truncate(super::MAX_HISTORY_LEN);
         self.current = Some(record);
         self.history_cursor = Some(0);
     }

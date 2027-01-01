@@ -150,7 +150,6 @@ impl MainWindow {
             cx.notify();
         }
         let next_tick = self.next_toast_tick();
-        self.toast_clock_running = next_tick.is_some();
         self.toast_clock_interval = next_tick;
         if next_tick.is_none() {
             self.toast_clock_task = None;
@@ -162,14 +161,12 @@ impl MainWindow {
         let Some(initial_tick) = self.next_toast_tick() else {
             return;
         };
-        if self.toast_clock_running
-            && self
-                .toast_clock_interval
-                .is_some_and(|cur| cur <= initial_tick)
+        if self
+            .toast_clock_interval
+            .is_some_and(|cur| cur <= initial_tick)
         {
             return;
         }
-        self.toast_clock_running = true;
         self.toast_clock_interval = Some(initial_tick);
         let mut sleep_dur = initial_tick;
         // Uses 50ms ticks only during enter/exit transitions and backs off to 250ms while idle.

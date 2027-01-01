@@ -105,7 +105,7 @@ impl MainWindow {
         if show_sorting {
             left = left.child(render_sort_segments(
                 WallhavenSorting::ALL,
-                self.wallhaven_sorting,
+                self.cached_config.wallhaven_sorting,
                 "toolbar-sort",
                 WallhavenSorting::label,
                 tokens,
@@ -117,7 +117,7 @@ impl MainWindow {
         if show_konachan_sorting {
             left = left.child(render_sort_segments(
                 KonachanSorting::ALL,
-                self.konachan_sorting,
+                self.cached_config.konachan_sorting,
                 "toolbar-kc-sort",
                 KonachanSorting::label,
                 tokens,
@@ -348,7 +348,7 @@ impl MainWindow {
 
         let mut quick_actions = div().flex().flex_row().items_center().gap(rem_px(6.0));
         if show_filter {
-            let wh_is_toplist = self.wallhaven_sorting == WallhavenSorting::Toplist;
+            let wh_is_toplist = self.cached_config.wallhaven_sorting == WallhavenSorting::Toplist;
             let active_count = self
                 .tab_filters
                 .active_count(self.active_tab, wh_is_toplist);

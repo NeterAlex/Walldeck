@@ -75,7 +75,6 @@ impl MainWindow {
         if !self.update_config(|c| c.wallhaven_sorting = sorting, cx) {
             return;
         }
-        self.wallhaven_sorting = sorting;
         if self.active_tab == NavTab::Wallhaven {
             self.load_tab(NavTab::Wallhaven, 1, false, cx);
         }
@@ -89,7 +88,6 @@ impl MainWindow {
         if !self.update_config(|c| c.konachan_sorting = sorting, cx) {
             return;
         }
-        self.konachan_sorting = sorting;
         if self.active_tab == NavTab::Konachan {
             self.load_tab(NavTab::Konachan, 1, false, cx);
         }
@@ -100,7 +98,6 @@ impl MainWindow {
         if !self.update_config(|c| c.wallhaven_api_key = key, cx) {
             return;
         }
-        self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Wallhaven);
         self.clear_banner();
         self.push_toast(
@@ -109,7 +106,6 @@ impl MainWindow {
             Some("settings"),
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn save_pexels_key(&mut self, cx: &mut Context<Self>) {
@@ -117,7 +113,6 @@ impl MainWindow {
         if !self.update_config(|c| c.pexels_api_key = key, cx) {
             return;
         }
-        self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Pexels);
         self.clear_banner();
         self.push_toast(
@@ -126,7 +121,6 @@ impl MainWindow {
             Some("settings"),
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn save_unsplash_key(&mut self, cx: &mut Context<Self>) {
@@ -134,7 +128,6 @@ impl MainWindow {
         if !self.update_config(|c| c.unsplash_access_key = key, cx) {
             return;
         }
-        self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Unsplash);
         self.clear_banner();
         self.push_toast(
@@ -143,7 +136,6 @@ impl MainWindow {
             Some("settings"),
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn set_backdrop_mode(
@@ -155,9 +147,8 @@ impl MainWindow {
         if !self.update_config(|c| c.backdrop_mode = mode, cx) {
             return;
         }
-        let is_dark = resolve_is_dark(self.config_snapshot().theme_mode);
+        let is_dark = resolve_is_dark(self.cached_config.theme_mode);
         apply_window_backdrop(mode, is_dark, window, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_sync_wallpaper_with_theme(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -286,7 +277,6 @@ impl MainWindow {
             Some("settings"),
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn open_attribution_url(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -505,9 +495,8 @@ impl MainWindow {
             return;
         }
         apply_theme(mode, cx);
-        let backdrop = self.config_snapshot().backdrop_mode;
+        let backdrop = self.cached_config.backdrop_mode;
         apply_window_backdrop(backdrop, resolve_is_dark(mode), window, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_motion_mode(&mut self, mode: app_domain::MotionMode, cx: &mut Context<Self>) {
@@ -515,7 +504,6 @@ impl MainWindow {
             return;
         }
         crate::theme::apply_motion_preference(mode, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -538,9 +526,9 @@ impl MainWindow {
             }
             Err(err) => {
                 self.set_banner(BannerKind::Error, err.user_message(), false);
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn schedule_cache_limit_save(&mut self, cx: &mut Context<Self>) {

@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::core::{BOOL, PCWSTR};
 
-pub use app_domain::{MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget};
+use app_domain::{MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget};
 
 use crate::PlatformError;
 use crate::util::{ComApartmentGuard, PwstrGuard, path_to_wide, to_wide, win32_err};
@@ -103,12 +103,6 @@ impl Drop for DesktopWallpaperHost {
 }
 
 impl DesktopWallpaperClient {
-    /// Spawns a standalone STA worker thread and returns a cloneable client.
-    pub fn spawn() -> Result<Self, PlatformError> {
-        let (client, _thread) = spawn_sta_worker()?;
-        Ok(client)
-    }
-
     fn rpc<R>(
         &self,
         make_request: impl FnOnce(SyncSender<Result<R, PlatformError>>) -> StaRequest,

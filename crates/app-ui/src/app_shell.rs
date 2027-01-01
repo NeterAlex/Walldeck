@@ -110,7 +110,6 @@ pub fn tray_menu_state(service: &ApplicationService) -> TrayMenuState {
 }
 
 pub fn run(paths: AppPaths) -> anyhow::Result<()> {
-    paths.ensure_dirs()?;
     let config_repository = Arc::new(FileConfigRepository::new(paths.config_file.clone()));
     let state_repository = Arc::new(FileStateRepository::new(paths.state_file.clone()));
     let initial_config = config_repository.load();
@@ -248,15 +247,11 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                         AppCommand::SystemThemeChanged(is_light) => {
                             set_cached_system_is_light(is_light);
                             let config = service_loop.config();
-                            let is_dark = match config.theme_mode {
-                                app_domain::ThemeMode::System => !is_light,
-                                other => resolve_is_dark(other),
-                            };
                             if config.theme_mode == app_domain::ThemeMode::System {
                                 cx.update(|cx| {
                                     apply_theme(config.theme_mode, cx);
                                     if let Some(window_slot) = slot_loop.lock().unwrap_or_else(|error| error.into_inner()).as_ref() {
-                                        let _ = window_slot.handle.update(cx, |_, window, cx| apply_window_backdrop(config.backdrop_mode, is_dark, window, cx));
+                                        let _ = window_slot.handle.update(cx, |_, window, cx| apply_window_backdrop(config.backdrop_mode, !is_light, window, cx));
                                     }
                                 });
                             }
@@ -665,18 +660,20 @@ fn open_or_focus_window(
                 apply_window_backdrop(backdrop_mode, is_dark, window, cx);
                 root
             });
-            let task = cx.spawn(async move |_| {
-                let handle = window_task.await?;
+            (l1_cache, window_task, built)
+        });
+        let (l1_cache, window_task, built) = open_result;
+        let open_outcome = match window_task.await {
+            Ok(handle) => {
                 let view = built
                     .borrow_mut()
                     .take()
                     .expect("open_window ran its build closure");
                 Ok::<(AnyWindowHandle, Entity<MainWindow>), anyhow::Error>((handle.into(), view))
-            });
-            (l1_cache, task)
-        });
-        let (l1_cache, task) = open_result;
-        match task.await {
+            }
+            Err(err) => Err(err.into()),
+        };
+        match open_outcome {
             Ok((handle, view)) => {
                 *slot_store.lock().unwrap_or_else(|error| error.into_inner()) = Some(WindowSlot {
                     handle,

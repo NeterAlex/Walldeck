@@ -232,7 +232,7 @@ pub trait SystemActions: Send + Sync + 'static {
 
 pub const MAX_HISTORY_LEN: usize = 50;
 pub const MAX_RECENT_SEARCHES: usize = 8;
-pub const APP_DIR_NAME: &str = "Walldeck";
+const APP_DIR_NAME: &str = "Walldeck";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ResolutionTier {
@@ -630,7 +630,6 @@ impl AppPaths {
     pub fn ensure_dirs(&self) -> Result<(), AppError> {
         for directory in [
             &self.roaming_dir,
-            &self.local_dir,
             &self.thumbs_dir,
             &self.wallpapers_dir,
             &self.lockscreen_dir,
@@ -657,7 +656,7 @@ pub fn current_year_month() -> (i32, u32) {
 }
 
 /// Converts a Unix timestamp in seconds to UTC `(year, month)` via Howard Hinnant's civil algorithm.
-pub fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
+fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
     let days = (secs / 86_400) as i64 + 719_468;
     let era = days.div_euclid(146_097);
     let doe = days.rem_euclid(146_097) as u64;
@@ -811,5 +810,33 @@ mod tests {
         // 2100-02-28 23:59:59 UTC and +1s -> 2100-03-01 (not a leap year)
         assert_eq!(year_month_from_epoch_secs(4_107_542_399), (2100, 2));
         assert_eq!(year_month_from_epoch_secs(4_107_542_400), (2100, 3));
+    }
+
+    #[test]
+    fn isolates_roaming_and_local_paths() {
+        let roaming = PathBuf::from(r"R:\Roaming");
+        let local = PathBuf::from(r"L:\Local");
+        let paths = AppPaths::from_roots(roaming.clone(), local.clone());
+        assert_eq!(
+            paths.config_file,
+            roaming.join("Walldeck").join("config.toml")
+        );
+        assert_eq!(
+            paths.state_file,
+            roaming.join("Walldeck").join("state.json")
+        );
+        assert_eq!(
+            paths.thumbs_dir,
+            local.join("Walldeck").join("cache").join("thumbs")
+        );
+        assert_eq!(
+            paths.wallpapers_dir,
+            local.join("Walldeck").join("wallpapers")
+        );
+        assert_eq!(
+            paths.downloads_dir,
+            local.join("Walldeck").join("downloads")
+        );
+        assert_eq!(paths.logs_dir, local.join("Walldeck").join("logs"));
     }
 }

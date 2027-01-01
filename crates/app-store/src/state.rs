@@ -1,16 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use app_domain::{AppError, AppState, StateRepository as _};
+use app_domain::{AppError, AppState};
 
 use crate::atomic::{atomic_write, backup_corrupted_file};
-
-pub use app_domain::{HistoryRecord, MAX_HISTORY_LEN, WallpaperEntry};
-
-pub trait StateFileExt {
-    fn load(path: &std::path::Path) -> Self;
-    fn save(&self, path: &std::path::Path) -> Result<(), crate::StoreError>;
-}
 
 #[derive(Debug, Clone)]
 pub struct FileStateRepository {
@@ -75,22 +68,11 @@ impl app_domain::StateRepository for FileStateRepository {
     }
 }
 
-impl StateFileExt for AppState {
-    fn load(path: &std::path::Path) -> Self {
-        FileStateRepository::new(path.to_path_buf()).load()
-    }
-
-    fn save(&self, path: &std::path::Path) -> Result<(), crate::StoreError> {
-        let bytes = serde_json::to_vec_pretty(self)?;
-        atomic_write(path, &bytes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use app_domain::WallpaperEntry;
+    use app_domain::{MAX_HISTORY_LEN, StateRepository as _, WallpaperEntry};
 
     use super::*;
 

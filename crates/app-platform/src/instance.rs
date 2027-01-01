@@ -9,14 +9,14 @@ use windows::core::PCWSTR;
 use crate::PlatformError;
 use crate::util::{HandleGuard, to_wide, win32_err};
 
-pub const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\Walldeck_SingleInstance_Mutex";
-pub const TRAY_WINDOW_CLASS_NAME: &str = "WalldeckTrayWindowClass";
-pub const WAKE_UP_MESSAGE_NAME: &str = "Walldeck_WakeUp_Message";
+const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\Walldeck_SingleInstance_Mutex";
+pub(crate) const TRAY_WINDOW_CLASS_NAME: &str = "WalldeckTrayWindowClass";
+const WAKE_UP_MESSAGE_NAME: &str = "Walldeck_WakeUp_Message";
 
 const WAKE_FIND_ATTEMPTS: usize = 5;
 const WAKE_FIND_RETRY_DELAY: Duration = Duration::from_millis(100);
 
-pub fn registered_wake_message() -> u32 {
+pub(crate) fn registered_wake_message() -> u32 {
     let name = to_wide(WAKE_UP_MESSAGE_NAME);
     // SAFETY: `name` is a NUL-terminated UTF-16 buffer valid for the duration of the call.
     unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
@@ -52,7 +52,7 @@ impl SingleInstanceGuard {
 }
 
 /// Sends the custom wake-up message to the running primary instance's tray window.
-pub fn notify_existing_instance() {
+fn notify_existing_instance() {
     let class_w = to_wide(TRAY_WINDOW_CLASS_NAME);
     let wake_msg = registered_wake_message();
     if wake_msg == 0 {

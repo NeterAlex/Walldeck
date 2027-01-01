@@ -31,7 +31,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let write_res = (|| -> Result<(), StoreError> {
         let mut file = File::create(&tmp_path).map_err(map_tmp_err)?;
         file.write_all(bytes).map_err(map_tmp_err)?;
-        file.flush().map_err(map_tmp_err)?;
         file.sync_all().map_err(map_tmp_err)?;
         Ok(())
     })();
@@ -41,15 +40,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         return Err(err);
     }
 
-    let mut last_err = None;
-    for attempt in 0..3 {
+    let mut attempt = 0u64;
+    loop {
         match fs::rename(&tmp_path, path) {
             Ok(()) => return Ok(()),
             Err(source)
                 if attempt < 2 && matches!(source.kind(), std::io::ErrorKind::PermissionDenied) =>
             {
-                last_err = Some(source);
-                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt as u64 + 1)));
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
             }
             Err(source) => {
                 let _ = fs::remove_file(&tmp_path);
@@ -60,11 +59,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
             }
         }
     }
-    let _ = fs::remove_file(&tmp_path);
-    Err(StoreError::Io {
-        path: path.display().to_string(),
-        source: last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")),
-    })
 }
 
 /// Copies a corrupted file aside as `<filename>.bak` (or `<filename>.<epoch>.bak`

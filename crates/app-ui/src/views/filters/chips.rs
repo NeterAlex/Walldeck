@@ -61,7 +61,7 @@ pub(crate) fn render_active_filter_chips(
                     None,
                 ));
             }
-            if view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist
+            if view.cached_config.wallhaven_sorting == app_domain::WallhavenSorting::Toplist
                 && f.wh_top_range != WallhavenTopRange::Month1
             {
                 chips.push((

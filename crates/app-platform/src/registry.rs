@@ -231,7 +231,7 @@ pub fn is_lock_screen_spotlight_enabled() -> bool {
 }
 
 /// Enables or disables Windows Spotlight lock screen rotation.
-pub fn set_lock_screen_spotlight(enabled: bool) -> Result<(), PlatformError> {
+pub(crate) fn set_lock_screen_spotlight(enabled: bool) -> Result<(), PlatformError> {
     let guard = open_reg_key_for_write(
         HKEY_CURRENT_USER,
         CONTENT_DELIVERY_KEY_PATH,

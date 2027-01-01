@@ -329,7 +329,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "thiserror 2.0.29",
  "tokio",
  "tracing",
 ]
@@ -357,7 +356,6 @@ name = "app-store"
 version = "0.10.0"
 dependencies = [
  "app-domain",
- "serde",
  "serde_json",
  "thiserror 2.0.29",
  "toml 1.2.3+spec-1.1.0",
@@ -6010,8 +6008,6 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rustls-pki-types",
- "serde",
- "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",

@@ -67,7 +67,6 @@ impl RotatingInner {
         if oldest.exists()
             && let Err(err) = fs::remove_file(&oldest)
         {
-            self.reopen_append(&active);
             return Err(err);
         }
         // Shift walldeck.(max_files-2).log -> walldeck.(max_files-1).log down to walldeck.log -> walldeck.1.log.
@@ -78,7 +77,6 @@ impl RotatingInner {
                 if src.exists()
                     && let Err(err) = fs::rename(&src, &dst)
                 {
-                    self.reopen_append(&active);
                     return Err(err);
                 }
             }

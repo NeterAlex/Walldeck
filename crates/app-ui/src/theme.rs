@@ -61,7 +61,7 @@ pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.colors.secondary_foreground = palette.text;
         theme.colors.primary = palette.primary_bg;
         theme.colors.primary_foreground = palette.primary_fg;
-        theme.colors.accent = palette.accent;
+        theme.colors.accent = palette.ring;
         theme.colors.foreground = palette.text;
         theme.colors.muted_foreground = palette.muted;
         theme.colors.ring = palette.ring;
@@ -160,8 +160,9 @@ pub fn sidebar_bg_with_backdrop(base: Hsla, mode: WindowBackdropMode) -> Hsla {
         WindowBackdropMode::None => base,
         // Keep sufficient tint over DWM backdrops so muted sidebar labels retain AA contrast
         // even against pure black or pure white desktop wallpaper behind the window.
-        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt => base.alpha(0.84),
-        WindowBackdropMode::Acrylic => base.alpha(0.84),
+        WindowBackdropMode::Mica | WindowBackdropMode::MicaAlt | WindowBackdropMode::Acrylic => {
+            base.alpha(0.84)
+        }
     }
 }
 
@@ -186,7 +187,6 @@ pub struct FluentTokens {
     pub segment_active: Hsla,
     pub primary_bg: Hsla,
     pub primary_fg: Hsla,
-    pub accent: Hsla,
     pub ring: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
@@ -306,7 +306,6 @@ pub fn fluent_tokens_from_theme(theme: &Theme) -> FluentTokens {
         segment_active: theme.colors.list_active,
         primary_bg: theme.colors.primary,
         primary_fg: theme.colors.primary_foreground,
-        accent: theme.colors.accent,
         ring: theme.colors.ring,
         text: theme.colors.foreground,
         muted: theme.colors.muted_foreground,
@@ -328,7 +327,6 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             segment_active: gpui_kit::rgba(0x34343aff).into(),
             primary_bg: gpui_kit::rgba(0xf4f4f5ff).into(),
             primary_fg: gpui_kit::rgba(0x18181bff).into(),
-            accent: gpui_kit::rgba(0x60cdffff).into(),
             ring: gpui_kit::rgba(0x60cdffff).into(),
             text: gpui_kit::rgba(0xf4f4f5ff).into(),
             muted: gpui_kit::rgba(0xb0b7c3ff).into(),
@@ -347,7 +345,6 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             segment_active: gpui_kit::rgba(0xffffffff).into(),
             primary_bg: gpui_kit::rgba(0x18181bff).into(),
             primary_fg: gpui_kit::rgba(0xffffffff).into(),
-            accent: gpui_kit::rgba(0x0067c0ff).into(),
             ring: gpui_kit::rgba(0x0067c0ff).into(),
             text: gpui_kit::rgba(0x18181bff).into(),
             muted: gpui_kit::rgba(0x4b5563ff).into(),
@@ -355,10 +352,6 @@ pub fn fluent_tokens_for_dark(is_dark: bool) -> FluentTokens {
             window_close_hover_fg: gpui_kit::rgba(0xffffffff).into(),
         }
     }
-}
-
-pub fn fluent_tokens(mode: ThemeMode) -> FluentTokens {
-    fluent_tokens_for_dark(resolve_is_dark(mode))
 }
 
 #[cfg(test)]

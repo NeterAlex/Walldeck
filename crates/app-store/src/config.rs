@@ -1,21 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use app_domain::{AppConfig, AppError, ConfigRepository as _};
+use app_domain::{AppConfig, AppError};
 
-use crate::StoreError;
 use crate::atomic::{atomic_write, backup_corrupted_file};
-
-pub use app_domain::{
-    MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB, MIN_THUMB_CACHE_MB,
-    ProxyMode, RotationInterval, RotationSource, ThemeMode, WallhavenSorting, WallpaperFitMode,
-    WindowBackdropMode,
-};
-
-pub trait ConfigFileExt {
-    fn load(path: &Path) -> Self;
-    fn save(&self, path: &Path) -> Result<(), StoreError>;
-}
 
 #[derive(Debug, Clone)]
 pub struct FileConfigRepository {
@@ -83,22 +71,15 @@ impl app_domain::ConfigRepository for FileConfigRepository {
     }
 }
 
-impl ConfigFileExt for AppConfig {
-    fn load(path: &Path) -> Self {
-        FileConfigRepository::new(path.to_path_buf()).load()
-    }
-
-    fn save(&self, path: &Path) -> Result<(), StoreError> {
-        let mut sanitized = self.clone();
-        sanitized.sanitize();
-        let text = toml::to_string_pretty(&sanitized)?;
-        atomic_write(path, text.as_bytes())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    use app_domain::{
+        ConfigRepository as _, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB, ProxyMode,
+        RotationInterval, RotationSource, ThemeMode, WallhavenSorting, WallpaperFitMode,
+        WindowBackdropMode,
+    };
 
     use super::*;
 

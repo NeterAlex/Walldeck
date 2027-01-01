@@ -51,7 +51,6 @@ pub mod wallpaper;
 
 pub use app_domain::{
     LockScreenOutcome, MonitorInfo, MonitorProbeReport, WallpaperFit, WallpaperTarget,
-    aspect_label_for, resolution_badge_for, wallhaven_ratio_for,
 };
 #[cfg(windows)]
 pub use dialog::pick_folder_dialog;
@@ -63,14 +62,14 @@ pub use instance::SingleInstanceGuard;
 pub use lock_screen::{read_lock_screen_original_uri, set_lock_screen_image};
 #[cfg(windows)]
 pub use registry::{
-    ThemeWatcherGuard, format_autostart_command, is_autostart_enabled,
-    is_lock_screen_policy_blocked, is_lock_screen_spotlight_enabled, read_apps_use_light_theme,
-    set_autostart, set_lock_screen_spotlight, spawn_theme_watcher,
+    ThemeWatcherGuard, is_autostart_enabled, is_lock_screen_policy_blocked,
+    is_lock_screen_spotlight_enabled, read_apps_use_light_theme, set_autostart,
+    spawn_theme_watcher,
 };
 #[cfg(windows)]
 pub use tray::{TrayEvent, TrayHandle, TrayMenuState, hotkey_conflict_labels};
 #[cfg(windows)]
-pub use util::strip_extended_prefix;
+use util::strip_extended_prefix;
 #[cfg(windows)]
 pub use wallpaper::{DesktopWallpaperClient, DesktopWallpaperHost};
 
@@ -179,10 +178,6 @@ pub fn reveal_file_in_explorer(path: &Path) -> Result<(), PlatformError> {
     }
     #[cfg(not(windows))]
     {
-        let _ = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(path);
         Err(PlatformError::Win32 {
             context: "reveal_file_in_explorer",
             message: "explorer integration is only supported on Windows".to_string(),

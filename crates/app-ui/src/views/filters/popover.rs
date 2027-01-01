@@ -154,7 +154,8 @@ pub(crate) fn render_filter_popover(
 ) -> AnyElement {
     let tab = view.active_tab;
     let f = &view.tab_filters;
-    let wh_is_toplist = view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist;
+    let wh_is_toplist =
+        view.cached_config.wallhaven_sorting == app_domain::WallhavenSorting::Toplist;
     let active_count = f.active_count(tab, wh_is_toplist);
     let scale = crate::views::primitives::rem_scale(window);
     let max_body_h = (f32::from(window.viewport_size().height) - 128.0 * scale).max(160.0 * scale);
