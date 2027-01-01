@@ -347,6 +347,7 @@ impl MainWindow {
             cx.stop_propagation();
         } else if self.filter_popover_open {
             self.filter_popover_open = false;
+            self.main_focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if self.search_suggest_open {
