@@ -90,6 +90,30 @@ pub(super) fn append(
             tokens,
         ));
     }
+    if query.matches("外观 动画 动态效果 减弱动态 motion reduced") {
+        let motion_items = app_domain::MotionMode::ALL
+            .iter()
+            .copied()
+            .map(|mode| {
+                render_segmented_item(
+                    SharedString::from(format!("motion-mode-{mode:?}")),
+                    mode.label(),
+                    cfg.motion_mode == mode,
+                    tokens,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_motion_mode(mode, cx);
+                    }),
+                )
+            })
+            .collect();
+        window_rows.push(render_row(
+            "icons/sparkles.svg",
+            "动态效果",
+            "跟随系统「动画效果」设置，或手动开启/减弱",
+            render_segmented_track(motion_items, tokens),
+            tokens,
+        ));
+    }
     push_section_if_non_empty(
         sections,
         SettingsCategory::Appearance,

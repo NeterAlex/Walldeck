@@ -176,6 +176,27 @@ impl WindowBackdropMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum MotionMode {
+    #[default]
+    System,
+    On,
+    Reduced,
+}
+
+impl MotionMode {
+    pub const ALL: &'static [Self] = &[Self::System, Self::On, Self::Reduced];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "跟随系统",
+            Self::On => "开启",
+            Self::Reduced => "减弱",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum WallhavenSorting {
     #[default]
     Toplist,
@@ -279,6 +300,7 @@ pub struct AppConfig {
     pub local_folder_paths: Vec<PathBuf>,
     pub theme_mode: ThemeMode,
     pub backdrop_mode: WindowBackdropMode,
+    pub motion_mode: MotionMode,
     pub sync_wallpaper_with_theme: bool,
     pub sync_lock_screen_with_rotation: bool,
     pub global_hotkeys_enabled: bool,
@@ -308,6 +330,7 @@ impl Default for AppConfig {
             local_folder_paths: Vec::new(),
             theme_mode: ThemeMode::System,
             backdrop_mode: WindowBackdropMode::None,
+            motion_mode: MotionMode::System,
             sync_wallpaper_with_theme: false,
             sync_lock_screen_with_rotation: false,
             global_hotkeys_enabled: false,
@@ -374,6 +397,7 @@ impl std::fmt::Debug for AppConfig {
             .field("local_folder_paths", &self.local_folder_paths)
             .field("theme_mode", &self.theme_mode)
             .field("backdrop_mode", &self.backdrop_mode)
+            .field("motion_mode", &self.motion_mode)
             .field("sync_wallpaper_with_theme", &self.sync_wallpaper_with_theme)
             .field(
                 "sync_lock_screen_with_rotation",
@@ -454,5 +478,17 @@ mod tests {
 
         cfg.thumb_cache_limit_mb = u64::MAX;
         assert_eq!(cfg.thumb_cache_limit_bytes(), u64::MAX);
+    }
+
+    #[test]
+    fn motion_mode_defaults_to_system_and_labels_are_non_empty() {
+        assert_eq!(AppConfig::default().motion_mode, MotionMode::System);
+        assert_eq!(
+            MotionMode::ALL,
+            &[MotionMode::System, MotionMode::On, MotionMode::Reduced]
+        );
+        for mode in MotionMode::ALL {
+            assert!(!mode.label().is_empty());
+        }
     }
 }

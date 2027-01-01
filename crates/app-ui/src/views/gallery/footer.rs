@@ -1,6 +1,7 @@
 use app_core::BING_ARCHIVE_MIN_YM;
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::{
     Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
@@ -57,12 +58,7 @@ pub(super) fn render_footer_row(
             .gap(crate::views::primitives::rem_px(6.0))
             .text_size(crate::views::primitives::rem_px(12.0))
             .text_color(tokens.muted)
-            .child(
-                Icon::default()
-                    .path("icons/loader.svg")
-                    .xsmall()
-                    .text_color(tokens.muted),
-            )
+            .child(Spinner::new().xsmall().color(tokens.muted))
             .child(label)
             .into_any_element()
     } else if let Some(err) = load_more_error {

@@ -23,6 +23,7 @@ use crate::theme::resolve_is_dark;
 use super::BannerKind;
 use super::MainWindow;
 use super::NavTab;
+use super::toast::ToastKind;
 
 impl MainWindow {
     pub(crate) fn update_config(
@@ -99,7 +100,13 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Wallhaven);
-        self.set_banner(BannerKind::Info, "Wallhaven API Key 已保存", false);
+        self.clear_banner();
+        self.push_toast(
+            ToastKind::Success,
+            "Wallhaven API Key 已保存",
+            Some("settings"),
+            cx,
+        );
         cx.notify();
     }
 
@@ -110,7 +117,13 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Pexels);
-        self.set_banner(BannerKind::Info, "Pexels API Key 已保存", false);
+        self.clear_banner();
+        self.push_toast(
+            ToastKind::Success,
+            "Pexels API Key 已保存",
+            Some("settings"),
+            cx,
+        );
         cx.notify();
     }
 
@@ -121,7 +134,13 @@ impl MainWindow {
         }
         self.service.clear_feed_caches();
         self.invalidate_tab_pages(NavTab::Unsplash);
-        self.set_banner(BannerKind::Info, "Unsplash Access Key 已保存", false);
+        self.clear_banner();
+        self.push_toast(
+            ToastKind::Success,
+            "Unsplash Access Key 已保存",
+            Some("settings"),
+            cx,
+        );
         cx.notify();
     }
 
@@ -189,7 +208,12 @@ impl MainWindow {
         if let Err(error) = self.service.remove_blacklist(key) {
             self.set_banner(BannerKind::Error, error.user_message(), false);
         } else {
-            self.set_banner(BannerKind::Info, "已从黑名单恢复该壁纸", false);
+            self.push_toast(
+                ToastKind::Success,
+                "已从黑名单恢复该壁纸",
+                Some("blacklist"),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -198,7 +222,7 @@ impl MainWindow {
         if let Err(error) = self.service.clear_blacklist() {
             self.set_banner(BannerKind::Error, error.user_message(), false);
         } else {
-            self.set_banner(BannerKind::Info, "已清空黑名单", false);
+            self.push_toast(ToastKind::Success, "已清空黑名单", Some("blacklist"), cx);
         }
         cx.notify();
     }
@@ -229,7 +253,12 @@ impl MainWindow {
         ) {
             return;
         }
-        self.set_banner(BannerKind::Info, "深浅色壁纸搜索偏好已保存", false);
+        self.push_toast(
+            ToastKind::Success,
+            "深浅色壁纸搜索偏好已保存",
+            Some("settings"),
+            cx,
+        );
         cx.notify();
     }
 
@@ -314,10 +343,12 @@ impl MainWindow {
                 match result {
                     Ok(()) => {
                         view.invalidate_tab_pages(NavTab::Local);
-                        view.set_banner(
-                            BannerKind::Info,
+                        view.clear_banner();
+                        view.push_toast(
+                            ToastKind::Success,
                             format!("已添加本地图库目录：{raw}"),
-                            false,
+                            Some("local-folder"),
+                            cx,
                         );
                     }
                     Err(None) => {
@@ -388,7 +419,13 @@ impl MainWindow {
             Ok(_) => {
                 self.proxy_mode_selection = ProxyMode::Custom;
                 self.notify_controller(AppCommand::ConfigChanged);
-                self.set_banner(BannerKind::Info, "代理设置已保存并立即生效", false);
+                self.clear_banner();
+                self.push_toast(
+                    ToastKind::Success,
+                    "代理设置已保存并立即生效",
+                    Some("settings"),
+                    cx,
+                );
             }
             Err(err) => {
                 self.set_banner(BannerKind::Error, err.user_message(), false);
@@ -412,20 +449,30 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn set_motion_mode(&mut self, mode: app_domain::MotionMode, cx: &mut Context<Self>) {
+        if !self.update_config(|c| c.motion_mode = mode, cx) {
+            return;
+        }
+        crate::theme::apply_motion_preference(mode, cx);
+        cx.notify();
+    }
+
     pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
         match self.service.apply_autostart(enabled) {
             Ok(()) => {
                 if !self.update_config(|c| c.autostart = enabled, cx) {
                     return;
                 }
-                self.set_banner(
-                    BannerKind::Info,
+                self.clear_banner();
+                self.push_toast(
+                    ToastKind::Success,
                     if enabled {
                         "已开启开机自启"
                     } else {
                         "已关闭开机自启"
                     },
-                    false,
+                    Some("settings"),
+                    cx,
                 );
             }
             Err(err) => {
@@ -501,10 +548,11 @@ impl MainWindow {
                 });
                 view.cache_stats = stats;
                 let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
-                view.set_banner(
-                    BannerKind::Info,
+                view.push_toast(
+                    ToastKind::Success,
                     format!("已清理缓存，释放 {}", CacheStats::format_mb(freed)),
-                    false,
+                    Some("cache"),
+                    cx,
                 );
                 cx.notify();
             });

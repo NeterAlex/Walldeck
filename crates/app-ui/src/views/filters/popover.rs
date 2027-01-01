@@ -532,7 +532,7 @@ pub(crate) fn render_filter_popover(
             cx.notify();
         }))
         .child(
-            popover_card(tokens)
+            div()
                 .id("filter-popover-panel")
                 .role(Role::Dialog)
                 .test_support()
@@ -541,23 +541,38 @@ pub(crate) fn render_filter_popover(
                 .absolute()
                 .top(px(0.0))
                 .right(crate::views::primitives::rem_px(14.0))
-                .w(crate::views::primitives::rem_px(320.0))
-                .p(crate::views::primitives::rem_px(14.0))
-                .flex()
-                .flex_col()
-                .gap(crate::views::primitives::rem_px(12.0))
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.stop_propagation();
                 }))
-                .child(header)
                 .child(
-                    div()
-                        .w_full()
-                        .max_h(px(max_body_h))
-                        .overflow_y_scrollbar()
-                        .id("filter-popover-body")
-                        .pr(crate::views::primitives::rem_px(2.0))
-                        .child(body),
+                    gpui_kit::base::animation::EffectTransition::new(
+                        crate::views::primitives::MOTION_POPOVER_ENTER,
+                    )
+                    .fade(0.15, 1.0)
+                    .slide_y(
+                        px(-6.0 * crate::views::primitives::rem_scale(window)),
+                        px(0.0),
+                    )
+                    .apply(
+                        popover_card(tokens)
+                            .relative()
+                            .w(crate::views::primitives::rem_px(320.0))
+                            .p(crate::views::primitives::rem_px(14.0))
+                            .flex()
+                            .flex_col()
+                            .gap(crate::views::primitives::rem_px(12.0))
+                            .child(header)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_h(px(max_body_h))
+                                    .overflow_y_scrollbar()
+                                    .id("filter-popover-body")
+                                    .pr(crate::views::primitives::rem_px(2.0))
+                                    .child(body),
+                            ),
+                        "filter-popover-enter",
+                    ),
                 ),
         )
         .into_any_element()

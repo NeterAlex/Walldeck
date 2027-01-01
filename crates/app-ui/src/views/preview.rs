@@ -1,22 +1,27 @@
 use app_domain::aspect_label_for;
+use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::base::{Button as BaseButton, FocusTrapElement as _};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, MouseButton, ObjectFit, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, div, img,
+    Animation, AnimationExt as _, Context, InteractiveElement as _, MouseButton, ObjectFit,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, TestSupportExt as _, div, img, px,
 };
 
 use crate::theme::overlay_palette;
 use crate::views::main_window::{MainWindow, PreviewState, ui_tooltip};
 use crate::views::primitives::{
-    OverlayButtonProps, overlay_icon_button, overlay_pill_button, provider_label,
+    MOTION_MEDIA_FADE, MOTION_OVERLAY_ENTER, OverlayButtonProps, overlay_icon_button,
+    overlay_pill_button, provider_label, rem_scale,
 };
 
 pub(crate) fn render_preview_overlay(
     view: &MainWindow,
     preview: &PreviewState,
     position: Option<(usize, usize)>,
+    window: &gpui_kit::Window,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
@@ -113,7 +118,7 @@ pub(crate) fn render_preview_overlay(
                 .gap(crate::views::primitives::rem_px(5.0))
                 .text_size(crate::views::primitives::rem_px(11.0))
                 .text_color(overlay.text_soft)
-                .child(Icon::default().path("icons/loader.svg").xsmall())
+                .child(Spinner::new().xsmall().color(overlay.text_soft))
                 .child("正在加载原图…"),
         );
     } else if let Some(err) = &preview.original_error {
@@ -169,6 +174,7 @@ pub(crate) fn render_preview_overlay(
 
     let header = div()
         .id("preview-header")
+        .relative()
         .w_full()
         .px_4()
         .py_3()
@@ -269,12 +275,29 @@ pub(crate) fn render_preview_overlay(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
-                img(path)
-                    .image_cache(&view.preview_cache)
+                div()
                     .max_w_full()
                     .max_h_full()
-                    .rounded(crate::views::primitives::rem_px(8.0))
-                    .object_fit(ObjectFit::Contain),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        img(path)
+                            .image_cache(&view.preview_cache)
+                            .max_w_full()
+                            .max_h_full()
+                            .rounded(crate::views::primitives::rem_px(8.0))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .with_animation(
+                        SharedString::from(format!(
+                            "preview-img-fade-{}-{}",
+                            preview.request_id,
+                            u8::from(preview.resolved_original.is_some())
+                        )),
+                        Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
+                        |el, delta| el.opacity(0.5 + 0.5 * delta),
+                    ),
             )
             .into_any_element()
     } else if preview.original_error.is_some() {
@@ -315,11 +338,7 @@ pub(crate) fn render_preview_overlay(
             .justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                Icon::new(IconName::Loader)
-                    .small()
-                    .text_color(overlay.text_muted),
-            )
+            .child(Spinner::new().small().color(overlay.text_muted))
             .into_any_element()
     };
 
@@ -357,6 +376,7 @@ pub(crate) fn render_preview_overlay(
 
     let mut action_bar = div()
         .id("preview-action-bar")
+        .relative()
         .px_3()
         .py_2()
         .rounded(crate::views::primitives::rem_px(10.0))
@@ -400,16 +420,18 @@ pub(crate) fn render_preview_overlay(
                     this.apply_lock_screen_item(item_for_lock.clone(), cx);
                 }),
             )
-            .child(
-                Icon::default()
-                    .path(if is_lock_applying {
-                        "icons/loader.svg"
-                    } else {
-                        "icons/lock.svg"
-                    })
+            .child(if is_lock_applying {
+                Spinner::new()
                     .xsmall()
-                    .text_color(overlay.text_bright),
-            )
+                    .color(overlay.text_bright)
+                    .into_any_element()
+            } else {
+                Icon::default()
+                    .path("icons/lock.svg")
+                    .xsmall()
+                    .text_color(overlay.text_bright)
+                    .into_any_element()
+            })
             .child(if is_lock_applying {
                 "设置中…"
             } else {
@@ -432,16 +454,18 @@ pub(crate) fn render_preview_overlay(
                     this.download_wallpaper(item_for_download.clone(), cx);
                 }),
             )
-            .child(
-                Icon::default()
-                    .path(if is_downloading {
-                        "icons/loader.svg"
-                    } else {
-                        "icons/download.svg"
-                    })
+            .child(if is_downloading {
+                Spinner::new()
                     .xsmall()
-                    .text_color(overlay.text_bright),
-            )
+                    .color(overlay.text_bright)
+                    .into_any_element()
+            } else {
+                Icon::default()
+                    .path("icons/download.svg")
+                    .xsmall()
+                    .text_color(overlay.text_bright)
+                    .into_any_element()
+            })
             .child(if is_downloading {
                 "下载中…"
             } else {
@@ -534,6 +558,19 @@ pub(crate) fn render_preview_overlay(
             .child("出处 ↗"),
         );
     }
+
+    let scale = rem_scale(window);
+    let header = EffectTransition::new(MOTION_OVERLAY_ENTER)
+        .fade(0.2, 1.0)
+        .slide_y(px(-6.0 * scale), px(0.0))
+        .apply(header, "preview-header-enter");
+    let stage = EffectTransition::new(MOTION_OVERLAY_ENTER)
+        .fade(0.25, 1.0)
+        .apply(stage, "preview-stage-enter");
+    let action_bar = EffectTransition::new(MOTION_OVERLAY_ENTER)
+        .fade(0.2, 1.0)
+        .slide_y(px(6.0 * scale), px(0.0))
+        .apply(action_bar, "preview-bar-enter");
 
     div()
         .id("preview-overlay-host")

@@ -5,6 +5,7 @@ mod config_actions;
 mod feeds;
 mod sidebar;
 mod state;
+mod toast;
 mod topbar;
 
 use std::collections::HashMap;
@@ -382,6 +383,13 @@ pub struct MainWindow {
     preview_task: Option<Task<()>>,
     cache_stats_seq: u64,
     pub(crate) banner: Option<BannerMessage>,
+    pub(super) banner_seq: u64,
+    toast_focus: FocusHandle,
+    toasts: gpui_kit::base::ToastManager<SharedString, toast::ToastItem>,
+    toast_stack_state: gpui_kit::base::ToastStackState,
+    toast_seq: u64,
+    toast_clock_running: bool,
+    pub(crate) hovered_card_id: Option<SharedString>,
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
     apply_seq: Arc<AtomicU64>,
@@ -569,6 +577,7 @@ impl MainWindow {
         let preview_focus = cx.focus_handle().tab_stop(true);
         let monitor_picker_focus = cx.focus_handle().tab_stop(true);
         let filter_focus = cx.focus_handle();
+        let toast_focus = cx.focus_handle().tab_stop(false);
 
         let cached_flags = service
             .gallery_state_flags_if_changed(0)
@@ -627,6 +636,13 @@ impl MainWindow {
             preview_task: None,
             cache_stats_seq: 0,
             banner: None,
+            banner_seq: 0,
+            toast_focus,
+            toasts: toast::new_toast_manager(),
+            toast_stack_state: gpui_kit::base::ToastStackState::default(),
+            toast_seq: 0,
+            toast_clock_running: false,
+            hovered_card_id: None,
             preview: None,
             preview_request_id: 0,
             apply_seq: Arc::new(AtomicU64::new(0)),
@@ -664,6 +680,7 @@ impl MainWindow {
         text: impl Into<String>,
         show_network_actions: bool,
     ) {
+        self.banner_seq = self.banner_seq.wrapping_add(1);
         self.banner = Some(BannerMessage {
             kind,
             text: text.into(),
@@ -677,10 +694,18 @@ impl MainWindow {
 
     pub fn sync_from_shared(&mut self, banner: Option<BannerMessage>, cx: &mut Context<Self>) {
         if let Some(b) = banner {
-            self.banner = Some(b);
+            if b.kind == BannerKind::Info && !b.show_network_actions {
+                self.push_toast(toast::ToastKind::Info, b.text, Some("tray"), cx);
+            } else {
+                self.set_banner(b.kind, b.text, b.show_network_actions);
+            }
         }
         self.refresh_cache_stats(cx);
         cx.notify();
+    }
+
+    pub fn hovered_card_id(&self) -> Option<&str> {
+        self.hovered_card_id.as_deref()
     }
 }
 
@@ -757,7 +782,24 @@ impl Render for MainWindow {
         }
 
         if let Some(b) = banner {
-            panel = panel.child(div().mx_4().mt_1().child(self.render_banner(&b, cx)));
+            panel = panel.child(
+                gpui_kit::base::animation::EffectTransition::new(
+                    crate::views::primitives::MOTION_BANNER_ENTER,
+                )
+                .fade(0.15, 1.0)
+                .slide_y(
+                    gpui_kit::px(-6.0 * crate::views::primitives::rem_scale(window)),
+                    gpui_kit::px(0.0),
+                )
+                .apply(
+                    div()
+                        .mx_4()
+                        .mt_1()
+                        .relative()
+                        .child(self.render_banner(&b, cx)),
+                    SharedString::from(format!("banner-enter-{}", self.banner_seq)),
+                ),
+            );
         }
 
         let body = if self.active_tab == NavTab::Settings {
@@ -777,11 +819,11 @@ impl Render for MainWindow {
         if self.active_tab == NavTab::Bing
             && let Some(kind) = self.archive_picker
         {
-            panel = panel.child(self.render_archive_picker(kind, tokens, cx));
+            panel = panel.child(self.render_archive_picker(kind, window, tokens, cx));
         }
 
         if self.search_suggest_open
-            && let Some(suggest) = render_search_suggestions(self, tokens, cx)
+            && let Some(suggest) = render_search_suggestions(self, window, tokens, cx)
         {
             panel = panel.child(suggest);
         }
@@ -831,6 +873,7 @@ impl Render for MainWindow {
                 self,
                 &preview_state,
                 preview_pos,
+                window,
                 cx,
             ));
         }
@@ -840,8 +883,13 @@ impl Render for MainWindow {
                 &item,
                 &monitors,
                 &self.monitor_picker_focus,
+                window,
                 cx,
             ));
+        }
+
+        if let Some(toast_stack) = self.render_toasts(window, tokens, cx) {
+            root = root.child(toast_stack);
         }
 
         root

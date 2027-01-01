@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub use config::{
     AppConfig, KonachanSorting, MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB,
-    MIN_THUMB_CACHE_MB, ProxyMode, RotationInterval, RotationSource, ThemeMode, WallhavenSorting,
-    WallpaperFitMode, WindowBackdropMode, is_valid_wallhaven_bitstring,
+    MIN_THUMB_CACHE_MB, MotionMode, ProxyMode, RotationInterval, RotationSource, ThemeMode,
+    WallhavenSorting, WallpaperFitMode, WindowBackdropMode, is_valid_wallhaven_bitstring,
 };
 pub use state::{AppState, HistoryRecord, WallpaperEntry};
 use thiserror::Error;

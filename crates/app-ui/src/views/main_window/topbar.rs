@@ -428,6 +428,8 @@ impl MainWindow {
                     this.filter_popover_open = !this.filter_popover_open;
                     if this.filter_popover_open {
                         this.filter_focus.focus(window, cx);
+                    } else {
+                        this.main_focus.focus(window, cx);
                     }
                     cx.notify();
                 }))

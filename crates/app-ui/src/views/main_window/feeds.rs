@@ -12,6 +12,7 @@ use crate::download::save_download_copy;
 use super::BannerKind;
 use super::MainWindow;
 use super::NavTab;
+use super::toast::ToastKind;
 
 const MAX_CONCURRENT_THUMBS: usize = 6;
 
@@ -320,10 +321,12 @@ impl MainWindow {
         let original_limit_bytes = snapshot.config.original_cache_limit_bytes();
         let protected_paths = snapshot.state.protected_paths();
         let service = self.service.clone();
-        self.set_banner(
-            BannerKind::Info,
+        let toast_key = format!("download-{key}");
+        self.push_toast(
+            ToastKind::Progress,
             format!("正在下载图片：{}…", item.title),
-            false,
+            Some(&toast_key),
+            cx,
         );
         cx.notify();
 
@@ -344,16 +347,20 @@ impl MainWindow {
             let _ = this.update(cx, |view, cx| {
                 view.downloads_in_flight.remove(&key);
                 match result {
-                    Ok(path) => view.set_banner(
-                        BannerKind::Info,
+                    Ok(path) => view.push_toast(
+                        ToastKind::Success,
                         format!("图片已下载到：{}", path.display()),
-                        false,
+                        Some(&toast_key),
+                        cx,
                     ),
-                    Err(error) => view.set_banner(
-                        BannerKind::Error,
-                        format!("图片下载失败：{}", error.user_message()),
-                        error.is_network_or_proxy(),
-                    ),
+                    Err(error) => {
+                        view.dismiss_toast(&toast_key, cx);
+                        view.set_banner(
+                            BannerKind::Error,
+                            format!("图片下载失败：{}", error.user_message()),
+                            error.is_network_or_proxy(),
+                        );
+                    }
                 }
                 cx.notify();
             });
