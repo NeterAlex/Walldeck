@@ -232,7 +232,7 @@ impl MainWindow {
                 ToastKind::Success,
                 format!("已清空黑名单（{count} 项）"),
                 Some("blacklist"),
-                Some(super::toast::ToastAction::UndoClearBlacklist { keys: removed }),
+                Some(super::toast::ToastUndo::ClearBlacklist { keys: removed }),
                 cx,
             );
         }
@@ -412,7 +412,7 @@ impl MainWindow {
             ToastKind::Info,
             format!("已移除本地目录：{}", path.display()),
             Some("local-folder"),
-            Some(super::toast::ToastAction::UndoRemoveFolder { path: path.clone() }),
+            Some(super::toast::ToastUndo::RemoveFolder { path: path.clone() }),
             cx,
         );
         cx.notify();

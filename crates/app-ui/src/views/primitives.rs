@@ -137,60 +137,68 @@ pub(crate) fn segmented_container(tokens: FluentTokens) -> Div {
         .items_center()
 }
 
+pub(crate) struct SegmentButtonProps {
+    pub(crate) id: ElementId,
+    pub(crate) label: &'static str,
+    pub(crate) active: bool,
+    pub(crate) idx: usize,
+    pub(crate) total: usize,
+    pub(crate) height_px: f32,
+    pub(crate) px_pad: f32,
+}
+
 /// Shared segment button inside `segmented_container`: end items match inner corner radius,
 /// middle items stay square with a single hairline divider between adjacent options.
 pub(crate) fn segmented_button(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    active: bool,
-    idx: usize,
-    total: usize,
-    height_px: f32,
-    px_pad: f32,
+    props: SegmentButtonProps,
     tokens: FluentTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let is_first = idx == 0;
-    let is_last = idx + 1 == total;
+    let is_first = props.idx == 0;
+    let is_last = props.idx + 1 == props.total;
     let inner_r = rem_px(RADIUS_SM_PX);
     let btn = focus_ring_visible(
-        BaseButton::new(id)
+        BaseButton::new(props.id)
             .role(Role::Tab)
-            .accessibility_label(label)
-            .selected(active)
-            .h(rem_px(height_px))
-            .px(rem_px(px_pad))
+            .accessibility_label(props.label)
+            .selected(props.active)
+            .h(rem_px(props.height_px))
+            .px(rem_px(props.px_pad))
             .when(is_first, |b| b.rounded_l(inner_r))
             .when(is_last, |b| b.rounded_r(inner_r))
-            .bg(if active {
+            .bg(if props.active {
                 tokens.segment_active
             } else {
                 transparent_black()
             })
             .border_1()
-            .border_color(if active {
+            .border_color(if props.active {
                 tokens.control_border
             } else {
                 transparent_black()
             })
-            .when(!active, |b| b.hover(|style| style.bg(tokens.hover)))
+            .when(!props.active, |b| b.hover(|style| style.bg(tokens.hover)))
             .text_size(rem_px(FONT_CAPTION_PX))
-            .font_weight(if active {
+            .font_weight(if props.active {
                 FontWeight::MEDIUM
             } else {
                 FontWeight::NORMAL
             })
-            .text_color(if active { tokens.text } else { tokens.muted })
+            .text_color(if props.active {
+                tokens.text
+            } else {
+                tokens.muted
+            })
             .on_click(on_click)
-            .child(label),
+            .child(props.label),
         tokens.ring,
     );
     let mut slot = div().flex().flex_row().items_center();
-    if idx > 0 {
+    if props.idx > 0 {
         slot = slot.child(
             div()
                 .w(px(1.0))
-                .h(rem_px(height_px - 10.0))
+                .h(rem_px(props.height_px - 10.0))
                 .bg(tokens.border),
         );
     }

@@ -7,8 +7,8 @@ use gpui_kit::{
 use crate::theme::FluentTokens;
 use crate::views::main_window::ui_tooltip_text;
 use crate::views::primitives::{
-    FONT_BODY_SM_PX, FONT_CAPTION_PX, RADIUS_LG_PX, RADIUS_MD_PX, rem_px, segmented_button,
-    segmented_container,
+    FONT_BODY_SM_PX, FONT_CAPTION_PX, RADIUS_LG_PX, RADIUS_MD_PX, SegmentButtonProps, rem_px,
+    segmented_button, segmented_container,
 };
 
 use super::SettingsCategory;
@@ -307,12 +307,14 @@ pub(super) fn render_section_card_with_action(
         .into_any_element()
 }
 
+pub(super) type SegmentClickHandler =
+    Box<dyn Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static>;
+
 pub(super) struct SegmentOption {
     pub(super) id: SharedString,
     pub(super) label: &'static str,
     pub(super) active: bool,
-    pub(super) on_click:
-        Box<dyn Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static>,
+    pub(super) on_click: SegmentClickHandler,
 }
 
 pub(super) fn render_segmented_group(
@@ -324,13 +326,15 @@ pub(super) fn render_segmented_group(
     for (idx, opt) in options.into_iter().enumerate() {
         let on_click = opt.on_click;
         track = track.child(segmented_button(
-            opt.id,
-            opt.label,
-            opt.active,
-            idx,
-            total,
-            26.0,
-            11.0,
+            SegmentButtonProps {
+                id: opt.id.into(),
+                label: opt.label,
+                active: opt.active,
+                idx,
+                total,
+                height_px: 26.0,
+                px_pad: 11.0,
+            },
             tokens,
             move |ev, win, cx| on_click(ev, win, cx),
         ));

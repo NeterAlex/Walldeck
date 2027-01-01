@@ -27,8 +27,8 @@ use gpui_kit::transparent_black;
 use crate::theme::FluentTokens;
 use crate::views::primitives::{
     FONT_BODY_PX, FONT_CAPTION_PX, FONT_TITLE_PX, RADIUS_FULL_PX, RADIUS_MD_PX, RADIUS_SM_PX,
-    TOPBAR_HEIGHT_PX, focus_ring_visible, rem_px, rem_scale, segmented_button, segmented_container,
-    shortcut_hint_badge,
+    SegmentButtonProps, TOPBAR_HEIGHT_PX, focus_ring_visible, rem_px, rem_scale, segmented_button,
+    segmented_container, shortcut_hint_badge,
 };
 
 use super::ArchivePickerKind;
@@ -598,13 +598,15 @@ fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
         let active = active_item == value;
         let label = label_of(value);
         segments = segments.child(segmented_button(
-            SharedString::from(format!("{id_prefix}-{value:?}")),
-            label,
-            active,
-            idx,
-            total,
-            24.0,
-            8.0,
+            SegmentButtonProps {
+                id: SharedString::from(format!("{id_prefix}-{value:?}")).into(),
+                label,
+                active,
+                idx,
+                total,
+                height_px: 24.0,
+                px_pad: 8.0,
+            },
             tokens,
             cx.listener(move |this, _, _, cx| {
                 on_select(this, value, cx);

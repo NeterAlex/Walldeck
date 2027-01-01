@@ -34,10 +34,10 @@ pub(super) enum ToastKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ToastAction {
-    UndoBlacklist { key: String },
-    UndoClearBlacklist { keys: Vec<String> },
-    UndoRemoveFolder { path: PathBuf },
+pub(super) enum ToastUndo {
+    Blacklist { key: String },
+    ClearBlacklist { keys: Vec<String> },
+    RemoveFolder { path: PathBuf },
 }
 
 #[derive(Debug, Clone)]
@@ -46,7 +46,7 @@ pub(super) struct ToastItem {
     text: SharedString,
     seq: u64,
     autohide: bool,
-    action: Option<ToastAction>,
+    action: Option<ToastUndo>,
 }
 
 fn toast_motion(scale: f32) -> ToastMotion {
@@ -80,7 +80,7 @@ impl MainWindow {
         kind: ToastKind,
         text: impl Into<String>,
         key: Option<&str>,
-        action: Option<ToastAction>,
+        action: Option<ToastUndo>,
         cx: &mut Context<Self>,
     ) {
         let seq = self.toast_seq.wrapping_add(1);
@@ -272,9 +272,9 @@ impl MainWindow {
 
             if let Some(action) = item.action.clone() {
                 let aria_label = match &action {
-                    ToastAction::UndoBlacklist { .. } => "撤销拉黑",
-                    ToastAction::UndoClearBlacklist { .. } => "撤销清空黑名单",
-                    ToastAction::UndoRemoveFolder { .. } => "撤销移除目录",
+                    ToastUndo::Blacklist { .. } => "撤销拉黑",
+                    ToastUndo::ClearBlacklist { .. } => "撤销清空黑名单",
+                    ToastUndo::RemoveFolder { .. } => "撤销移除目录",
                 };
                 card = card.child(focus_ring_visible(
                     BaseButton::new(SharedString::from(format!("toast-action-{id}")))
@@ -293,14 +293,14 @@ impl MainWindow {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             match &action {
-                                ToastAction::UndoBlacklist { key } => {
+                                ToastUndo::Blacklist { key } => {
                                     // Replaces the keyed "blacklist" toast with the restored confirmation.
                                     this.remove_blacklist_key(key, cx);
                                 }
-                                ToastAction::UndoClearBlacklist { keys } => {
+                                ToastUndo::ClearBlacklist { keys } => {
                                     this.restore_blacklist_keys(keys.clone(), cx);
                                 }
-                                ToastAction::UndoRemoveFolder { path } => {
+                                ToastUndo::RemoveFolder { path } => {
                                     this.undo_remove_local_folder(path.clone(), cx);
                                 }
                             }
