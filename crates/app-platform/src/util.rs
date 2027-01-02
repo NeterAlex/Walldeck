@@ -1,8 +1,9 @@
-use std::ffi::c_void;
-use std::os::windows::ffi::OsStrExt as _;
-use std::path::Path;
+use std::ffi::{OsString, c_void};
+use std::marker::PhantomData;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
@@ -11,6 +12,10 @@ use windows::Win32::UI::Shell::ILFree;
 use windows::core::PWSTR;
 
 use crate::PlatformError;
+
+pub(crate) fn hwnd_from_raw(raw: isize) -> HWND {
+    HWND(std::ptr::without_provenance_mut(raw.cast_unsigned()))
+}
 
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -72,7 +77,8 @@ impl Drop for HandleGuard {
     }
 }
 
-pub(crate) struct ComApartmentGuard;
+/// Thread-affine guard calling `CoUninitialize` on drop (`!Send + !Sync`).
+pub(crate) struct ComApartmentGuard(PhantomData<*const ()>);
 
 impl ComApartmentGuard {
     /// Initializes STA COM on the current thread and fails if initialization returns an error HRESULT.
@@ -90,7 +96,7 @@ impl ComApartmentGuard {
                 },
             });
         }
-        Ok(Self)
+        Ok(Self(PhantomData))
     }
 }
 
@@ -109,7 +115,13 @@ impl Drop for ComApartmentGuard {
 pub(crate) fn ensure_com_for_shell() -> Option<ComApartmentGuard> {
     // SAFETY: Standard per-thread COM apartment initialization with null reserved pointer.
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    hr.is_ok().then_some(ComApartmentGuard)
+    if hr.is_ok() {
+        return Some(ComApartmentGuard(PhantomData));
+    }
+    if hr != RPC_E_CHANGED_MODE {
+        tracing::debug!(hresult = %format_args!("0x{:08X}", hr.0), "CoInitializeEx(shell) failed");
+    }
+    None
 }
 
 pub(crate) struct PidlGuard(pub *mut ITEMIDLIST);
@@ -128,12 +140,21 @@ impl Drop for PidlGuard {
 pub(crate) struct PwstrGuard(pub PWSTR);
 
 impl PwstrGuard {
-    pub fn to_string_lossy(&self) -> String {
+    pub(crate) fn to_string_lossy(&self) -> String {
         if self.0.is_null() {
             return String::new();
         }
         // SAFETY: `self.0` is non-null and points to a NUL-terminated UTF-16 buffer owned by this guard.
-        unsafe { self.0.to_string().unwrap_or_default() }
+        unsafe { String::from_utf16_lossy(self.0.as_wide()) }
+    }
+
+    pub(crate) fn to_path_buf(&self) -> Option<PathBuf> {
+        if self.0.is_null() {
+            return None;
+        }
+        // SAFETY: `self.0` is non-null and points to a NUL-terminated UTF-16 buffer owned by this guard.
+        let wide = unsafe { self.0.as_wide() };
+        (!wide.is_empty()).then(|| PathBuf::from(OsString::from_wide(wide)))
     }
 }
 

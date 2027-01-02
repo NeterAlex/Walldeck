@@ -1,5 +1,3 @@
-use std::ffi::c_void;
-
 use windows::Win32::Foundation::{GetLastError, HWND, NO_ERROR, SetLastError};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
@@ -13,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::PlatformError;
-use crate::util::win32_err;
+use crate::util::{hwnd_from_raw, win32_err};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropKind {
@@ -43,17 +41,15 @@ fn set_dwm_attr<T>(
     if hwnd_raw == 0 {
         return Err(PlatformError::InvalidWindowHandle);
     }
-    let hwnd = HWND(hwnd_raw as *mut c_void);
-    // SAFETY: `hwnd` is non-null and `value` points to an initialized `T` matching `size_of::<T>()`.
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            attr,
-            (value as *const T).cast(),
-            size_of::<T>() as u32,
-        )
-    }
-    .map_err(|err| win32_err(context, err))?;
+    let hwnd = hwnd_from_raw(hwnd_raw);
+    let size = u32::try_from(size_of::<T>()).map_err(|_| PlatformError::Win32 {
+        context,
+        message: "DWM attribute size exceeds u32".to_string(),
+    })?;
+    // SAFETY: Win32 validates the caller-supplied `hwnd` handle (invoke on the owning UI thread),
+    // and `value` points to an initialized `T` matching `size` bytes.
+    unsafe { DwmSetWindowAttribute(hwnd, attr, std::ptr::from_ref(value).cast(), size) }
+        .map_err(|err| win32_err(context, err))?;
     Ok(hwnd)
 }
 
@@ -76,6 +72,7 @@ fn window_long_checked(label: &'static str, op: impl FnOnce() -> i32) -> Option<
 /// Clears `WS_SYSMENU` for transparent system backdrops so DWM stops painting its own
 /// duplicate caption buttons (`— □ ×`) behind our custom client-side controls, and
 /// restores `WS_SYSMENU` when switching back to `BackdropKind::None`.
+/// Callers should invoke this on the window's owning UI thread.
 pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), PlatformError> {
     let value = kind.to_win32();
     let hwnd = set_dwm_attr(
@@ -102,12 +99,13 @@ pub fn apply_system_backdrop(hwnd_raw: isize, kind: BackdropKind) -> Result<(), 
             cyBottomHeight: -1,
         }
     };
-    // SAFETY: `hwnd` is non-null and `&margins` is initialized and lives for the call.
+    // SAFETY: Win32 validates `hwnd` and `&margins` is initialized for the duration of the call.
     unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }
         .map_err(|err| win32_err("DwmExtendFrameIntoClientArea", err))
 }
 
 /// Syncs Windows 11 native title bar dark/light mode with the app theme.
+/// Callers should invoke this on the window's owning UI thread.
 pub fn set_immersive_dark_mode(hwnd_raw: isize, dark: bool) -> Result<(), PlatformError> {
     let value: i32 = i32::from(dark);
     set_dwm_attr(
@@ -124,12 +122,12 @@ pub fn set_immersive_dark_mode(hwnd_raw: isize, dark: bool) -> Result<(), Platfo
 /// transparent backdrop surfaces.
 fn set_native_caption_buttons_visible(hwnd: HWND, visible: bool) {
     let Some(style) = window_long_checked("GetWindowLongW(GWL_STYLE)", || {
-        // SAFETY: Reads window style bits for the valid non-null `hwnd`.
+        // SAFETY: Win32 validates `hwnd` when reading window style bits.
         unsafe { GetWindowLongW(hwnd, GWL_STYLE) }
     }) else {
         return;
     };
-    let sysmenu = WS_SYSMENU.0 as i32;
+    let sysmenu = WS_SYSMENU.0.cast_signed();
     let next_style = if visible {
         style | sysmenu
     } else {

@@ -22,7 +22,7 @@ use crate::PlatformError;
 use crate::util::{ComApartmentGuard, PwstrGuard, path_to_wide, to_wide, win32_err};
 
 // `windows 0.101.0` exposes `RPC_NT_SERVER_UNAVAILABLE`, not Win32 `RPC_S_SERVER_UNAVAILABLE` (1722).
-const HRESULT_RPC_S_SERVER_UNAVAILABLE: i32 = 0x8007_06BAu32 as i32;
+const HRESULT_RPC_S_SERVER_UNAVAILABLE: i32 = 0x8007_06BAu32.cast_signed();
 
 fn is_disconnected_err(err: &windows::core::Error) -> bool {
     let code = err.code().0;
@@ -71,7 +71,7 @@ fn spawn_sta_worker() -> Result<(DesktopWallpaperClient, JoinHandle<()>), Platfo
     let (tx, rx) = mpsc::channel();
     let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), PlatformError>>(1);
     let thread = thread::Builder::new()
-        .name("walldeck-com-sta".to_string())
+        .name("walldeck-com-sta".into())
         .spawn(move || sta_thread_main(rx, init_tx))?;
     init_rx.recv().map_err(|_| PlatformError::WorkerStopped)??;
     Ok((DesktopWallpaperClient { tx }, thread))
@@ -178,13 +178,19 @@ unsafe extern "system" fn enum_monitor_cb(
     // in release mode `install_panic_hook()` logs the panic before aborting.
     let ok = catch_unwind(AssertUnwindSafe(|| {
         let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
+            cbSize: u32::try_from(size_of::<MONITORINFO>()).expect("MONITORINFO fits in u32"),
             ..Default::default()
         };
         // SAFETY: `info` has initialized `cbSize` and `hmonitor` is provided by `EnumDisplayMonitors`.
         if unsafe { GetMonitorInfoW(hmonitor, &mut info).as_bool() } {
-            // SAFETY: `collect_enum_monitors` passes a valid `&mut Vec<EnumRect>` for the synchronous callback.
-            let list = unsafe { &mut *(lparam.0 as *mut Vec<EnumRect>) };
+            let list_ptr: *mut Vec<EnumRect> =
+                std::ptr::with_exposed_provenance_mut(lparam.0.cast_unsigned());
+            if list_ptr.is_null() || !list_ptr.is_aligned() {
+                tracing::error!("enum_monitor_cb received null or misaligned list pointer");
+                return BOOL(0);
+            }
+            // SAFETY: `collect_enum_monitors` exposes a valid `&mut Vec<EnumRect>` for the synchronous callback.
+            let list = unsafe { &mut *list_ptr };
             list.push(EnumRect {
                 left: info.rcMonitor.left,
                 top: info.rcMonitor.top,
@@ -195,15 +201,18 @@ unsafe extern "system" fn enum_monitor_cb(
         }
         TRUE
     }));
-    ok.unwrap_or(BOOL(0))
+    ok.unwrap_or_else(|_| {
+        tracing::error!("panic caught inside enum_monitor_cb");
+        BOOL(0)
+    })
 }
 
 fn collect_enum_monitors() -> Vec<EnumRect> {
     let mut list: Vec<EnumRect> = Vec::new();
-    let ptr = &mut list as *mut Vec<EnumRect>;
+    let ptr: *mut Vec<EnumRect> = &mut list;
+    let lparam_val = ptr.expose_provenance().cast_signed();
     // SAFETY: `EnumDisplayMonitors` invokes `enum_monitor_cb` synchronously before returning, while `list` is live.
-    let ok =
-        unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(ptr as isize)) };
+    let ok = unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(lparam_val)) };
     if !ok.as_bool() {
         tracing::debug!("EnumDisplayMonitors returned FALSE");
     }
@@ -312,17 +321,19 @@ fn set_wallpaper_once(
     target: &WallpaperTarget,
     path: &Path,
     fit: WallpaperFit,
-) -> windows::core::Result<()> {
+) -> Result<(), (&'static str, windows::core::Error)> {
     let path_w = path_to_wide(path);
     match target {
         WallpaperTarget::All | WallpaperTarget::Span => {
             // SAFETY: `dw` is STA-bound and `path_w` is NUL-terminated.
-            unsafe { dw.SetWallpaper(PCWSTR::null(), PCWSTR(path_w.as_ptr())) }?;
+            unsafe { dw.SetWallpaper(PCWSTR::null(), PCWSTR(path_w.as_ptr())) }
+                .map_err(|e| ("IDesktopWallpaper::SetWallpaper", e))?;
         }
         WallpaperTarget::Monitor(id) => {
             let id_w = to_wide(id);
             // SAFETY: `dw` is STA-bound and both `id_w` and `path_w` are NUL-terminated.
-            unsafe { dw.SetWallpaper(PCWSTR(id_w.as_ptr()), PCWSTR(path_w.as_ptr())) }?;
+            unsafe { dw.SetWallpaper(PCWSTR(id_w.as_ptr()), PCWSTR(path_w.as_ptr())) }
+                .map_err(|e| ("IDesktopWallpaper::SetWallpaper", e))?;
         }
     }
     let pos = match target {
@@ -330,7 +341,7 @@ fn set_wallpaper_once(
         _ => wallpaper_fit_to_win32(fit),
     };
     // SAFETY: `dw` is a valid STA-bound `IDesktopWallpaper` instance.
-    unsafe { dw.SetPosition(pos) }
+    unsafe { dw.SetPosition(pos) }.map_err(|e| ("IDesktopWallpaper::SetPosition", e))
 }
 
 fn run_with_reconnect<T>(
@@ -386,11 +397,8 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
             } => {
                 let res = run_with_reconnect(
                     &mut dw,
-                    |dw| {
-                        set_wallpaper_once(dw, &target, &path, fit)
-                            .map_err(|e| ("IDesktopWallpaper::SetWallpaper", e))
-                    },
-                    Some("IDesktopWallpaper::SetWallpaper(retry)"),
+                    |dw| set_wallpaper_once(dw, &target, &path, fit),
+                    None,
                 );
                 let _ = reply.send(res);
             }
@@ -403,8 +411,7 @@ fn sta_thread_main(rx: Receiver<StaRequest>, init_tx: SyncSender<Result<(), Plat
                     // SAFETY: `dw` is STA-bound and `id_ptr` is either null or NUL-terminated.
                     let path_pwstr = unsafe { dw.GetWallpaper(id_ptr) }?;
                     let guard = PwstrGuard(path_pwstr);
-                    let s = guard.to_string_lossy();
-                    Ok((!s.is_empty()).then(|| PathBuf::from(s)))
+                    Ok(guard.to_path_buf())
                 };
                 let res = run_with_reconnect(
                     &mut dw,

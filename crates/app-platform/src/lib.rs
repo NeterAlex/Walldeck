@@ -95,10 +95,11 @@ fn shell_execute(
             SW_SHOWNORMAL,
         )
     };
-    if result.0 as isize <= 32 {
+    let code = result.0.addr();
+    if code <= 32 {
         return Err(PlatformError::Win32 {
             context,
-            message: format!("ShellExecuteW failed with code {}", result.0 as isize),
+            message: format!("ShellExecuteW failed with code {code}"),
         });
     }
     Ok(())
