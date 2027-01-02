@@ -413,7 +413,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> String {
         let prev = self.active_tab;
-        if prev != NavTab::Settings {
+        if prev != NavTab::Settings && self.pending_search_sync.is_none() {
             let cur = self.search_input.read(cx).value().to_string();
             self.search_terms.insert(prev, cur);
         }

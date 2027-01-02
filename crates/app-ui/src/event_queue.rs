@@ -20,7 +20,10 @@ pub struct WakeSender<T> {
 impl<T> Clone for WakeSender<T> {
     fn clone(&self) -> Self {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.sender_count = guard.sender_count.saturating_add(1);
+        guard.sender_count = guard
+            .sender_count
+            .checked_add(1)
+            .expect("WakeSender count overflow");
         drop(guard);
         Self {
             inner: self.inner.clone(),
@@ -76,15 +79,28 @@ impl<T> WakeReceiver<T> {
 
 impl<T> Drop for WakeReceiver<T> {
     fn drop(&mut self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.closed = true;
-        guard.items.clear();
-        guard.waker.take();
+        let (items, waker) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+            (std::mem::take(&mut guard.items), guard.waker.take())
+        };
+        drop(items);
+        drop(waker);
     }
 }
 
 pub struct RecvFuture<'a, T> {
     inner: &'a Arc<Mutex<QueueInner<T>>>,
+}
+
+impl<T> Drop for RecvFuture<'_, T> {
+    fn drop(&mut self) {
+        let waker = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.waker.take()
+        };
+        drop(waker);
+    }
 }
 
 impl<T> Future for RecvFuture<'_, T> {
@@ -182,5 +198,20 @@ mod tests {
         assert!(tx.send(1));
         drop(rx);
         assert!(!tx.send(2));
+    }
+
+    #[test]
+    fn dropping_pending_recv_future_clears_stale_waker() {
+        let (tx, mut rx) = wake_channel::<u32>();
+        let wakes = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        {
+            let mut fut = rx.recv();
+            assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
+        }
+        assert!(tx.send(42));
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
     }
 }

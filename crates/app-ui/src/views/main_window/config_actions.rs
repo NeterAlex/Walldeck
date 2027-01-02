@@ -174,7 +174,7 @@ impl MainWindow {
 
     pub(crate) fn toggle_wallhaven_purity_bit(&mut self, index: usize, cx: &mut Context<Self>) {
         let cfg = self.config_snapshot();
-        if cfg.wallhaven_api_key.is_empty() || index >= 3 {
+        if cfg.wallhaven_api_key.trim().is_empty() || index >= 3 {
             return;
         }
         let mut bytes = cfg.wallhaven_purity.into_bytes();
@@ -367,7 +367,7 @@ impl MainWindow {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(()) => {
-                        view.invalidate_tab_pages(NavTab::Local);
+                        view.finish_local_folder_change(cx);
                         view.clear_banner();
                         view.push_toast(
                             ToastKind::Success,
@@ -393,6 +393,15 @@ impl MainWindow {
         .detach();
     }
 
+    fn finish_local_folder_change(&mut self, cx: &mut Context<Self>) {
+        self.refresh_cached_config();
+        self.notify_controller(AppCommand::ConfigChanged);
+        self.invalidate_tab_pages(NavTab::Local);
+        if self.active_tab == NavTab::Local {
+            self.load_tab(NavTab::Local, 1, false, cx);
+        }
+    }
+
     fn update_local_folders(
         &mut self,
         mutate: impl FnOnce(&mut Vec<PathBuf>),
@@ -406,8 +415,6 @@ impl MainWindow {
             cx.notify();
             return false;
         }
-        self.refresh_cached_config();
-        self.invalidate_tab_pages(NavTab::Local);
         true
     }
 
@@ -418,6 +425,7 @@ impl MainWindow {
         if self.tab_filters.local_folder.as_ref() == Some(path) {
             self.tab_filters.local_folder = None;
         }
+        self.finish_local_folder_change(cx);
         self.push_toast_with_action(
             ToastKind::Info,
             format!("已移除本地目录：{}", path.display()),
@@ -439,6 +447,7 @@ impl MainWindow {
         ) {
             return;
         }
+        self.finish_local_folder_change(cx);
         self.push_toast(
             ToastKind::Success,
             format!("已恢复本地目录：{}", path.display()),
@@ -604,12 +613,7 @@ impl MainWindow {
             let _ = this.update(cx, |view, cx| {
                 view.cache_clearing = false;
                 view.clear_thumb_caches();
-                view.l1_cache.update(cx, |c, cx| {
-                    let _ = c.clear_all(None, cx);
-                });
-                view.preview_cache.update(cx, |c, cx| {
-                    let _ = c.clear_all(None, cx);
-                });
+                view.pending_gpu_cache_clear = true;
                 view.cache_stats = stats;
                 let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
                 view.push_toast(

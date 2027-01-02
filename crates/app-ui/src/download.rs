@@ -43,7 +43,13 @@ pub(crate) fn save_download_copy(
             .and_then(|_| destination_file.sync_all());
         if let Err(error) = copy_result {
             drop(destination_file);
-            let _ = fs::remove_file(&destination);
+            if let Err(remove_err) = fs::remove_file(&destination) {
+                tracing::warn!(
+                    path = %destination.display(),
+                    error = %remove_err,
+                    "failed to remove incomplete download copy"
+                );
+            }
             return Err(error.into());
         }
 
@@ -113,9 +119,15 @@ fn safe_file_stem(title: &str) -> String {
             && base_name
                 .get(..3)
                 .is_some_and(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
-            && base_name.as_bytes()[3].is_ascii_digit());
+            && base_name
+                .as_bytes()
+                .get(3)
+                .is_some_and(|b| matches!(b, b'1'..=b'9')));
     if is_reserved {
-        format!("_{stem}")
+        let capped = truncate_utf16_units(stem, MAX_STEM_UTF16_UNITS - 1)
+            .trim_end()
+            .trim_end_matches('.');
+        format!("_{capped}")
     } else {
         stem.to_string()
     }
@@ -129,6 +141,14 @@ mod tests {
     fn sanitizes_reserved_bidi_and_overlong_titles() {
         assert_eq!(safe_file_stem("CON .jpg"), "_CON .jpg");
         assert_eq!(safe_file_stem("nul"), "_nul");
+        assert_eq!(safe_file_stem("COM1.png"), "_COM1.png");
+        assert_eq!(safe_file_stem("LPT9"), "_LPT9");
+        assert_eq!(safe_file_stem("COM0"), "COM0");
+        assert_eq!(safe_file_stem("LPT0"), "LPT0");
+        let long_reserved = format!("CON.{}", "壁".repeat(120));
+        let safe_reserved = safe_file_stem(&long_reserved);
+        assert!(safe_reserved.starts_with("_CON."));
+        assert!(safe_reserved.encode_utf16().count() <= MAX_STEM_UTF16_UNITS);
         assert_eq!(safe_file_stem("a\u{202E}gpj.exe"), "agpj.exe");
         assert_eq!(safe_file_stem("   ...   "), "Wallpaper");
         let long = "壁".repeat(120);

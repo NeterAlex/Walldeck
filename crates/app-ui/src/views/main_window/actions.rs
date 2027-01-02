@@ -295,11 +295,12 @@ impl MainWindow {
             self.close_preview(Some(window), cx);
             return;
         };
-        let next_idx = idx as isize + delta;
-        if next_idx < 0 || next_idx as usize >= items.len() {
+        let Some(next_idx) = idx.checked_add_signed(delta) else {
+            return;
+        };
+        if next_idx >= items.len() {
             return;
         }
-        let next_idx = next_idx as usize;
         let target = items[next_idx].item.as_ref().clone();
         let next_row = (self.active_tab == NavTab::History).then_some(next_idx);
         self.open_preview_at(target, next_row, window, cx);
@@ -341,10 +342,12 @@ impl MainWindow {
             cx.notify();
         } else if self.search_suggest_open {
             self.search_suggest_open = false;
+            self.main_focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if self.archive_picker.is_some() {
             self.archive_picker = None;
+            self.main_focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else {

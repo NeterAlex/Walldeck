@@ -70,7 +70,7 @@ pub(super) fn append_sources(
         ));
     }
     if query.matches("图源 wallhaven 分级 purity sfw sketchy nsfw 内容过滤") {
-        if !cfg.wallhaven_api_key.is_empty() {
+        if !cfg.wallhaven_api_key.trim().is_empty() {
             let purity_bytes = cfg.wallhaven_purity.as_bytes();
             let purity_bits: [bool; 3] =
                 [0, 1, 2].map(|i| purity_bytes.get(i).copied() == Some(b'1'));

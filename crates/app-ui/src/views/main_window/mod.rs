@@ -443,6 +443,7 @@ pub struct MainWindow {
     pub(super) thumb_failed_order: VecDeque<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
     pub(crate) cache_clearing: bool,
+    pub(super) pending_gpu_cache_clear: bool,
     pub(crate) pending_thumb_limit_mb: Option<u64>,
     pub(crate) pending_original_limit_mb: Option<u64>,
     cache_limit_save_task: Option<Task<()>>,
@@ -826,6 +827,7 @@ impl MainWindow {
             thumb_failed_order: VecDeque::new(),
             downloads_in_flight: HashSet::new(),
             cache_clearing: false,
+            pending_gpu_cache_clear: false,
             pending_thumb_limit_mb: None,
             pending_original_limit_mb: None,
             cache_limit_save_task: None,
@@ -913,6 +915,15 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_gpu_cache_clear {
+            self.pending_gpu_cache_clear = false;
+            self.l1_cache.update(cx, |c, cx| {
+                let _ = c.clear_all(Some(window), cx);
+            });
+            self.preview_cache.update(cx, |c, cx| {
+                let _ = c.clear_all(Some(window), cx);
+            });
+        }
         if let Some(pending) = self.pending_search_sync.take() {
             let input = self.search_input.clone();
             let placeholder = self.active_tab.search_placeholder();
