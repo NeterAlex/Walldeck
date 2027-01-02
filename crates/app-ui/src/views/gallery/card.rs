@@ -283,7 +283,7 @@ fn render_card_details(
     let dropdown_source_url = display.source_url.clone();
     let dropdown_entity = cx.entity().downgrade();
 
-    let mut details = div()
+    let details = div()
         .absolute()
         .left_0()
         .right_0()
