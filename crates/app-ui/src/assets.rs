@@ -223,9 +223,10 @@ impl AssetSource for WalldeckAssets {
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(ASSETS
+        let start = ASSETS.partition_point(|(key, _)| *key < path);
+        Ok(ASSETS[start..]
             .iter()
-            .filter(|(key, _)| key.starts_with(path))
+            .take_while(|(key, _)| key.starts_with(path))
             .map(|(key, _)| SharedString::from(*key))
             .collect())
     }

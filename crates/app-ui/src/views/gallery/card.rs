@@ -22,7 +22,7 @@ use crate::theme::{FluentTokens, overlay_palette};
 use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
 use crate::views::primitives::{
     FONT_CAPTION_PX, MOTION_HOVER, MOTION_MEDIA_FADE, RADIUS_FULL_PX, RADIUS_LG_PX,
-    focus_ring_visible, rem_px, wallpaper_source_url,
+    focus_ring_visible, rem_px,
 };
 
 pub(super) struct CardProps<'a> {
@@ -116,7 +116,7 @@ fn build_card_menu(
     menu: PopupMenu,
     menu_entity: WeakEntity<MainWindow>,
     item: Rc<WallpaperItem>,
-    source_url: Option<String>,
+    source_url: Option<SharedString>,
     is_fav: bool,
     is_lock_applying: bool,
     is_downloading: bool,
@@ -249,11 +249,7 @@ pub(super) fn render_card(
     let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
     let hover_key = id_key.clone();
     let card_focus = window
-        .use_keyed_state(
-            SharedString::from(format!("card-focus-{id_key}")),
-            cx,
-            |_, cx| cx.focus_handle(),
-        )
+        .use_keyed_state(display.focus_id.clone(), cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
     let card_focus_for_key = card_focus.clone();
@@ -265,10 +261,8 @@ pub(super) fn render_card(
         window,
         cx,
     );
-    let source_url =
-        wallpaper_source_url(&item.page_url, item.author_url.as_deref()).map(str::to_string);
-    let dropdown_source_url = source_url.clone();
-    let menu_source_url = source_url;
+    let dropdown_source_url = display.source_url.clone();
+    let menu_source_url = display.source_url.clone();
     let menu_entity = cx.entity().downgrade();
     let dropdown_entity = menu_entity.clone();
 
@@ -467,7 +461,7 @@ pub(super) fn render_card(
         .tooltip("更多操作")
         .icon(Icon::default().path("icons/ellipsis.svg").xsmall());
     let id_for_open = id_key.clone();
-    let mut menu_popover = Popover::new(SharedString::from(format!("menu-popover-{id_key}")))
+    let mut menu_popover = Popover::new(display.menu_popover_id.clone())
         .appearance(false)
         .anchor(Anchor::TopRight)
         .offset(px(4.0))
@@ -503,7 +497,7 @@ pub(super) fn render_card(
         menu_popover = menu_popover.content(move |_, _, _| menu.clone());
     }
     let menu_wrap = div()
-        .id(SharedString::from(format!("menu-wrap-{id_key}")))
+        .id(display.menu_wrap_id.clone())
         .flex_none()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())

@@ -177,7 +177,7 @@ impl MainWindow {
         if cfg.wallhaven_api_key.trim().is_empty() || index >= 3 {
             return;
         }
-        let mut bytes = cfg.wallhaven_purity.into_bytes();
+        let mut bytes = cfg.wallhaven_purity.as_bytes().to_vec();
         if bytes.len() != 3 {
             bytes = b"100".to_vec();
         }
@@ -228,16 +228,18 @@ impl MainWindow {
                 ToastKind::Success,
                 format!("已清空黑名单（{count} 项）"),
                 Some("blacklist"),
-                Some(super::toast::ToastUndo::ClearBlacklist { keys: removed }),
+                Some(super::toast::ToastUndo::ClearBlacklist {
+                    keys: removed.into(),
+                }),
                 cx,
             );
         }
         cx.notify();
     }
 
-    pub(crate) fn restore_blacklist_keys(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+    pub(crate) fn restore_blacklist_keys(&mut self, keys: &[String], cx: &mut Context<Self>) {
         let count = keys.len();
-        if let Err(error) = self.service.restore_blacklist(keys) {
+        if let Err(error) = self.service.restore_blacklist(keys.to_vec()) {
             self.set_banner(BannerKind::Error, error.user_message(), false);
         } else {
             self.push_toast(

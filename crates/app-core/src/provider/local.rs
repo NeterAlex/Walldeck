@@ -6,7 +6,6 @@ use std::time::SystemTime;
 use app_domain::{LocalSortMode, OrientationFilter};
 
 use crate::CoreError;
-use crate::cache::stable_hash_hex;
 use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem};
 use crate::provider::{BoxFuture, WallpaperProvider};
 
@@ -117,21 +116,25 @@ pub fn scan_local_folders_with_options(
     for folder in folders {
         walk_dir_recursive(folder, 0, &mut files);
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     files.dedup_by(|a, b| a.0 == b.0);
 
     let q_lower = keyword.trim().to_lowercase();
     let terms: Vec<&str> = q_lower.split_whitespace().collect();
-    let mut entries: Vec<(WallpaperItem, SystemTime)> = Vec::new();
+    let need_title_lower = !terms.is_empty() || sort == LocalSortMode::Name;
+    let mut entries: Vec<(WallpaperItem, SystemTime, String)> = Vec::new();
 
     for (path, ext) in files {
-        let title = path
+        let title_str = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("本地壁纸")
-            .to_string();
-        if !terms.is_empty() && !crate::model::matches_prepared_terms(&title.to_lowercase(), &terms)
-        {
+            .unwrap_or("本地壁纸");
+        let title_lower = if need_title_lower {
+            title_str.to_lowercase()
+        } else {
+            String::new()
+        };
+        if !terms.is_empty() && !crate::model::matches_prepared_terms(&title_lower, &terms) {
             continue;
         }
         let Ok((width, height)) = image::image_dimensions(&path) else {
@@ -150,14 +153,17 @@ pub fn scan_local_folders_with_options(
         } else {
             SystemTime::UNIX_EPOCH
         };
-        let normalized = path.to_string_lossy().to_ascii_lowercase();
-        let id = stable_hash_hex(&normalized);
+        let mut hasher = crate::cache::FnvHasher64::new();
+        for byte in path.to_string_lossy().bytes() {
+            hasher.write_byte(byte.to_ascii_lowercase());
+        }
+        let id = format!("{:016x}", hasher.finish());
         entries.push((
             WallpaperItem {
                 key: format!("local:{id}"),
                 provider_id: "local".to_string(),
                 id,
-                title,
+                title: title_str.to_string(),
                 width,
                 height,
                 thumb_url: String::new(),
@@ -172,22 +178,23 @@ pub fn scan_local_folders_with_options(
                 download_location: None,
             },
             mtime,
+            title_lower,
         ));
     }
 
     match sort {
         LocalSortMode::Newest => {
-            entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)))
+            entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)))
         }
-        LocalSortMode::Name => entries.sort_by_cached_key(|a| a.0.title.to_lowercase()),
-        LocalSortMode::Resolution => entries.sort_by(|a, b| {
+        LocalSortMode::Name => entries.sort_unstable_by(|a, b| a.2.cmp(&b.2)),
+        LocalSortMode::Resolution => entries.sort_unstable_by(|a, b| {
             let area_a = u64::from(a.0.width) * u64::from(a.0.height);
             let area_b = u64::from(b.0.width) * u64::from(b.0.height);
             area_b.cmp(&area_a).then_with(|| a.0.title.cmp(&b.0.title))
         }),
     }
 
-    entries.into_iter().map(|(item, _)| item).collect()
+    entries.into_iter().map(|(item, _, _)| item).collect()
 }
 
 impl WallpaperProvider for LocalFolderProvider {

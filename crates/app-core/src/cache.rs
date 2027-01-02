@@ -25,14 +25,38 @@ const LOCK_SCREEN_FILE_PREFIX: &str = "lockscreen_";
 static LOCK_SCREEN_SEQ: AtomicU64 = AtomicU64::new(0);
 static THUMB_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) struct FnvHasher64(u64);
+
+impl FnvHasher64 {
+    pub(crate) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub(crate) fn write_byte(&mut self, byte: u8) {
+        self.0 ^= u64::from(byte);
+        self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+    }
+
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_byte(byte);
+        }
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+pub(crate) fn stable_hash_u64(input: &str) -> u64 {
+    let mut hasher = FnvHasher64::new();
+    hasher.write_bytes(input.as_bytes());
+    hasher.finish()
+}
+
 /// Deterministic 64-bit FNV-1a hex digest used for cache file names.
 pub fn stable_hash_hex(input: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in input.bytes() {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    format!("{:016x}", stable_hash_u64(input))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

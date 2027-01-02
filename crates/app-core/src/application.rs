@@ -308,7 +308,8 @@ struct ServiceState {
 
 pub struct ApplicationService {
     state: Mutex<ServiceState>,
-    persistence: Mutex<()>,
+    config_persistence: Mutex<()>,
+    state_persistence: Mutex<()>,
     lock_screen_mu: Mutex<()>,
     lock_screen_busy: Arc<AtomicBool>,
     rotation_mu: Mutex<()>,
@@ -431,7 +432,8 @@ impl ApplicationService {
                 config_rev: 1,
                 scheduler_rev: 1,
             }),
-            persistence: Mutex::new(()),
+            config_persistence: Mutex::new(()),
+            state_persistence: Mutex::new(()),
             lock_screen_mu: Mutex::new(()),
             lock_screen_busy: Arc::new(AtomicBool::new(false)),
             rotation_mu: Mutex::new(()),
@@ -645,7 +647,7 @@ impl ApplicationService {
         update: impl FnOnce(&mut AppConfig),
         reschedule: bool,
     ) -> Result<AppConfig, AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        let _persistence = lock_unpoisoned(&self.config_persistence);
         let mut candidate = lock_unpoisoned(&self.state).snapshot.config.clone();
         update(&mut candidate);
         candidate.sanitize();
@@ -694,7 +696,7 @@ impl ApplicationService {
         update: impl FnOnce(&mut AppState) -> R,
         after_commit: impl FnOnce(&mut ServiceState),
     ) -> Result<R, AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        let _persistence = lock_unpoisoned(&self.state_persistence);
         let mut candidate = lock_unpoisoned(&self.state).snapshot.state.clone();
         let result = update(&mut candidate);
         if should_persist(&result) {
@@ -739,6 +741,13 @@ impl ApplicationService {
 
     pub fn blacklist_key(&self, key: impl Into<String>) -> Result<(), AppError> {
         let key = key.into();
+        {
+            let guard = lock_unpoisoned(&self.state);
+            let s = &guard.snapshot.state;
+            if s.blacklist.contains(&key) && !s.favorites.iter().any(|fav| fav.key == key) {
+                return Ok(());
+            }
+        }
         self.mutate_state_with(
             true,
             |changed| *changed,
@@ -754,6 +763,14 @@ impl ApplicationService {
     }
 
     pub fn remove_blacklist(&self, key: &str) -> Result<(), AppError> {
+        if !lock_unpoisoned(&self.state)
+            .snapshot
+            .state
+            .blacklist
+            .contains(key)
+        {
+            return Ok(());
+        }
         self.mutate_state_with(
             true,
             |changed| *changed,
@@ -764,6 +781,14 @@ impl ApplicationService {
     }
 
     pub fn clear_blacklist(&self) -> Result<(), AppError> {
+        if lock_unpoisoned(&self.state)
+            .snapshot
+            .state
+            .blacklist
+            .is_empty()
+        {
+            return Ok(());
+        }
         self.mutate_state_with(
             true,
             |changed| *changed,
@@ -809,6 +834,15 @@ impl ApplicationService {
     }
 
     pub fn remove_recent_search(&self, query: &str) -> Result<(), AppError> {
+        if query.trim().is_empty()
+            || lock_unpoisoned(&self.state)
+                .snapshot
+                .state
+                .recent_searches
+                .is_empty()
+        {
+            return Ok(());
+        }
         self.mutate_state_with(
             false,
             |changed| *changed,
@@ -823,6 +857,14 @@ impl ApplicationService {
     }
 
     pub fn clear_recent_searches(&self) -> Result<(), AppError> {
+        if lock_unpoisoned(&self.state)
+            .snapshot
+            .state
+            .recent_searches
+            .is_empty()
+        {
+            return Ok(());
+        }
         self.mutate_state_with(
             false,
             |changed| *changed,
@@ -1020,7 +1062,7 @@ impl ApplicationService {
         mode: app_domain::ProxyMode,
         custom_url: Option<String>,
     ) -> Result<AppConfig, AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        let _persistence = lock_unpoisoned(&self.config_persistence);
         let mut candidate = lock_unpoisoned(&self.state).snapshot.config.clone();
         candidate.proxy_mode = mode;
         if let Some(url) = custom_url {
@@ -1041,8 +1083,11 @@ impl ApplicationService {
     }
 
     pub fn reload_proxy(&self) -> Result<(), AppError> {
-        let config = self.config();
-        let proxy = ProxyConfig::from_store(config.proxy_mode, &config.custom_proxy_url);
+        let proxy = {
+            let guard = lock_unpoisoned(&self.state);
+            let cfg = &guard.snapshot.config;
+            ProxyConfig::from_store(cfg.proxy_mode, &cfg.custom_proxy_url)
+        };
         self.feeds.reload_proxy(&proxy)?;
         self.clear_feed_caches();
         Ok(())
@@ -1078,7 +1123,9 @@ impl ApplicationService {
     }
 
     pub fn save_all(&self) -> Result<(), AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        // Always lock in canonical order: config_persistence -> state_persistence.
+        let _config_persistence = lock_unpoisoned(&self.config_persistence);
+        let _state_persistence = lock_unpoisoned(&self.state_persistence);
         let (config, state) = {
             let guard = lock_unpoisoned(&self.state);
             (guard.snapshot.config.clone(), guard.snapshot.state.clone())
@@ -1223,7 +1270,7 @@ impl ApplicationService {
         let path = self.ensure_original(&picked, request.original_limit, &protected)?;
         self.apply_wallpaper(WallpaperTarget::All, &path, request.fit)?;
         self.on_wallpaper_applied(&picked);
-        let mut entry = picked.to_entry();
+        let mut entry = picked.into_entry();
         entry.local_path = Some(path.clone());
         self.record_applied(
             entry.clone(),

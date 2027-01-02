@@ -15,9 +15,8 @@ pub fn matches_all_terms(haystack: &str, query: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    let terms: Vec<&str> = q.split_whitespace().collect();
     let hay = haystack.to_lowercase();
-    matches_prepared_terms(&hay, &terms)
+    q.split_whitespace().all(|term| hay.contains(term))
 }
 
 /// Checks that an already-lowercased haystack contains every pre-lowercased term.
@@ -73,6 +72,25 @@ impl WallpaperItem {
             format!("{} × {}", self.width, self.height)
         } else {
             "未知尺寸".to_string()
+        }
+    }
+
+    pub fn into_entry(self) -> WallpaperEntry {
+        WallpaperEntry {
+            key: self.key,
+            provider_id: self.provider_id,
+            id: self.id,
+            title: self.title,
+            width: self.width,
+            height: self.height,
+            thumb_url: self.thumb_url,
+            full_url: self.full_url,
+            page_url: self.page_url,
+            local_path: self.local_path,
+            added_at_epoch_secs: now_epoch_secs(),
+            author_name: self.author_name,
+            author_url: self.author_url,
+            download_location: self.download_location,
         }
     }
 
@@ -243,13 +261,23 @@ impl FeedQuery {
             .as_deref()
             .map(|p| p.to_string_lossy())
             .unwrap_or_default();
-        let key_hash = self
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(crate::cache::stable_hash_hex)
-            .unwrap_or_default();
+        struct OptHex(Option<u64>);
+        impl std::fmt::Display for OptHex {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                if let Some(hash) = self.0 {
+                    write!(f, "{hash:016x}")
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let key_field = OptHex(
+            self.api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(crate::cache::stable_hash_u64),
+        );
         format!(
             "{}:{}|q={}:{}|p={}|min={}x{}|r={}:{}|s={}|ks={}|pu={}:{}|cat={}:{}|tr={}|c={}|o={}|uo={}|ls={:?}|lf={}:{}|col={}|key={}|tone={:?}|ym={:?}-{:?}",
             provider_id.len(),
@@ -275,7 +303,7 @@ impl FeedQuery {
             folder.len(),
             folder,
             self.collections_only,
-            key_hash,
+            key_field,
             self.theme_tone,
             self.archive_year,
             self.archive_month,

@@ -72,7 +72,7 @@ pub struct BingProvider {
     net: NetRuntime,
     base_url: String,
     market: String,
-    cache: Arc<Mutex<TtlCache<Vec<BingEntry>>>>,
+    cache: Arc<Mutex<TtlCache<Arc<[BingEntry]>>>>,
 }
 
 impl BingProvider {
@@ -134,7 +134,7 @@ impl BingProvider {
         }
     }
 
-    async fn fetch_entries(&self, idx: u32) -> Result<(Vec<BingEntry>, bool), CoreError> {
+    async fn fetch_entries(&self, idx: u32) -> Result<(Arc<[BingEntry]>, bool), CoreError> {
         let cache_key = format!("idx={idx}");
         if let Some(cached) = crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now()) {
             return Ok((cached, true));
@@ -147,15 +147,20 @@ impl BingProvider {
         );
         let resp: BingArchiveResponse = self.net.get_json(&url, None).await?;
         let mut seen = HashSet::new();
-        let entries: Vec<BingEntry> = resp
+        let entries: Arc<[BingEntry]> = resp
             .images
             .into_iter()
             .map(|img| self.build_entry(img))
             .filter(|entry| seen.insert(entry.item.key.clone()))
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
 
         if !entries.is_empty() {
-            crate::lock_unpoisoned(&self.cache).insert(cache_key, entries.clone(), Instant::now());
+            crate::lock_unpoisoned(&self.cache).insert(
+                cache_key,
+                Arc::clone(&entries),
+                Instant::now(),
+            );
         }
         Ok((entries, false))
     }
@@ -167,9 +172,9 @@ impl BingProvider {
         let q_lower = query.keyword.trim().to_lowercase();
         let terms: Vec<&str> = q_lower.split_whitespace().collect();
         let items: Vec<WallpaperItem> = entries
-            .into_iter()
+            .iter()
             .filter(|entry| terms.is_empty() || matches_prepared_terms(&entry.search_text, &terms))
-            .map(|entry| entry.item)
+            .map(|entry| entry.item.clone())
             .collect();
 
         Ok(FeedPage {

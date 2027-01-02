@@ -59,7 +59,7 @@ pub struct BingArchiveProvider {
     net: NetRuntime,
     primary_base_url: String,
     fallback_base_url: Option<String>,
-    cache: Arc<Mutex<TtlCache<Vec<ArchiveEntry>>>>,
+    cache: Arc<Mutex<TtlCache<Arc<[ArchiveEntry]>>>>,
 }
 
 impl BingArchiveProvider {
@@ -154,7 +154,7 @@ impl BingArchiveProvider {
         &self,
         year: i32,
         month: u32,
-    ) -> Result<(Vec<ArchiveEntry>, bool), CoreError> {
+    ) -> Result<(Arc<[ArchiveEntry]>, bool), CoreError> {
         let month_key = format!("{year:04}-{month:02}");
         if let Some(cached) = crate::lock_unpoisoned(&self.cache).get(&month_key, Instant::now()) {
             return Ok((cached, true));
@@ -187,10 +187,15 @@ impl BingArchiveProvider {
             .filter(|entry| seen.insert(entry.item.key.clone()))
             .collect();
         // Ensure newest-first ordering inside each month even if upstream order changes.
-        entries.sort_by(|a, b| b.item.id.cmp(&a.item.id));
+        entries.sort_unstable_by(|a, b| b.item.id.cmp(&a.item.id));
+        let entries: Arc<[ArchiveEntry]> = entries.into();
 
         if !entries.is_empty() {
-            crate::lock_unpoisoned(&self.cache).insert(month_key, entries.clone(), Instant::now());
+            crate::lock_unpoisoned(&self.cache).insert(
+                month_key,
+                Arc::clone(&entries),
+                Instant::now(),
+            );
         }
         Ok((entries, false))
     }
@@ -205,9 +210,9 @@ impl BingArchiveProvider {
         let q_lower = query.keyword.trim().to_lowercase();
         let terms: Vec<&str> = q_lower.split_whitespace().collect();
         let items: Vec<WallpaperItem> = entries
-            .into_iter()
+            .iter()
             .filter(|entry| terms.is_empty() || matches_prepared_terms(&entry.search_text, &terms))
-            .map(|entry| entry.item)
+            .map(|entry| entry.item.clone())
             .collect();
         Ok(FeedPage {
             items,

@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use app_domain::aspect_label_for;
 use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::base::{Button as BaseButton, FocusTrapElement as _};
 use gpui_kit::component::spinner::Spinner;
@@ -8,8 +7,8 @@ use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, Context, Hsla, InteractiveElement as _, MouseButton, ObjectFit,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, div, img, px,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    TestSupportExt as _, div, img, px,
 };
 
 use crate::theme::{OverlayPalette, overlay_palette};
@@ -17,8 +16,7 @@ use crate::views::main_window::{MainWindow, PreviewState, ui_tooltip};
 use crate::views::primitives::{
     FONT_BODY_PX, FONT_CAPTION_PX, MOTION_MEDIA_FADE, MOTION_OVERLAY_ENTER, OverlayButtonProps,
     RADIUS_FULL_PX, RADIUS_LG_PX, RADIUS_MD_PX, RADIUS_SM_PX, external_link_button,
-    focus_ring_visible, numeric_text, overlay_icon_button, overlay_pill_button, provider_label,
-    rem_px, rem_scale, wallpaper_source_url,
+    focus_ring_visible, numeric_text, overlay_icon_button, overlay_pill_button, rem_px, rem_scale,
 };
 
 fn preview_badge_pill(label: &'static str, bg: Hsla, border: Hsla, fg: Hsla) -> gpui_kit::Div {
@@ -151,18 +149,6 @@ pub(crate) fn render_preview_overlay(
     let can_prev = total > 1 && index > 0;
     let can_next = total > 1 && index + 1 < total;
 
-    let provider_label = provider_label(&item.provider_id);
-    let aspect = aspect_label_for(item.width, item.height);
-    let badge = item.resolution_badge();
-    let mut meta = format!(
-        "{} · {badge} · {aspect} · {provider_label}",
-        item.dimensions_label()
-    );
-    if let Some(author) = &item.author_name {
-        meta.push_str(" · ");
-        meta.push_str(author);
-    }
-
     let mut title_row = div()
         .flex()
         .flex_row()
@@ -173,11 +159,11 @@ pub(crate) fn render_preview_overlay(
             div()
                 .id("preview-title")
                 .test_support()
-                .aria_label(item.title.clone())
+                .aria_label(preview.title.clone())
                 .text_size(rem_px(FONT_BODY_PX))
                 .text_color(overlay.text_bright)
                 .truncate()
-                .child(item.title.clone()),
+                .child(preview.title.clone()),
         );
     if is_current {
         title_row = title_row.child(preview_badge_pill(
@@ -299,7 +285,7 @@ pub(crate) fn render_preview_overlay(
                         .text_size(rem_px(FONT_CAPTION_PX))
                         .text_color(overlay.text_muted_dim)
                         .truncate()
-                        .child(meta),
+                        .child(preview.meta.clone()),
                 ),
         )
         .child(
@@ -364,11 +350,11 @@ pub(crate) fn render_preview_overlay(
                             .object_fit(ObjectFit::Contain),
                     )
                     .with_animation(
-                        SharedString::from(format!(
-                            "preview-img-fade-{}-{}",
-                            preview.request_id,
-                            u8::from(preview.resolved_original.is_some())
-                        )),
+                        if preview.resolved_original.is_some() {
+                            preview.fade_orig_id.clone()
+                        } else {
+                            preview.fade_thumb_id.clone()
+                        },
                         Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
                         |el, delta| el.opacity(0.5 + 0.5 * delta),
                     ),
@@ -444,7 +430,7 @@ pub(crate) fn render_preview_overlay(
     let item_for_download = Rc::clone(item);
     let item_for_fav = Rc::clone(item);
     let reveal_path = preview.resolved_original.clone();
-    let source_url = wallpaper_source_url(&item.page_url, item.author_url.as_deref());
+    let source_url = preview.source_url.as_deref();
 
     let mut action_bar = div()
         .id("preview-action-bar")

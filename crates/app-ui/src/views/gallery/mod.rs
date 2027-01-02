@@ -64,7 +64,7 @@ pub fn render_gallery(
     let img_h = (card_w / aspect).round();
 
     let tab = view.active_tab;
-    let items_rc = view.visible_items_rc();
+    let items_rc = view.visible_items_cached();
     if items_rc.is_empty() {
         if view.is_loading_initial(tab) && tab.is_feed() {
             return render_skeleton_grid(cols, img_h, card_gap, tokens);
@@ -76,7 +76,7 @@ pub fn render_gallery(
     let row_count = items_rc.len().div_ceil(cols);
     let has_more = view.has_more_for(tab);
     let is_loading_more = view.is_loading_more(tab);
-    let load_more_error_rc: Option<Rc<str>> = view.load_more_error(tab).map(Rc::from);
+    let load_more_error = view.load_more_error(tab);
     let show_footer = tab.is_feed() && tab != NavTab::Local;
     let total_rows = row_count + usize::from(show_footer);
     let total_item_count = items_rc.len();
@@ -162,7 +162,7 @@ pub fn render_gallery(
                             tab,
                             has_more,
                             is_loading_more,
-                            load_more_error: load_more_error_rc.as_deref(),
+                            load_more_error: load_more_error.as_deref(),
                             total_item_count,
                             bing_is_searching,
                             bing_next_ym,

@@ -294,14 +294,14 @@ impl Default for AppConfig {
 }
 
 fn trim_in_place(s: &mut String) {
-    let trimmed = s.trim();
-    if trimmed.len() == s.len() {
-        return;
+    let trimmed_end = s.trim_end().len();
+    if trimmed_end < s.len() {
+        s.truncate(trimmed_end);
     }
     let leading = s.len() - s.trim_start().len();
-    let trimmed_len = trimmed.len();
-    s.drain(..leading);
-    s.truncate(trimmed_len);
+    if leading > 0 {
+        s.drain(..leading);
+    }
 }
 
 fn is_trimmed(s: &str) -> bool {

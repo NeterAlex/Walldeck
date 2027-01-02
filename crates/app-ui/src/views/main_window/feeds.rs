@@ -41,7 +41,7 @@ impl MainWindow {
             purity: if cfg.wallhaven_api_key.trim().is_empty() {
                 "100".to_string()
             } else {
-                cfg.wallhaven_purity
+                cfg.wallhaven_purity.clone()
             },
             ..FeedQuery::default()
         };
@@ -98,12 +98,12 @@ impl MainWindow {
             _ => {}
         }
         query.api_key = match tab {
-            NavTab::Pexels => (!cfg.pexels_api_key.is_empty()).then_some(cfg.pexels_api_key),
+            NavTab::Pexels => (!cfg.pexels_api_key.is_empty()).then(|| cfg.pexels_api_key.clone()),
             NavTab::Unsplash => {
-                (!cfg.unsplash_access_key.is_empty()).then_some(cfg.unsplash_access_key)
+                (!cfg.unsplash_access_key.is_empty()).then(|| cfg.unsplash_access_key.clone())
             }
             NavTab::Wallhaven => {
-                (!cfg.wallhaven_api_key.is_empty()).then_some(cfg.wallhaven_api_key)
+                (!cfg.wallhaven_api_key.is_empty()).then(|| cfg.wallhaven_api_key.clone())
             }
             _ => None,
         };
@@ -231,7 +231,7 @@ impl MainWindow {
                         state.loading_more = false;
                         if append {
                             // Keep already loaded items intact and pause auto-retries until user retries.
-                            state.load_more_error = Some(err.user_message());
+                            state.load_more_error = Some(err.user_message().into());
                             state.auto_load_halted = true;
                         } else if is_active {
                             view.set_banner(
