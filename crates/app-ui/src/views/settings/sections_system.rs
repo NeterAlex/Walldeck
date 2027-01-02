@@ -200,7 +200,7 @@ pub(super) fn append_storage(
             "缩略图缓存上限",
             "超出上限时自动清理最早的缩略图",
             thumb_limit_mb,
-            &view.thumb_limit_slider,
+            &view.controls.thumb_limit_slider,
             tokens,
             cx,
         ));
@@ -211,7 +211,7 @@ pub(super) fn append_storage(
             "原图缓存上限",
             "自动保留当前壁纸与收藏图片",
             original_limit_mb,
-            &view.original_limit_slider,
+            &view.controls.original_limit_slider,
             tokens,
             cx,
         ));

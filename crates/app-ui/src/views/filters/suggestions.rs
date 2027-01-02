@@ -181,7 +181,7 @@ pub(crate) fn render_search_suggestions(
             .bottom_0()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.search_suggest_open = false;
-                this.main_focus.focus(window, cx);
+                this.focus.main.focus(window, cx);
                 cx.notify();
             }))
             .child(

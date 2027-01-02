@@ -100,7 +100,7 @@ impl MainWindow {
             .inset_0()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.archive_picker = None;
-                this.main_focus.focus(window, cx);
+                this.focus.main.focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -187,7 +187,7 @@ fn render_archive_grid(
                     let year = pick_year.unwrap_or(this.archive_year);
                     let month = pick_month.unwrap_or(this.archive_month);
                     this.set_archive_year_month(year, month, cx);
-                    this.main_focus.focus(window, cx);
+                    this.focus.main.focus(window, cx);
                 }))
                 .child(cell.text),
             tokens.ring,

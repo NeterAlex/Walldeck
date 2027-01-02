@@ -400,20 +400,49 @@ pub(crate) fn ui_tooltip_text(
     move |_, cx| cx.new(|_| TooltipLabel { text: text.clone() }).into()
 }
 
+struct ToastControllerState {
+    focus: FocusHandle,
+    items: gpui_kit::base::ToastManager<SharedString, toast::ToastItem>,
+    stack_state: gpui_kit::base::ToastStackState,
+    seq: u64,
+    clock_interval: Option<std::time::Duration>,
+    clock_task: Option<Task<()>>,
+}
+
+pub(crate) struct WindowFocusState {
+    pub(crate) main: FocusHandle,
+    pub(crate) preview: FocusHandle,
+    pub(crate) monitor_picker: FocusHandle,
+    pub(crate) filter: FocusHandle,
+    preview_previous: Option<FocusHandle>,
+    picker_previous: Option<FocusHandle>,
+    pub(super) pending_picker: bool,
+    pub(super) pending_restore_picker: bool,
+    pub(super) pending_restore_preview: bool,
+}
+
+pub(crate) struct WindowControls {
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) settings_search_input: Entity<InputState>,
+    pub(crate) wallhaven_key_input: Entity<InputState>,
+    pub(crate) pexels_key_input: Entity<InputState>,
+    pub(crate) unsplash_key_input: Entity<InputState>,
+    pub(crate) light_kw_input: Entity<InputState>,
+    pub(crate) dark_kw_input: Entity<InputState>,
+    pub(crate) local_folder_input: Entity<InputState>,
+    pub(crate) proxy_url_input: Entity<InputState>,
+    pub(crate) rotation_interval_select: Entity<SelectState<Vec<RotationIntervalOption>>>,
+    pub(crate) rotation_source_select: Entity<SelectState<Vec<RotationSourceOption>>>,
+    pub(crate) thumb_limit_slider: Entity<SliderState>,
+    pub(crate) original_limit_slider: Entity<SliderState>,
+}
+
 pub struct MainWindow {
     pub(crate) service: Arc<ApplicationService>,
     pub(crate) command_tx: Option<WakeSender<AppCommand>>,
     pub(crate) l1_cache: Entity<L1ImageCache>,
     pub(crate) preview_cache: Entity<L1ImageCache>,
-    pub(crate) main_focus: FocusHandle,
-    pub(crate) preview_focus: FocusHandle,
-    pub(crate) monitor_picker_focus: FocusHandle,
-    pub(crate) filter_focus: FocusHandle,
-    preview_previous_focus: Option<FocusHandle>,
-    picker_previous_focus: Option<FocusHandle>,
-    pub(super) pending_picker_focus: bool,
-    pub(super) pending_restore_picker_focus: bool,
-    pub(super) pending_restore_preview_focus: bool,
+    pub(crate) focus: WindowFocusState,
     scroll_handles: HashMap<NavTab, VirtualListScrollHandle>,
 
     pub(crate) active_tab: NavTab,
@@ -463,12 +492,7 @@ pub struct MainWindow {
     pub(crate) banner: Option<BannerMessage>,
     pub(super) banner_seq: u64,
     banner_enter_id: SharedString,
-    toast_focus: FocusHandle,
-    toasts: gpui_kit::base::ToastManager<SharedString, toast::ToastItem>,
-    toast_stack_state: gpui_kit::base::ToastStackState,
-    toast_seq: u64,
-    toast_clock_interval: Option<std::time::Duration>,
-    toast_clock_task: Option<Task<()>>,
+    toast: ToastControllerState,
     pub(crate) hovered_card_id: Option<SharedString>,
     pub(crate) open_card_menu: Option<(SharedString, Entity<gpui_kit::component::menu::PopupMenu>)>,
     card_menu_sub: Option<Subscription>,
@@ -478,20 +502,7 @@ pub struct MainWindow {
     pub(crate) monitor_picker_item: Option<Rc<WallpaperItem>>,
     pub(crate) cache_stats: CacheStats,
 
-    // Controls
-    pub(crate) search_input: Entity<InputState>,
-    pub(crate) settings_search_input: Entity<InputState>,
-    pub(crate) wallhaven_key_input: Entity<InputState>,
-    pub(crate) pexels_key_input: Entity<InputState>,
-    pub(crate) unsplash_key_input: Entity<InputState>,
-    pub(crate) light_kw_input: Entity<InputState>,
-    pub(crate) dark_kw_input: Entity<InputState>,
-    pub(crate) local_folder_input: Entity<InputState>,
-    pub(crate) proxy_url_input: Entity<InputState>,
-    pub(crate) rotation_interval_select: Entity<SelectState<Vec<RotationIntervalOption>>>,
-    pub(crate) rotation_source_select: Entity<SelectState<Vec<RotationSourceOption>>>,
-    pub(crate) thumb_limit_slider: Entity<SliderState>,
-    pub(crate) original_limit_slider: Entity<SliderState>,
+    pub(crate) controls: WindowControls,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -669,11 +680,17 @@ impl MainWindow {
                     }
                 }
                 InputEvent::PressEnter { .. } => {
-                    let kw = this.search_input.read(cx).value().trim().to_string();
+                    let kw = this
+                        .controls
+                        .search_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_string();
                     this.submit_search_term(kw, cx);
                 }
                 InputEvent::Change => {
-                    let val = this.search_input.read(cx).value().to_string();
+                    let val = this.controls.search_input.read(cx).value().to_string();
                     let prev = this
                         .search_terms
                         .get(&this.active_tab)
@@ -795,15 +812,17 @@ impl MainWindow {
             command_tx,
             l1_cache,
             preview_cache,
-            main_focus,
-            preview_focus,
-            monitor_picker_focus,
-            filter_focus,
-            preview_previous_focus: None,
-            picker_previous_focus: None,
-            pending_picker_focus: false,
-            pending_restore_picker_focus: false,
-            pending_restore_preview_focus: false,
+            focus: WindowFocusState {
+                main: main_focus,
+                preview: preview_focus,
+                monitor_picker: monitor_picker_focus,
+                filter: filter_focus,
+                preview_previous: None,
+                picker_previous: None,
+                pending_picker: false,
+                pending_restore_picker: false,
+                pending_restore_preview: false,
+            },
             scroll_handles: HashMap::new(),
             active_tab: NavTab::Bing,
             settings_category: SettingsCategory::Appearance,
@@ -852,12 +871,14 @@ impl MainWindow {
             banner: None,
             banner_seq: 0,
             banner_enter_id: SharedString::from("banner-enter-0"),
-            toast_focus,
-            toasts: toast::new_toast_manager(),
-            toast_stack_state: gpui_kit::base::ToastStackState::default(),
-            toast_seq: 0,
-            toast_clock_interval: None,
-            toast_clock_task: None,
+            toast: ToastControllerState {
+                focus: toast_focus,
+                items: toast::new_toast_manager(),
+                stack_state: gpui_kit::base::ToastStackState::default(),
+                seq: 0,
+                clock_interval: None,
+                clock_task: None,
+            },
             hovered_card_id: None,
             open_card_menu: None,
             card_menu_sub: None,
@@ -866,19 +887,21 @@ impl MainWindow {
             apply_seq: Arc::new(AtomicU64::new(0)),
             monitor_picker_item: None,
             cache_stats,
-            search_input,
-            settings_search_input,
-            wallhaven_key_input,
-            pexels_key_input,
-            unsplash_key_input,
-            light_kw_input,
-            dark_kw_input,
-            local_folder_input,
-            proxy_url_input,
-            rotation_interval_select,
-            rotation_source_select,
-            thumb_limit_slider,
-            original_limit_slider,
+            controls: WindowControls {
+                search_input,
+                settings_search_input,
+                wallhaven_key_input,
+                pexels_key_input,
+                unsplash_key_input,
+                light_kw_input,
+                dark_kw_input,
+                local_folder_input,
+                proxy_url_input,
+                rotation_interval_select,
+                rotation_source_select,
+                thumb_limit_slider,
+                original_limit_slider,
+            },
             _subscriptions: subs,
         };
 
@@ -942,7 +965,7 @@ impl Render for MainWindow {
             });
         }
         if let Some(pending) = self.pending_search_sync.take() {
-            let input = self.search_input.clone();
+            let input = self.controls.search_input.clone();
             let placeholder = self.active_tab.search_placeholder();
             window.defer(cx, move |window, cx| {
                 input.update(cx, |s, cx| {
@@ -953,22 +976,22 @@ impl Render for MainWindow {
                 });
             });
         }
-        if self.pending_picker_focus && self.monitor_picker_item.is_some() {
-            self.pending_picker_focus = false;
-            if self.picker_previous_focus.is_none() {
-                self.picker_previous_focus = window.focused(cx);
+        if self.focus.pending_picker && self.monitor_picker_item.is_some() {
+            self.focus.pending_picker = false;
+            if self.focus.picker_previous.is_none() {
+                self.focus.picker_previous = window.focused(cx);
             }
-            self.monitor_picker_focus.focus(window, cx);
+            self.focus.monitor_picker.focus(window, cx);
         }
-        if self.pending_restore_picker_focus {
-            self.pending_restore_picker_focus = false;
-            if let Some(prev) = self.picker_previous_focus.take() {
+        if self.focus.pending_restore_picker {
+            self.focus.pending_restore_picker = false;
+            if let Some(prev) = self.focus.picker_previous.take() {
                 prev.focus(window, cx);
             }
         }
-        if self.pending_restore_preview_focus {
-            self.pending_restore_preview_focus = false;
-            if let Some(prev) = self.preview_previous_focus.take() {
+        if self.focus.pending_restore_preview {
+            self.focus.pending_restore_preview = false;
+            if let Some(prev) = self.focus.preview_previous.take() {
                 prev.focus(window, cx);
             }
         }
@@ -1088,7 +1111,7 @@ impl Render for MainWindow {
             .text_color(fg)
             .flex()
             .flex_row()
-            .track_focus(&self.main_focus)
+            .track_focus(&self.focus.main)
             .key_context(MAIN_WINDOW_CONTEXT)
             .on_action(cx.listener(Self::on_action_dismiss_overlay))
             .on_action(cx.listener(Self::on_action_prev_preview))
@@ -1116,7 +1139,7 @@ impl Render for MainWindow {
             root = root.child(render_monitor_picker(
                 item,
                 monitors.as_deref().unwrap_or(&[]),
-                &self.monitor_picker_focus,
+                &self.focus.monitor_picker,
                 window,
                 cx,
             ));
@@ -1287,9 +1310,27 @@ mod tests {
 
         cx.update(|cx| {
             let v = view.read(cx);
-            assert!(v.wallhaven_key_input.read(cx).presentation().is_masked());
-            assert!(v.pexels_key_input.read(cx).presentation().is_masked());
-            assert!(v.unsplash_key_input.read(cx).presentation().is_masked());
+            assert!(
+                v.controls
+                    .wallhaven_key_input
+                    .read(cx)
+                    .presentation()
+                    .is_masked()
+            );
+            assert!(
+                v.controls
+                    .pexels_key_input
+                    .read(cx)
+                    .presentation()
+                    .is_masked()
+            );
+            assert!(
+                v.controls
+                    .unsplash_key_input
+                    .read(cx)
+                    .presentation()
+                    .is_masked()
+            );
         });
 
         let _ = std::fs::remove_dir_all(&root);
