@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.1](https://github.com/NeterAlex/Walldeck/compare/v0.10.0...v0.10.1) (2027-01-02)
+
+
+### 🐛 问题修复
+
+* Rust best-practices remediation, hot-path optimizations, and clippy guardrails ([#37](https://github.com/NeterAlex/Walldeck/issues/37)) ([6bab4de](https://github.com/NeterAlex/Walldeck/commit/6bab4def1fa5b8c930451b2eaa0fa57ca4d1b83b))
+
+
+### ♻️ 重构与架构
+
+* simplify and optimize workspace crates (phases 1-5) ([#36](https://github.com/NeterAlex/Walldeck/issues/36)) ([fd04a49](https://github.com/NeterAlex/Walldeck/commit/fd04a4906f551e8758d04a205b420c0a8938ddad))
+* split application.rs, decompose UI renders, and group MainWindow fields ([#39](https://github.com/NeterAlex/Walldeck/issues/39)) ([a396ede](https://github.com/NeterAlex/Walldeck/commit/a396ede74bf46c7971165705530ec28a5806cbae))
+
 ## [0.10.0](https://github.com/NeterAlex/Walldeck/compare/v0.9.0...v0.10.0) (2027-01-01)
 
 
