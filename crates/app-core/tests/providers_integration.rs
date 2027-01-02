@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,8 +16,20 @@ use image::{Rgb, RgbImage};
 
 struct MockServer {
     base_url: String,
+    addr: SocketAddr,
     hit_count: Arc<AtomicUsize>,
-    _handle: thread::JoinHandle<()>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 fn spawn_mock_server<F>(handler: F) -> MockServer
@@ -27,14 +39,19 @@ where
         + Sync
         + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let addr = listener.local_addr().expect("mock server local_addr");
     let hit_count = Arc::new(AtomicUsize::new(0));
     let hit_clone = hit_count.clone();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_clone = shutdown.clone();
     let handler = Arc::new(handler);
 
     let handle = thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            if shutdown_clone.load(Ordering::Acquire) {
+                break;
+            }
             let mut stream = stream;
             let mut buf = [0u8; 4096];
             let Ok(n) = stream.read(&mut buf) else {
@@ -60,19 +77,31 @@ where
 
     MockServer {
         base_url: format!("http://{addr}"),
+        addr,
         hit_count,
-        _handle: handle,
+        shutdown,
+        handle: Some(handle),
     }
 }
 
-fn temp_dir(label: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("walldeck_core_it_{label}_{nanos}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before UNIX_EPOCH")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("walldeck_core_it_{label}_{nanos}"));
+        std::fs::create_dir_all(&dir).expect("create integration test dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn direct_net() -> NetRuntime {
@@ -80,7 +109,7 @@ fn direct_net() -> NetRuntime {
         mode: ProxyMode::Direct,
         custom_url: String::new(),
     })
-    .unwrap()
+    .expect("spawn direct NetRuntime")
 }
 
 #[test]
@@ -136,8 +165,8 @@ fn bing_parses_uhd_caches_and_falls_back_to_1080p() {
 
     let second = net
         .block_on({
-            let p = provider.clone();
-            let q = query.clone();
+            let p = provider;
+            let q = query;
             async move { p.fetch_featured(&q).await }
         })
         .unwrap()
@@ -146,15 +175,14 @@ fn bing_parses_uhd_caches_and_falls_back_to_1080p() {
     assert_eq!(server.hit_count.load(Ordering::SeqCst), 1);
 
     // Verify L3 download fallback from 404 UHD -> 200 1080p.
-    let dir = temp_dir("bing_fb");
-    let cache = DiskCache::new(dir.join("thumbs"), dir.join("wallpapers"));
+    let dir = TestDir::new("bing_fb");
+    let cache = DiskCache::new(dir.0.join("thumbs"), dir.0.join("wallpapers"));
     let path = cache
         .ensure_original(&net, &first.items[0], 100 * 1024 * 1024, &HashSet::new())
         .unwrap();
     assert!(path.is_file());
     assert_eq!(std::fs::read(&path).unwrap(), jpg_bytes);
 
-    let _ = std::fs::remove_dir_all(&dir);
     net.shutdown();
 }
 
@@ -250,7 +278,7 @@ fn wallhaven_enforces_sfw_sends_byok_header_and_recovers_from_429() {
     };
     let _ = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.fetch_featured(&keyed_query).await }
         })
         .unwrap()
@@ -262,8 +290,8 @@ fn wallhaven_enforces_sfw_sends_byok_header_and_recovers_from_429() {
 
 #[test]
 fn local_provider_filters_by_header_dims_and_generates_l2_thumb() {
-    let dir = temp_dir("local");
-    let lib_dir = dir.join("library");
+    let dir = TestDir::new("local");
+    let lib_dir = dir.0.join("library");
     std::fs::create_dir_all(&lib_dir).unwrap();
 
     // Valid landscape 1920x1080.
@@ -294,14 +322,13 @@ fn local_provider_filters_by_header_dims_and_generates_l2_thumb() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].title, "mountain_4k");
 
-    let cache = DiskCache::new(dir.join("thumbs"), dir.join("wallpapers"));
+    let cache = DiskCache::new(dir.0.join("thumbs"), dir.0.join("wallpapers"));
     let thumb_path = cache
         .ensure_thumbnail(&net, &page.items[0], 10 * 1024 * 1024)
         .unwrap();
     let (tw, th) = image::image_dimensions(&thumb_path).unwrap();
     assert!(tw <= 640 && th > 0, "unexpected thumb size {tw}x{th}");
 
-    let _ = std::fs::remove_dir_all(&dir);
     net.shutdown();
 }
 
@@ -377,7 +404,7 @@ fn pexels_requires_byok_and_maps_attribution() {
     };
     let page = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.fetch_featured(&query).await }
         })
         .unwrap()
@@ -395,7 +422,7 @@ fn pexels_requires_byok_and_maps_attribution() {
 fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
     let dl_hits = Arc::new(AtomicUsize::new(0));
     let dl_hits_clone = dl_hits.clone();
-    let base_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let base_holder = Arc::new(OnceLock::<String>::new());
     let base_clone = base_holder.clone();
 
     let server = spawn_mock_server(move |path, raw, _hit| {
@@ -413,7 +440,7 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
                 br#"{"url":"ok"}"#.to_vec(),
             );
         }
-        let base = base_clone.lock().unwrap().clone();
+        let base = base_clone.get().map(String::as_str).unwrap_or("");
         let body = format!(
             r#"[{{
                 "id": "u1",
@@ -439,7 +466,7 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
         );
         ("200 OK", "application/json", "", body.into_bytes())
     });
-    *base_holder.lock().unwrap() = server.base_url.clone();
+    let _ = base_holder.set(server.base_url.clone());
 
     let net = direct_net();
     let provider =
@@ -479,7 +506,7 @@ fn unsplash_requires_byok_adds_utm_and_reports_download_event() {
 
     let dl_loc = item.download_location.clone().unwrap();
     net.block_on({
-        let p = provider.clone();
+        let p = provider;
         async move { p.trigger_download_event(&dl_loc, "un-key").await }
     })
     .unwrap()
@@ -567,7 +594,7 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
     };
     let page = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.fetch_featured(&query).await }
         })
         .unwrap()
@@ -590,8 +617,8 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
     assert_eq!(item.title, "scenery · sunset sky");
     assert_eq!(item.page_url, format!("{}/post/show/101", server.base_url));
 
-    let dir = temp_dir("konachan_thumb");
-    let cache = DiskCache::new(dir.join("thumbs"), dir.join("wallpapers"));
+    let dir = TestDir::new("konachan_thumb");
+    let cache = DiskCache::new(dir.0.join("thumbs"), dir.0.join("wallpapers"));
     let mut dl_item = item.clone();
     dl_item.thumb_url = format!("{}/sample/101.png", server.base_url);
     let thumb_path = cache
@@ -603,7 +630,6 @@ fn konachan_enforces_sfw_filters_dims_and_handles_429() {
         "large remote thumbnail must be downscaled to 640px"
     );
     assert!(th > 0 && th < 400);
-    let _ = std::fs::remove_dir_all(&dir);
 
     net.shutdown();
 }
@@ -638,7 +664,7 @@ fn bing_handles_multibyte_utf8_hsh_and_rejects_protocol_relative_urls() {
     let provider = BingProvider::with_base_url(net.clone(), &server.base_url, "zh-CN");
     let page = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.fetch_featured(&FeedQuery::default()).await }
         })
         .unwrap()
@@ -671,7 +697,7 @@ fn unsplash_rejects_cross_origin_download_location() {
         UnsplashProvider::with_base_url(net.clone(), &api_server.base_url, RetryPolicy::default());
     let res = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.trigger_download_event(&evil_url, "secret-un-key").await }
         })
         .unwrap();
@@ -725,7 +751,7 @@ fn wallhaven_sanitizes_invalid_purity_and_rejects_crlf_api_key() {
     };
     let page = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.fetch_featured(&bad_bits_query).await }
         })
         .unwrap()
@@ -820,7 +846,7 @@ fn bing_archive_falls_back_to_mirror_caches_and_filters_keywords() {
     };
     let p_min = net
         .block_on({
-            let p = provider.clone();
+            let p = provider;
             async move { p.fetch_featured(&q_min).await }
         })
         .unwrap()

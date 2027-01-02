@@ -34,5 +34,18 @@ pub use app_domain::AppError as CoreError;
 
 /// Acquires a mutex guard, recovering cleanly if a prior holder panicked.
 pub(crate) fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|err| err.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Acquires a read guard on an `RwLock`, recovering cleanly if a prior writer panicked.
+pub(crate) fn read_unpoisoned<T>(rw: &std::sync::RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    rw.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Acquires a write guard on an `RwLock`, recovering cleanly if a prior writer panicked.
+pub(crate) fn write_unpoisoned<T>(rw: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    rw.write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

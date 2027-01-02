@@ -58,6 +58,8 @@ pub fn render_gallery(
     let available_w =
         (f32::from(window.viewport_size().width) - sidebar_w - panel_margin - content_padding)
             .max(min_card_w);
+    // Quotient is positive and clamped to 1..=5 immediately afterward.
+    #[allow(clippy::cast_possible_truncation)]
     let cols = (((available_w + card_gap) / (min_card_w + card_gap)).floor() as usize).clamp(1, 5);
     let card_w = ((available_w - card_gap * (cols as f32 - 1.0)) / cols as f32).max(min_card_w);
     let aspect = view.target_card_aspect(monitors);

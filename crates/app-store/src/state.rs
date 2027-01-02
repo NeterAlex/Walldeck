@@ -90,7 +90,8 @@ mod tests {
 
     #[test]
     fn state_roundtrips_and_recovers_from_corruption() {
-        let path = crate::atomic::unique_temp_path("state").join("state.json");
+        let dir = crate::atomic::TestDir::reserved("state");
+        let path = dir.0.join("state.json");
         let repository = FileStateRepository::new(path.clone());
         let mut state = AppState::default();
         state.toggle_favorite(sample("1"));
@@ -102,13 +103,12 @@ mod tests {
         let recovered = repository.load();
         assert!(recovered.favorites.is_empty());
         assert!(path.with_file_name("state.json.bak").exists());
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn loads_legacy_state_without_phase2_optional_fields() {
-        let path = crate::atomic::unique_temp_path("state_legacy").join("state.json");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dir = crate::atomic::TestDir::new("state_legacy");
+        let path = dir.0.join("state.json");
         let legacy = r#"{
   "favorites": [{
     "key": "bing:old1",
@@ -127,19 +127,19 @@ mod tests {
   "history_cursor": 0
 }"#;
         fs::write(&path, legacy).unwrap();
-        let loaded = FileStateRepository::new(path.clone()).load();
+        let loaded = FileStateRepository::new(path).load();
         assert_eq!(loaded.favorites.len(), 1);
         assert_eq!(loaded.favorites[0].author_name, None);
         assert_eq!(loaded.favorites[0].author_url, None);
         assert_eq!(loaded.favorites[0].download_location, None);
         assert!(loaded.is_blacklisted("wallhaven:bad1"));
         assert_eq!(loaded.history_cursor, None);
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn read_only_degraded_blocks_save_and_recovers_after_valid_reload() {
-        let dir_as_file = crate::atomic::unique_temp_path("state_degraded").join("state.json");
+        let dir = crate::atomic::TestDir::reserved("state_degraded");
+        let dir_as_file = dir.0.join("state.json");
         fs::create_dir_all(&dir_as_file).unwrap();
         let repo = FileStateRepository::new(dir_as_file.clone());
         assert!(!repo.is_read_only_degraded());
@@ -157,8 +157,6 @@ mod tests {
         assert!(!repo.is_read_only_degraded());
         assert_eq!(recovered.favorites.len(), 1);
         assert!(repo.save(&recovered).is_ok());
-
-        let _ = fs::remove_dir_all(dir_as_file.parent().unwrap());
     }
 
     #[test]
@@ -171,7 +169,8 @@ mod tests {
 
     #[test]
     fn read_only_degraded_clears_after_corrupt_file_backup_recovery() {
-        let path = crate::atomic::unique_temp_path("state_degraded_corrupt").join("state.json");
+        let dir = crate::atomic::TestDir::reserved("state_degraded_corrupt");
+        let path = dir.0.join("state.json");
         fs::create_dir_all(&path).unwrap();
         let repo = FileStateRepository::new(path.clone());
         let _ = repo.load();
@@ -183,7 +182,5 @@ mod tests {
         assert!(recovered.favorites.is_empty());
         assert!(!repo.is_read_only_degraded());
         assert!(repo.save(&recovered).is_ok());
-
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

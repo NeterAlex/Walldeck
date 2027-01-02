@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use app_core::CacheStats;
 use app_domain::AppConfig;
@@ -420,11 +420,11 @@ impl MainWindow {
         true
     }
 
-    pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn remove_local_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
         if !self.update_local_folders(|folders| folders.retain(|folder| folder != path), cx) {
             return;
         }
-        if self.tab_filters.local_folder.as_ref() == Some(path) {
+        if self.tab_filters.local_folder.as_deref() == Some(path) {
             self.tab_filters.local_folder = None;
         }
         self.finish_local_folder_change(cx);
@@ -432,7 +432,9 @@ impl MainWindow {
             ToastKind::Info,
             format!("已移除本地目录：{}", path.display()),
             Some("local-folder"),
-            Some(super::toast::ToastUndo::RemoveFolder { path: path.clone() }),
+            Some(super::toast::ToastUndo::RemoveFolder {
+                path: path.to_path_buf(),
+            }),
             cx,
         );
         cx.notify();
@@ -637,7 +639,7 @@ impl MainWindow {
 
     pub(crate) fn notify_controller(&self, cmd: AppCommand) {
         if let Some(tx) = &self.command_tx {
-            tx.send(cmd);
+            let _ = tx.send(cmd);
         }
     }
 

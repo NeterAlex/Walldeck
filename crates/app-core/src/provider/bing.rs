@@ -1,17 +1,14 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, matches_prepared_terms};
-use crate::provider::{BoxFuture, WallpaperProvider};
+use crate::provider::{BING_ORIGIN, BoxFuture, DEFAULT_FEED_CACHE_TTL, WallpaperProvider};
 use crate::rate_limit::TtlCache;
-
-const DEFAULT_BING_BASE_URL: &str = "https://www.bing.com";
-const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 
 #[derive(Debug, Deserialize)]
 struct BingArchiveResponse {
@@ -77,7 +74,7 @@ pub struct BingProvider {
 
 impl BingProvider {
     pub fn new(net: NetRuntime) -> Self {
-        Self::with_base_url(net, DEFAULT_BING_BASE_URL, "zh-CN")
+        Self::with_base_url(net, BING_ORIGIN, "zh-CN")
     }
 
     pub fn with_base_url(
@@ -89,7 +86,7 @@ impl BingProvider {
             net,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             market: market.into(),
-            cache: Arc::new(Mutex::new(TtlCache::new(16, CACHE_TTL))),
+            cache: Arc::new(Mutex::new(TtlCache::new(16, DEFAULT_FEED_CACHE_TTL))),
         }
     }
 
@@ -146,7 +143,7 @@ impl BingProvider {
             crate::provider::encode_query_component(&self.market)
         );
         let resp: BingArchiveResponse = self.net.get_json(&url, None).await?;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(resp.images.len());
         let entries: Arc<[BingEntry]> = resp
             .images
             .into_iter()

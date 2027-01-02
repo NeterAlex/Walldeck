@@ -291,6 +291,7 @@ pub struct SidebarSummary {
     pub rotation_paused: bool,
 }
 
+#[must_use = "releasing the lock-screen guard immediately allows concurrent updates"]
 pub struct LockScreenBusyGuard(Arc<AtomicBool>);
 
 impl Drop for LockScreenBusyGuard {
@@ -1161,7 +1162,7 @@ impl ApplicationService {
             .iter()
             .find(|monitor| monitor.is_primary)
             .or(snap.monitors.first());
-        let mut query = primary.map(FeedQuery::for_monitor).unwrap_or_default();
+        let mut query = primary.map_or_else(FeedQuery::default, FeedQuery::for_monitor);
         query.sorting = cfg.wallhaven_sorting;
         query.konachan_sorting = cfg.konachan_sorting;
         query.purity = cfg.wallhaven_purity.clone();
@@ -1228,15 +1229,7 @@ impl ApplicationService {
             return Err(AppError::FullscreenBusy);
         }
 
-        let feed_source = match request.source {
-            RotationSource::Bing => Some(FeedSource::Bing),
-            RotationSource::Wallhaven => Some(FeedSource::Wallhaven),
-            RotationSource::Pexels => Some(FeedSource::Pexels),
-            RotationSource::Unsplash => Some(FeedSource::Unsplash),
-            RotationSource::Konachan => Some(FeedSource::Konachan),
-            RotationSource::Local => Some(FeedSource::Local),
-            RotationSource::Favorites => None,
-        };
+        let feed_source = request.source.feed_source();
         let candidates = match feed_source {
             Some(source) => self.fetch(source, &request.query)?.items,
             None => request.favorites,
@@ -1487,13 +1480,21 @@ mod tests {
         }
     }
 
-    fn temp_fixture(label: &str) -> (PathBuf, AppPaths, PathBuf) {
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_fixture(label: &str) -> (TestDir, AppPaths, PathBuf) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("walldeck_app_svc_{label}_{nanos}"));
-        let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
+        let root = TestDir(std::env::temp_dir().join(format!("walldeck_app_svc_{label}_{nanos}")));
+        let paths = AppPaths::from_roots(root.0.join("roaming"), root.0.join("local"));
         paths.ensure_dirs().unwrap();
         let img = paths.wallpapers_dir.join("sample.jpg");
         std::fs::write(&img, b"img").unwrap();
@@ -1570,7 +1571,7 @@ mod tests {
             &paths,
             config,
             state,
-            vec![sample_item("pexels", "p1", img.clone())],
+            vec![sample_item("pexels", "p1", img)],
         );
 
         let applied = service.rotate_once(Some(ThemeTone::Dark), false).unwrap();
@@ -1594,7 +1595,7 @@ mod tests {
         assert!(feeds.calls.lock().unwrap().is_empty());
         assert_eq!(service.snapshot().rotation_cursor, 1);
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1636,7 +1637,7 @@ mod tests {
             Err(AppError::EmptyFeed)
         ));
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1670,7 +1671,7 @@ mod tests {
             app_domain::ProxyMode::Direct
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1681,7 +1682,7 @@ mod tests {
         let entry_old = sample_item("bing", "old", missing_img.clone()).to_entry();
         let entry_new = sample_item("bing", "new", img.clone()).to_entry();
         state.record_applied(entry_old, missing_img.clone(), "全部屏幕", 100);
-        state.record_applied(entry_new, img.clone(), "全部屏幕", 200);
+        state.record_applied(entry_new, img, "全部屏幕", 200);
         let (service, _cfg_repo, state_repo, platform, _feeds) =
             build_service(&paths, AppConfig::default(), state, Vec::new());
 
@@ -1707,7 +1708,7 @@ mod tests {
         assert_eq!(service.snapshot().state.history_cursor, Some(1));
         assert_eq!(*state_repo.saves.lock().unwrap(), 1);
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1720,7 +1721,7 @@ mod tests {
             Vec::new(),
         );
 
-        let folder = root.join("custom_wallpapers");
+        let folder = root.0.join("custom_wallpapers");
         service
             .update_config_and_schedule(|cfg| {
                 cfg.wallhaven_api_key = "new-key".into();
@@ -1731,7 +1732,7 @@ mod tests {
         assert_eq!(*feeds.cleared.lock().unwrap(), 1);
         assert_eq!(*feeds.local_folders.lock().unwrap(), vec![vec![folder]]);
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1788,7 +1789,7 @@ mod tests {
         assert_eq!(entries_after_ok.len(), 1);
         assert_ne!(entries_after_ok[0], "lockscreen_old.png");
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1805,7 +1806,7 @@ mod tests {
         let current_item = sample_item("bing", "cur", img.clone());
         let mut current_entry = current_item.to_entry();
         current_entry.page_url = "https://example.com/cur".to_string();
-        state.record_applied(current_entry.clone(), img.clone(), "All", 100);
+        state.record_applied(current_entry, img.clone(), "All", 100);
         let lock_entry = sample_item("wallhaven", "lock", img.clone()).to_entry();
         state.record_lock_screen(lock_entry, img, 110);
         state.push_recent_search("sunset");
@@ -1859,6 +1860,6 @@ mod tests {
         assert!(!service.is_lock_screen_applying());
         assert!(service.try_acquire_lock_screen().is_some());
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 }

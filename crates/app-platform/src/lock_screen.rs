@@ -6,8 +6,8 @@
 
 use std::marker::PhantomData;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,9 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
         return Err(PlatformError::LockScreenPolicyBlocked);
     }
 
-    let _serial = LOCK_SCREEN_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = LOCK_SCREEN_SERIAL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let clean_path = absolute_clean_path(path)?;
 
     let disabled_spotlight = if is_lock_screen_spotlight_enabled() {

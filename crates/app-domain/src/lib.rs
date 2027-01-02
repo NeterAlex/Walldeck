@@ -253,7 +253,7 @@ impl ResolutionTier {
     pub fn min_dims(self, primary: Option<&MonitorInfo>) -> (u32, u32) {
         match self {
             Self::Any => (0, 0),
-            Self::MatchPrimary => primary.map(|m| (m.width, m.height)).unwrap_or((0, 0)),
+            Self::MatchPrimary => primary.map_or((0, 0), |m| (m.width, m.height)),
             Self::Qhd2k => (2560, 1440),
             Self::Uhd4k => (3840, 2160),
         }
@@ -581,8 +581,7 @@ pub fn now_epoch_secs() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 /// Returns the current UTC `(year, month)` (`month` in `1..=12`) without pulling a date crate.
@@ -591,6 +590,8 @@ pub fn current_year_month() -> (i32, u32) {
 }
 
 /// Converts a Unix timestamp in seconds to UTC `(year, month)` via Howard Hinnant's civil algorithm.
+// Values are bounded by civil calendar invariants (era, yoe < 400, month in 1..=12).
+#[allow(clippy::cast_possible_truncation)]
 fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
     let days = (secs / 86_400) as i64 + 719_468;
     let era = days.div_euclid(146_097);
@@ -606,40 +607,75 @@ fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
     (year, month)
 }
 
-pub fn aspect_label_for(width: u32, height: u32) -> &'static str {
-    if width == 0 || height == 0 {
-        return "16:9";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AspectClass {
+    Ratio32x9,
+    Ratio21x9,
+    Ratio16x9,
+    Ratio16x10,
+    Ratio3x2,
+    Ratio4x3,
+    Ratio9x16,
+    Custom,
+}
+
+impl AspectClass {
+    fn from_dims(width: u32, height: u32) -> Self {
+        if width == 0 || height == 0 {
+            return Self::Ratio16x9;
+        }
+        let ratio = f64::from(width) / f64::from(height);
+        if (ratio - 32.0 / 9.0).abs() < 0.25 {
+            Self::Ratio32x9
+        } else if (ratio - 21.0 / 9.0).abs() < 0.18 {
+            Self::Ratio21x9
+        } else if (ratio - 16.0 / 9.0).abs() < 0.08 {
+            Self::Ratio16x9
+        } else if (ratio - 16.0 / 10.0).abs() < 0.08 {
+            Self::Ratio16x10
+        } else if (ratio - 3.0 / 2.0).abs() < 0.08 {
+            Self::Ratio3x2
+        } else if (ratio - 4.0 / 3.0).abs() < 0.08 {
+            Self::Ratio4x3
+        } else if ratio < 0.9 {
+            Self::Ratio9x16
+        } else {
+            Self::Custom
+        }
     }
-    let ratio = width as f64 / height as f64;
-    if (ratio - 32.0 / 9.0).abs() < 0.25 {
-        "32:9"
-    } else if (ratio - 21.0 / 9.0).abs() < 0.18 {
-        "21:9"
-    } else if (ratio - 16.0 / 9.0).abs() < 0.08 {
-        "16:9"
-    } else if (ratio - 16.0 / 10.0).abs() < 0.08 {
-        "16:10"
-    } else if (ratio - 3.0 / 2.0).abs() < 0.08 {
-        "3:2"
-    } else if (ratio - 4.0 / 3.0).abs() < 0.08 {
-        "4:3"
-    } else if ratio < 0.9 {
-        "9:16"
-    } else {
-        "custom"
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ratio32x9 => "32:9",
+            Self::Ratio21x9 => "21:9",
+            Self::Ratio16x9 => "16:9",
+            Self::Ratio16x10 => "16:10",
+            Self::Ratio3x2 => "3:2",
+            Self::Ratio4x3 => "4:3",
+            Self::Ratio9x16 => "9:16",
+            Self::Custom => "custom",
+        }
+    }
+
+    fn wallhaven_ratio(self) -> &'static str {
+        match self {
+            Self::Ratio32x9 => "32x9",
+            Self::Ratio21x9 => "21x9",
+            Self::Ratio16x10 => "16x10",
+            Self::Ratio3x2 => "3x2",
+            Self::Ratio4x3 => "4x3",
+            Self::Ratio9x16 => "9x16",
+            Self::Ratio16x9 | Self::Custom => "16x9",
+        }
     }
 }
 
+pub fn aspect_label_for(width: u32, height: u32) -> &'static str {
+    AspectClass::from_dims(width, height).label()
+}
+
 pub fn wallhaven_ratio_for(width: u32, height: u32) -> &'static str {
-    match aspect_label_for(width, height) {
-        "32:9" => "32x9",
-        "21:9" => "21x9",
-        "16:10" => "16x10",
-        "3:2" => "3x2",
-        "4:3" => "4x3",
-        "9:16" => "9x16",
-        _ => "16x9",
-    }
+    AspectClass::from_dims(width, height).wallhaven_ratio()
 }
 
 pub fn resolution_badge_for(width: u32, height: u32) -> &'static str {

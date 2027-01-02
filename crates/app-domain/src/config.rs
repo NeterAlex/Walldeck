@@ -30,11 +30,11 @@ impl RotationInterval {
 
     pub fn as_duration(self) -> Duration {
         match self {
-            Self::Min15 => Duration::from_secs(15 * 60),
-            Self::Min30 => Duration::from_secs(30 * 60),
-            Self::Hour1 => Duration::from_secs(60 * 60),
-            Self::Hour4 => Duration::from_secs(4 * 60 * 60),
-            Self::Daily => Duration::from_secs(24 * 60 * 60),
+            Self::Min15 => Duration::from_mins(15),
+            Self::Min30 => Duration::from_mins(30),
+            Self::Hour1 => Duration::from_hours(1),
+            Self::Hour4 => Duration::from_hours(4),
+            Self::Daily => Duration::from_hours(24),
         }
     }
 
@@ -72,6 +72,18 @@ impl RotationSource {
         Self::Favorites,
         Self::Local,
     ];
+
+    pub fn feed_source(self) -> Option<crate::FeedSource> {
+        match self {
+            Self::Bing => Some(crate::FeedSource::Bing),
+            Self::Wallhaven => Some(crate::FeedSource::Wallhaven),
+            Self::Pexels => Some(crate::FeedSource::Pexels),
+            Self::Unsplash => Some(crate::FeedSource::Unsplash),
+            Self::Konachan => Some(crate::FeedSource::Konachan),
+            Self::Local => Some(crate::FeedSource::Local),
+            Self::Favorites => None,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {

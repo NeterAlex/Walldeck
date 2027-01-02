@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 struct QueueInner<T> {
@@ -19,7 +19,7 @@ pub struct WakeSender<T> {
 
 impl<T> Clone for WakeSender<T> {
     fn clone(&self) -> Self {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.sender_count = guard
             .sender_count
             .checked_add(1)
@@ -34,7 +34,7 @@ impl<T> Clone for WakeSender<T> {
 impl<T> Drop for WakeSender<T> {
     fn drop(&mut self) {
         let waker = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.sender_count = guard.sender_count.saturating_sub(1);
             if guard.sender_count == 0 {
                 guard.closed = true;
@@ -51,9 +51,10 @@ impl<T> Drop for WakeSender<T> {
 
 impl<T> WakeSender<T> {
     /// Enqueues `value` and returns `false` if the receiver has already been dropped.
+    #[must_use]
     pub fn send(&self, value: T) -> bool {
         let waker = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.closed {
                 return false;
             }
@@ -80,7 +81,7 @@ impl<T> WakeReceiver<T> {
 impl<T> Drop for WakeReceiver<T> {
     fn drop(&mut self) {
         let (items, waker) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.closed = true;
             (std::mem::take(&mut guard.items), guard.waker.take())
         };
@@ -96,7 +97,7 @@ pub struct RecvFuture<'a, T> {
 impl<T> Drop for RecvFuture<'_, T> {
     fn drop(&mut self) {
         let waker = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.waker.take()
         };
         drop(waker);
@@ -107,7 +108,7 @@ impl<T> Future for RecvFuture<'_, T> {
     type Output = Option<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(value) = guard.items.pop_front() {
             Poll::Ready(Some(value))
         } else if guard.closed {

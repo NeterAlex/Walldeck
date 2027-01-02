@@ -8,15 +8,14 @@ use serde::Deserialize;
 use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, matches_prepared_terms};
-use crate::provider::{BoxFuture, WallpaperProvider};
+use crate::provider::{BING_ORIGIN, BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
 
 const PRIMARY_ARCHIVE_BASE_URL: &str =
     "https://raw.githubusercontent.com/Zhu-junwei/bing-wallpaper-archive/master";
 const FALLBACK_ARCHIVE_BASE_URL: &str =
     "https://cdn.jsdelivr.net/gh/Zhu-junwei/bing-wallpaper-archive@master";
-const BING_ORIGIN: &str = "https://www.bing.com";
-const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const CACHE_TTL: Duration = Duration::from_mins(30);
 const CACHE_CAPACITY: usize = 12;
 
 /// Earliest month available in `Zhu-junwei/bing-wallpaper-archive`.
@@ -179,7 +178,7 @@ impl BingArchiveProvider {
             }
         };
 
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(resp.images.len());
         let mut entries: Vec<ArchiveEntry> = resp
             .images
             .into_iter()
@@ -250,12 +249,13 @@ pub fn shift_year_month(
     delta_months: i32,
     max_ym: (i32, u32),
 ) -> (i32, u32) {
+    let month_idx = i32::from(u8::try_from(month.clamp(1, 12)).unwrap_or(1)) - 1;
     let total = year
         .saturating_mul(12)
-        .saturating_add(month.clamp(1, 12) as i32 - 1)
+        .saturating_add(month_idx)
         .saturating_add(delta_months);
     let y = total.div_euclid(12);
-    let m = (total.rem_euclid(12) + 1) as u32;
+    let m = u32::try_from(total.rem_euclid(12) + 1).unwrap_or(1);
     clamp_year_month(y, m, max_ym)
 }
 

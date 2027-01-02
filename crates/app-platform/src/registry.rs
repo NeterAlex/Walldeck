@@ -148,9 +148,11 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
 }
 
 fn read_reg_dword_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name: PCWSTR) -> Option<u32> {
+    const DWORD_SIZE: u32 = 4;
+    const { assert!(size_of::<u32>() == DWORD_SIZE as usize) };
     let subkey_ptr = subkey.unwrap_or(PCWSTR::null());
     let mut data: u32 = 0;
-    let mut size: u32 = size_of::<u32>() as u32;
+    let mut size: u32 = DWORD_SIZE;
     let mut kind = REG_VALUE_TYPE::default();
     // SAFETY: Wide pointers are static NUL-terminated literals or null, and `data` matches `size` bytes.
     let status = unsafe {
@@ -164,7 +166,7 @@ fn read_reg_dword_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name: PCWST
             Some(&mut size),
         )
     };
-    (status.is_ok() && kind == REG_DWORD && size == size_of::<u32>() as u32).then_some(data)
+    (status.is_ok() && kind == REG_DWORD && size == DWORD_SIZE).then_some(data)
 }
 
 fn read_reg_dword(root: HKEY, subkey: PCWSTR, value_name: PCWSTR) -> Option<u32> {
@@ -187,7 +189,7 @@ fn read_reg_non_empty_sz_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name
     let subkey_ptr = subkey.unwrap_or(PCWSTR::null());
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
     let mut stack_buf = [0u16; 260];
-    let mut capacity = std::mem::size_of_val(&stack_buf) as u32;
+    let mut capacity = u32::try_from(std::mem::size_of_val(&stack_buf)).unwrap_or(u32::MAX);
     // SAFETY: Wide pointers are static NUL-terminated literals or null, and `stack_buf` provides `capacity` writable bytes.
     let status = unsafe {
         RegGetValueW(

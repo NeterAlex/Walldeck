@@ -65,16 +65,17 @@ mod tests {
 
     use super::*;
 
-    fn temp_path(label: &str) -> PathBuf {
-        crate::atomic::unique_temp_path(&format!("cfg_{label}")).join("config.toml")
+    fn temp_dir(label: &str) -> crate::atomic::TestDir {
+        crate::atomic::TestDir::reserved(&format!("cfg_{label}"))
     }
 
     #[test]
     fn roundtrips_and_sanitizes_config() {
-        let path = temp_path("roundtrip");
-        let repository = FileConfigRepository::new(path.clone());
+        let dir = temp_dir("roundtrip");
+        let path = dir.0.join("config.toml");
+        let repository = FileConfigRepository::new(path);
         let config = AppConfig {
-            thumb_cache_limit_mb: 99999,
+            thumb_cache_limit_mb: 99_999,
             original_cache_limit_mb: 1,
             rotation_interval: RotationInterval::Min30,
             proxy_mode: ProxyMode::Custom,
@@ -90,24 +91,22 @@ mod tests {
         assert_eq!(loaded.proxy_mode, ProxyMode::Custom);
         assert_eq!(loaded.custom_proxy_url, "http://127.0.0.1:7890");
         assert_eq!(loaded.wallhaven_purity, "100");
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn corrupted_config_backs_up_and_recovers_defaults() {
-        let path = temp_path("corrupt");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dir = crate::atomic::TestDir::new("cfg_corrupt");
+        let path = dir.0.join("config.toml");
         fs::write(&path, "not valid = [toml").unwrap();
         let loaded = FileConfigRepository::new(path.clone()).load();
         assert_eq!(loaded, AppConfig::default());
         assert!(path.with_file_name("config.toml.bak").exists());
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn loads_legacy_partial_config_with_defaults() {
-        let path = temp_path("legacy");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dir = crate::atomic::TestDir::new("cfg_legacy");
+        let path = dir.0.join("config.toml");
         let legacy = r#"
 rotation_enabled = false
 rotation_interval = "min30"
@@ -117,7 +116,7 @@ proxy_mode = "direct"
 wallhaven_sorting = "hot"
 "#;
         fs::write(&path, legacy).unwrap();
-        let loaded = FileConfigRepository::new(path.clone()).load();
+        let loaded = FileConfigRepository::new(path).load();
         assert!(!loaded.rotation_enabled);
         assert_eq!(loaded.rotation_interval, RotationInterval::Min30);
         assert_eq!(loaded.rotation_source, RotationSource::Wallhaven);
@@ -127,14 +126,14 @@ wallhaven_sorting = "hot"
         assert_eq!(loaded.theme_mode, ThemeMode::System);
         assert_eq!(loaded.backdrop_mode, WindowBackdropMode::None);
         assert_eq!(loaded.motion_mode, app_domain::MotionMode::System);
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn read_only_degraded_blocks_save_on_unreadable_config() {
         use app_domain::ConfigRepository as _;
 
-        let dir_as_file = temp_path("dir_as_config");
+        let dir = temp_dir("dir_as_config");
+        let dir_as_file = dir.0.join("config.toml");
         fs::create_dir_all(&dir_as_file).unwrap();
         let repo = FileConfigRepository::new(dir_as_file.clone());
         assert!(!repo.is_read_only_degraded());
@@ -157,7 +156,5 @@ wallhaven_sorting = "hot"
         assert!(!repo.is_read_only_degraded());
         assert_eq!(recovered.rotation_interval, RotationInterval::Min15);
         assert!(repo.save(&recovered).is_ok());
-
-        let _ = fs::remove_dir_all(dir_as_file.parent().unwrap());
     }
 }

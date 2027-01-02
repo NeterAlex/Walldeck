@@ -1,7 +1,5 @@
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use reqwest::header::AUTHORIZATION;
 use serde::Deserialize;
@@ -10,13 +8,13 @@ use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
 use crate::provider::{
-    BoxFuture, WallpaperProvider, effective_search_keyword, encode_query_component,
-    get_cached_feed, needs_search_endpoint, put_cached_feed, require_api_key, sensitive_header,
+    BoxFuture, DEFAULT_FEED_CACHE_TTL, WallpaperProvider, append_orientation_and_color,
+    effective_search_keyword, encode_query_component, get_cached_feed, needs_search_endpoint,
+    put_cached_feed, require_api_key, sensitive_header,
 };
 use crate::rate_limit::{RetryPolicy, TtlCache};
 
 const DEFAULT_PEXELS_BASE_URL: &str = "https://api.pexels.com";
-const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 
 #[derive(Debug, Deserialize)]
 struct PexelsResponse {
@@ -73,7 +71,7 @@ impl PexelsProvider {
         Self {
             net,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            cache: Arc::new(Mutex::new(TtlCache::new(16, CACHE_TTL))),
+            cache: Arc::new(Mutex::new(TtlCache::new(16, DEFAULT_FEED_CACHE_TTL))),
             retry_policy,
         }
     }
@@ -118,12 +116,7 @@ impl PexelsProvider {
                 encode_query_component(q),
                 query.page.max(1)
             );
-            if let Some(orientation) = query.orientation.api_param() {
-                let _ = write!(u, "&orientation={orientation}");
-            }
-            if let Some(color) = query.color {
-                let _ = write!(u, "&color={}", color.pexels_color());
-            }
+            append_orientation_and_color(&mut u, query, app_domain::ColorSwatch::pexels_color);
             u
         } else {
             format!(
@@ -134,7 +127,7 @@ impl PexelsProvider {
         };
 
         let resp = self.get_json_with_backoff(&url, api_key).await?;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(resp.photos.len());
         let items: Vec<WallpaperItem> = resp
             .photos
             .into_iter()

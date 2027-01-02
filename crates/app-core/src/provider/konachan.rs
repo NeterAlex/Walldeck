@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use app_domain::{KonachanSorting, OrientationFilter};
 use serde::Deserialize;
@@ -9,14 +9,17 @@ use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url, normalize_image_ext};
 use crate::provider::{
-    BoxFuture, WallpaperProvider, encode_query_component, get_cached_feed, put_cached_feed,
+    BoxFuture, DEFAULT_FEED_CACHE_TTL, WallpaperProvider, encode_query_component, get_cached_feed,
+    put_cached_feed,
 };
 use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache};
 
 const DEFAULT_KONACHAN_BASE_URL: &str = "https://konachan.net";
-const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 const PAGE_LIMIT: usize = 40;
 const MAX_USER_TAGS: usize = 2;
+const BLOCKED_TAG_PREFIXES: &[&str] = &[
+    "rating:", "order:", "width:", "height:", "status:", "is:", "held:", "deleted:",
+];
 
 #[derive(Debug, Deserialize)]
 struct KonachanPost {
@@ -65,14 +68,9 @@ fn sanitize_user_tags(keyword: &str) -> Vec<String> {
             let core = t.trim_start_matches(['-', '~']);
             !core.is_empty()
                 && t.bytes().all(|b| b.is_ascii_graphic())
-                && !has_prefix_ignore_ascii_case(core, "rating:")
-                && !has_prefix_ignore_ascii_case(core, "order:")
-                && !has_prefix_ignore_ascii_case(core, "width:")
-                && !has_prefix_ignore_ascii_case(core, "height:")
-                && !has_prefix_ignore_ascii_case(core, "status:")
-                && !has_prefix_ignore_ascii_case(core, "is:")
-                && !has_prefix_ignore_ascii_case(core, "held:")
-                && !has_prefix_ignore_ascii_case(core, "deleted:")
+                && !BLOCKED_TAG_PREFIXES
+                    .iter()
+                    .any(|prefix| has_prefix_ignore_ascii_case(core, prefix))
         })
         .take(MAX_USER_TAGS)
         .map(str::to_ascii_lowercase)
@@ -124,7 +122,7 @@ impl KonachanProvider {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             // Polite pacing: burst 2, refill 1 req/sec (60 req/min).
             bucket: Arc::new(Mutex::new(TokenBucket::new(2, 60, Instant::now()))),
-            cache: Arc::new(Mutex::new(TtlCache::new(32, CACHE_TTL))),
+            cache: Arc::new(Mutex::new(TtlCache::new(32, DEFAULT_FEED_CACHE_TTL))),
             retry_policy,
         }
     }
@@ -186,7 +184,7 @@ impl KonachanProvider {
         let url = self.build_posts_url(query);
         let posts = self.get_posts_with_backoff(&url).await?;
         let raw_len = posts.len();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(raw_len);
         let items: Vec<WallpaperItem> = posts
             .into_iter()
             .filter(|p| {

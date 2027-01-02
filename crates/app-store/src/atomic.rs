@@ -122,13 +122,36 @@ pub(crate) fn atomic_write_with(
 }
 
 #[cfg(test)]
+pub(crate) struct TestDir(pub(crate) PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub(crate) fn new(label: &str) -> Self {
+        let dir = unique_temp_path(label);
+        fs::create_dir_all(&dir).expect("create test temp dir");
+        Self(dir)
+    }
+
+    pub(crate) fn reserved(label: &str) -> Self {
+        Self(unique_temp_path(label))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn unique_temp_path(label: &str) -> PathBuf {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .expect("system clock before UNIX_EPOCH")
         .as_nanos();
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("walldeck_{label}_{nanos}_{seq}"))
@@ -234,16 +257,14 @@ pub(crate) fn backup_corrupted_file_checked(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn temp_dir(label: &str) -> std::path::PathBuf {
-        let dir = unique_temp_path(&format!("atomic_{label}"));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(label: &str) -> TestDir {
+        TestDir::new(&format!("atomic_{label}"))
     }
 
     #[test]
     fn atomic_write_creates_and_overwrites_cleanly() {
         let dir = temp_dir("overwrite");
-        let target = dir.join("config.toml");
+        let target = dir.0.join("config.toml");
 
         atomic_write(&target, b"first = 1\n").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "first = 1\n");
@@ -251,22 +272,20 @@ mod tests {
         atomic_write(&target, b"second = 2\n").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "second = 2\n");
 
-        let leftovers: Vec<_> = fs::read_dir(&dir)
+        let leftovers: Vec<_> = fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains(".tmp."))
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn backup_corrupted_file_preserves_existing_bak() {
         let dir = temp_dir("bak_collision");
-        let target = dir.join("config.toml");
-        let first_bak = dir.join("config.toml.bak");
+        let target = dir.0.join("config.toml");
+        let first_bak = dir.0.join("config.toml.bak");
         fs::write(&first_bak, b"original-bak").unwrap();
         fs::write(&target, b"second-corrupt").unwrap();
 
@@ -274,7 +293,7 @@ mod tests {
 
         assert!(!target.exists());
         assert_eq!(fs::read_to_string(&first_bak).unwrap(), "original-bak");
-        let extra_baks: Vec<_> = fs::read_dir(&dir)
+        let extra_baks: Vec<_> = fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -288,22 +307,20 @@ mod tests {
             "expected timestamped backup: {extra_baks:?}"
         );
         assert_eq!(
-            fs::read_to_string(dir.join(&extra_baks[0])).unwrap(),
+            fs::read_to_string(dir.0.join(&extra_baks[0])).unwrap(),
             "second-corrupt"
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn atomic_write_cleans_temp_file_on_rename_failure() {
         let dir = temp_dir("rename_fail");
-        let target_dir = dir.join("is_a_dir");
+        let target_dir = dir.0.join("is_a_dir");
         fs::create_dir_all(&target_dir).unwrap();
 
         assert!(atomic_write(&target_dir, b"data").is_err());
 
-        let leftovers: Vec<_> = fs::read_dir(&dir)
+        let leftovers: Vec<_> = fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -311,8 +328,6 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
         assert!(target_dir.is_dir());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -331,22 +346,22 @@ mod tests {
     fn open_unique_temp_file_skips_existing_candidate() {
         let dir = temp_dir("tmp_exists");
         let seq = AtomicU64::new(0);
-        let collided = dir.join(format!(".cfg.toml.tmp.{}.0", std::process::id()));
+        let collided = dir
+            .0
+            .join(format!(".cfg.toml.tmp.{}.0", std::process::id()));
         fs::write(&collided, b"occupied").unwrap();
 
-        let (file, tmp_path) = open_unique_temp_file(&dir, "cfg.toml", &seq).unwrap();
+        let (file, tmp_path) = open_unique_temp_file(&dir.0, "cfg.toml", &seq).unwrap();
         drop(file);
         assert_ne!(tmp_path, collided);
         assert_eq!(fs::read_to_string(&collided).unwrap(), "occupied");
         assert!(tmp_path.exists());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn backup_corrupted_file_handles_same_second_collisions() {
         let dir = temp_dir("bak_same_sec");
-        let target = dir.join("state.json");
+        let target = dir.0.join("state.json");
         fs::write(&target, b"bad-1").unwrap();
         assert!(backup_corrupted_file_checked(&target));
         fs::write(&target, b"bad-2").unwrap();
@@ -354,15 +369,13 @@ mod tests {
         fs::write(&target, b"bad-3").unwrap();
         assert!(backup_corrupted_file_checked(&target));
 
-        let mut contents: Vec<String> = fs::read_dir(&dir)
+        let mut contents: Vec<String> = fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| fs::read_to_string(e.path()).unwrap())
             .collect();
         contents.sort();
         assert_eq!(contents, vec!["bad-1", "bad-2", "bad-3"]);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -372,14 +385,12 @@ mod tests {
 
         let dir = temp_dir("bak_non_utf8");
         let raw_name = OsStr::from_bytes(b"bad-\xff.toml");
-        let target = dir.join(raw_name);
+        let target = dir.0.join(raw_name);
         fs::write(&target, b"corrupt").unwrap();
 
         assert!(backup_corrupted_file_checked(&target));
         assert!(!target.exists());
-        let expected = dir.join(OsStr::from_bytes(b"bad-\xff.toml.bak"));
+        let expected = dir.0.join(OsStr::from_bytes(b"bad-\xff.toml.bak"));
         assert_eq!(fs::read_to_string(&expected).unwrap(), "corrupt");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

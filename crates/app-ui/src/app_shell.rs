@@ -30,6 +30,7 @@ use crate::views::{BannerKind, BannerMessage, MainWindow};
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
 const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
 
+#[must_use = "dropping ResetFlagOnDrop immediately clears the busy flag"]
 struct ResetFlagOnDrop(Arc<AtomicBool>);
 
 impl Drop for ResetFlagOnDrop {

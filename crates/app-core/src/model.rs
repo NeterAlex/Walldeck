@@ -370,7 +370,7 @@ mod tests {
             assert_ne!(k_base, other.cache_key("wallhaven"));
         }
 
-        let mut delim = base.clone();
+        let mut delim = base;
         delim.keyword = "a|p=2".into();
         assert_ne!(k_base, delim.cache_key("wallhaven"));
     }

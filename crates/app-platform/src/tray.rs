@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{
@@ -165,13 +165,13 @@ impl TrayHandle {
 
     pub fn update_state(&self, new_state: TrayMenuState) {
         let (hotkeys_changed, tip_changed) = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let hk = guard.hotkeys_enabled != new_state.hotkeys_enabled;
             let tip = guard.tooltip != new_state.tooltip;
             *guard = new_state;
             (hk, tip)
         };
-        let alive_guard = self.alive.lock().unwrap_or_else(|e| e.into_inner());
+        let alive_guard = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
         if !*alive_guard {
             return;
         }
@@ -197,7 +197,7 @@ impl TrayHandle {
 impl Drop for TrayHandle {
     fn drop(&mut self) {
         let posted = {
-            let alive_guard = self.alive.lock().unwrap_or_else(|e| e.into_inner());
+            let alive_guard = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
             if *alive_guard {
                 let hwnd = hwnd_from_raw(self.hwnd_raw);
                 // SAFETY: `alive_guard` ensures `hwnd` teardown has not started yet;
@@ -282,7 +282,7 @@ fn sync_global_hotkeys(ctx: &TrayContext) {
     let want = ctx
         .state
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .hotkeys_enabled;
     if want == ctx.hotkeys_attempted.get() {
         return;
@@ -342,7 +342,7 @@ fn add_tray_icon(ctx: &TrayContext) {
     nid.uCallbackMessage = WM_TRAY_CALLBACK;
     nid.hIcon = ctx.icon.icon;
     {
-        let guard = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         copy_tip(&mut nid.szTip, &guard.tooltip);
     }
     // SAFETY: `nid` is fully initialized with accurate `cbSize`, valid `hwnd`, and NUL-terminated `szTip`.
@@ -372,7 +372,7 @@ fn update_tray_tip(ctx: &TrayContext) {
     let mut nid = base_notify_data(ctx.hwnd.get());
     nid.uFlags = NIF_TIP | NIF_SHOWTIP;
     {
-        let guard = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         copy_tip(&mut nid.szTip, &guard.tooltip);
     }
     // SAFETY: `nid` is initialized with accurate `cbSize` and NUL-terminated `szTip`.
@@ -405,7 +405,7 @@ enum MenuEntry {
 
 fn show_context_menu(ctx: &TrayContext) {
     let (paused, current_favorited, has_prev, has_current) = {
-        let s = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        let s = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         (s.paused, s.current_favorited, s.has_prev, s.has_current)
     };
     // SAFETY: Creates a popup menu owned by `hmenu_guard`.
@@ -536,7 +536,7 @@ fn show_context_menu(ctx: &TrayContext) {
         })
     });
     drop(hmenu_guard);
-    let is_alive = *ctx.alive.lock().unwrap_or_else(|e| e.into_inner());
+    let is_alive = *ctx.alive.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(ev) = event
         && is_alive
     {
@@ -641,7 +641,7 @@ unsafe extern "system" fn tray_wnd_proc(
             WM_TRAY_SHUTDOWN => {
                 // Drop `alive` lock before `DestroyWindow` synchronously dispatches `WM_DESTROY`.
                 {
-                    let mut alive = ctx.alive.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut alive = ctx.alive.lock().unwrap_or_else(PoisonError::into_inner);
                     *alive = false;
                 }
                 unregister_global_hotkeys(ctx);
@@ -656,7 +656,7 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             WM_DESTROY => {
                 {
-                    let mut alive = ctx.alive.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut alive = ctx.alive.lock().unwrap_or_else(PoisonError::into_inner);
                     *alive = false;
                 }
                 ctx.destroyed.set(true);
@@ -807,7 +807,7 @@ fn tray_thread_main(
     let ctx = unsafe { &*ctx_ptr };
     ctx.hwnd.set(hwnd);
     {
-        let mut alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
+        let mut alive_guard = alive.lock().unwrap_or_else(PoisonError::into_inner);
         *alive_guard = true;
     }
     add_tray_icon(ctx);
@@ -816,7 +816,7 @@ fn tray_thread_main(
     if init_tx.send(Ok(hwnd.0.addr().cast_signed())).is_err() {
         tracing::warn!("tray init receiver dropped before handshake completed; tearing down");
         {
-            let mut alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
+            let mut alive_guard = alive.lock().unwrap_or_else(PoisonError::into_inner);
             *alive_guard = false;
         }
         unregister_global_hotkeys(ctx);
@@ -856,7 +856,7 @@ fn tray_thread_main(
     }
 
     {
-        let mut alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
+        let mut alive_guard = alive.lock().unwrap_or_else(PoisonError::into_inner);
         *alive_guard = false;
     }
     unregister_global_hotkeys(ctx);

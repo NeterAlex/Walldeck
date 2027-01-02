@@ -17,7 +17,7 @@ const MAX_THUMB_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SANITIZED_KEY_LEN: usize = 64;
 const MAX_DECODE_DIM: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
-const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_mins(10);
 const REMOTE_THUMB_DOWNSCALE_THRESHOLD_BYTES: u64 = 180 * 1024;
 const THUMB_JPEG_QUALITY: u8 = 82;
 const LOCK_SCREEN_JPEG_QUALITY: u8 = 92;
@@ -532,6 +532,8 @@ pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
 
 fn write_thumbnail_image(img: image::DynamicImage, dest: &Path) -> Result<(), CoreError> {
     let thumb = if img.width() > MAX_THUMB_WIDTH {
+        // Since MAX_THUMB_WIDTH < img.width(), the scaled height is bounded by 1..=img.height().
+        #[allow(clippy::cast_possible_truncation)]
         let new_h = ((f64::from(img.height()))
             * (f64::from(MAX_THUMB_WIDTH) / f64::from(img.width())))
         .round()

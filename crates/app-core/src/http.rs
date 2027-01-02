@@ -247,15 +247,11 @@ impl NetRuntime {
     }
 
     pub fn client(&self) -> Client {
-        self.clients
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .general
-            .clone()
+        crate::read_unpoisoned(&self.clients).general.clone()
     }
 
     fn client_for(&self, has_auth_headers: bool) -> Client {
-        let guard = self.clients.read().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::read_unpoisoned(&self.clients);
         if has_auth_headers {
             guard.strict_auth.clone()
         } else {
@@ -272,7 +268,7 @@ impl NetRuntime {
     }
 
     pub fn install_prepared_proxy(&self, prepared: PreparedProxyClients, mode: ProxyMode) {
-        let mut guard = self.clients.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = crate::write_unpoisoned(&self.clients);
         *guard = prepared.0;
         tracing::info!(?mode, "reloaded HTTP client proxy settings");
     }

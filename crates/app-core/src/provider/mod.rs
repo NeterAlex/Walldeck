@@ -6,10 +6,11 @@ pub mod pexels;
 pub mod unsplash;
 pub mod wallhaven;
 
+use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{StatusCode, Url};
@@ -28,6 +29,9 @@ use crate::http::{NetRuntime, body_preview, origin_tuple};
 use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache, parse_retry_after_secs};
 use crate::{CoreError, DownloadSource, FeedPage, FeedQuery, WallpaperItem, lock_unpoisoned};
 use serde::de::DeserializeOwned;
+
+pub(crate) const BING_ORIGIN: &str = "https://www.bing.com";
+pub(crate) const DEFAULT_FEED_CACHE_TTL: Duration = Duration::from_mins(7);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -112,6 +116,19 @@ pub(crate) fn needs_search_endpoint(query: &FeedQuery, force_search: bool, has_k
         || query.orientation == app_domain::OrientationFilter::Portrait
 }
 
+pub(crate) fn append_orientation_and_color(
+    url: &mut String,
+    query: &FeedQuery,
+    color_param: impl FnOnce(app_domain::ColorSwatch) -> &'static str,
+) {
+    if let Some(orientation) = query.orientation.api_param() {
+        let _ = write!(url, "&orientation={orientation}");
+    }
+    if let Some(color) = query.color {
+        let _ = write!(url, "&color={}", color_param(color));
+    }
+}
+
 /// Checks both orientation and minimum-dimension constraints against `query`.
 pub(crate) fn matches_query_dims(query: &FeedQuery, width: u32, height: u32) -> bool {
     query.orientation.matches_dims(width, height)
@@ -145,8 +162,8 @@ fn encode_percent(input: &str, space_as_plus: bool) -> String {
             _ => {
                 out.push('%');
                 const HEX: &[u8; 16] = b"0123456789ABCDEF";
-                out.push(HEX[(byte >> 4) as usize] as char);
-                out.push(HEX[(byte & 0x0F) as usize] as char);
+                out.push(HEX[usize::from(byte >> 4)] as char);
+                out.push(HEX[usize::from(byte & 0x0F)] as char);
             }
         }
     }

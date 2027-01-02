@@ -642,6 +642,8 @@ impl MainWindow {
                                       cx: &mut Context<Self>| {
             cx.subscribe(slider, move |this, _, event: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = event {
+                    // Slider range is non-negative and clamped to min_mb..=max_mb immediately afterward.
+                    #[allow(clippy::cast_possible_truncation)]
                     let mb = (val.start().round() as u64).clamp(min_mb, max_mb);
                     assign(this, mb);
                     this.schedule_cache_limit_save(cx);

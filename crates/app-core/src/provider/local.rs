@@ -25,16 +25,12 @@ impl LocalFolderProvider {
     }
 
     pub fn set_folders(&self, folders: Vec<PathBuf>) {
-        let mut guard = self.folders.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = crate::write_unpoisoned(&self.folders);
         *guard = folders;
     }
 
     pub fn scan(&self, query: &FeedQuery) -> Vec<WallpaperItem> {
-        let folders = self
-            .folders
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let folders = crate::read_unpoisoned(&self.folders).clone();
         let scoped: Vec<PathBuf> = match &query.local_folder {
             Some(selected) if folders.iter().any(|f| f == selected) => vec![selected.clone()],
             Some(_) => Vec::new(),
@@ -249,15 +245,23 @@ mod tests {
             .unwrap();
     }
 
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn scan_sorts_filters_by_folder_and_respects_max_depth() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("walldeck_local_test_{nanos}"));
-        let dir_a = root.join("alpha");
-        let dir_b = root.join("beta");
+        let root = TestDir(std::env::temp_dir().join(format!("walldeck_local_test_{nanos}")));
+        let dir_a = root.0.join("alpha");
+        let dir_b = root.0.join("beta");
         fs::create_dir_all(&dir_a).unwrap();
         fs::create_dir_all(&dir_b).unwrap();
 
@@ -297,9 +301,9 @@ mod tests {
         let res_names: Vec<_> = by_res.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(res_names, vec!["b_large", "c_mid", "a_small"]);
 
-        let provider = LocalFolderProvider::new(vec![dir_a.clone(), dir_b.clone()]);
+        let provider = LocalFolderProvider::new(vec![dir_a, dir_b.clone()]);
         let scoped_query = FeedQuery {
-            local_folder: Some(dir_b.clone()),
+            local_folder: Some(dir_b),
             local_sort: LocalSortMode::Newest,
             ..FeedQuery::default()
         };
@@ -308,11 +312,9 @@ mod tests {
         assert_eq!(scoped[0].title, "c_mid");
 
         let unknown_query = FeedQuery {
-            local_folder: Some(root.join("unconfigured")),
+            local_folder: Some(root.0.join("unconfigured")),
             ..FeedQuery::default()
         };
         assert!(provider.scan(&unknown_query).is_empty());
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

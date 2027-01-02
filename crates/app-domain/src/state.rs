@@ -333,8 +333,8 @@ mod tests {
         assert!(!state.can_step_prev());
         assert!(state.step_next().is_none());
 
-        state.record_applied(b.clone(), PathBuf::from("b.jpg"), "all", 30);
-        state.record_applied(a.clone(), PathBuf::from("a.jpg"), "all", 40);
+        state.record_applied(b, PathBuf::from("b.jpg"), "all", 30);
+        state.record_applied(a, PathBuf::from("a.jpg"), "all", 40);
         // Non-consecutive duplicate A -> B -> A must remain 3 entries.
         assert_eq!(state.history.len(), 3);
         assert_eq!(state.prev_history_index(), Some(1));

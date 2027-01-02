@@ -44,6 +44,8 @@ pub fn mean_luminance_from_file(path: &Path) -> Option<f32> {
     if count == 0 {
         None
     } else {
+        // Mean normalized Rec. 709 luminance is in 0.0..=1.0; f32 precision is sufficient.
+        #[allow(clippy::cast_possible_truncation)]
         Some((sum / count as f64) as f32)
     }
 }
@@ -70,8 +72,8 @@ pub fn pick_candidate_for_tone<'a>(
     let start = cursor_seed % count;
     let probe_count = count.min(MAX_TONE_PROBES);
     let pool = || {
-        candidates.iter().filter(|i| {
-            !blacklist.contains(&i.key) && (!exclude_current || current_key != Some(i.key.as_str()))
+        candidates.iter().filter(|item| {
+            crate::scheduler::is_candidate_eligible(item, blacklist, exclude_current, current_key)
         })
     };
     let mut fallback = None;
@@ -92,17 +94,25 @@ mod tests {
     use image::{Rgb, RgbImage};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    struct TestDir(std::path::PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn classifies_bright_and_dark_images() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("walldeck_lum_{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir(std::env::temp_dir().join(format!("walldeck_lum_{nanos}")));
+        std::fs::create_dir_all(&dir.0).unwrap();
 
-        let bright = dir.join("bright.png");
-        let dark = dir.join("dark.png");
+        let bright = dir.0.join("bright.png");
+        let dark = dir.0.join("dark.png");
         RgbImage::from_pixel(64, 36, Rgb([235, 240, 248]))
             .save(&bright)
             .unwrap();
@@ -116,8 +126,6 @@ mod tests {
         assert!(!luminance_matches_tone(l_bright, ThemeTone::Dark));
         assert!(luminance_matches_tone(l_dark, ThemeTone::Dark));
         assert!(!luminance_matches_tone(l_dark, ThemeTone::Light));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
