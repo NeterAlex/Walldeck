@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_domain::AppError;
 
-use crate::atomic::{atomic_write_with, backup_corrupted_file};
+use crate::atomic::{atomic_write_with, backup_corrupted_file_checked};
 
 /// Shared file persistence core handling read-only degradation, recovery, and corrupted backups.
 #[derive(Debug, Clone)]
@@ -54,7 +54,9 @@ impl AtomicFileStore {
                         %error,
                         "invalid file; backing up and using defaults"
                     );
-                    backup_corrupted_file(&self.path);
+                    if backup_corrupted_file_checked(&self.path) {
+                        self.read_only_degraded.store(false, Ordering::Release);
+                    }
                     T::default()
                 }
             },

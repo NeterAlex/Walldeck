@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle, ThreadId};
@@ -22,6 +22,7 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const MAX_TRACKING_BYTES: u64 = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INITIAL_BODY_CAPACITY: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 10;
 const DOWNLOAD_CHANNEL_DEPTH: usize = 8;
 const USER_AGENT: &str = concat!(
@@ -31,6 +32,38 @@ const USER_AGENT: &str = concat!(
 );
 static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Removes a newly created temp file on drop unless explicitly disarmed after rename.
+pub(crate) struct TempFileGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TempFileGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn initial_body_capacity(content_len: Option<u64>, max_bytes: u64) -> usize {
+    let bounded = content_len
+        .unwrap_or(0)
+        .min(max_bytes)
+        .min(MAX_INITIAL_BODY_CAPACITY as u64);
+    usize::try_from(bounded).unwrap_or(MAX_INITIAL_BODY_CAPACITY)
+}
+
 fn validate_proxy_url(raw: &str) -> Result<Url, CoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -38,10 +71,22 @@ fn validate_proxy_url(raw: &str) -> Result<Url, CoreError> {
             "自定义代理地址不能为空".to_string(),
         ));
     }
+    if trimmed.chars().any(char::is_control) {
+        return Err(CoreError::InvalidProxy(
+            "自定义代理地址不能包含控制字符".to_string(),
+        ));
+    }
     let parsed = Url::parse(trimmed)
         .map_err(|e| CoreError::InvalidProxy(format!("无法解析代理地址：{e}")))?;
     match parsed.scheme() {
-        "http" | "https" | "socks5" | "socks5h" => Ok(parsed),
+        "http" | "https" | "socks5" | "socks5h" => {
+            if parsed.host_str().is_none_or(str::is_empty) {
+                return Err(CoreError::InvalidProxy(
+                    "自定义代理地址缺少主机名".to_string(),
+                ));
+            }
+            Ok(parsed)
+        }
         scheme => Err(CoreError::InvalidProxy(format!(
             "不支持的代理协议：{scheme}（仅支持 http/https/socks5/socks5h）"
         ))),
@@ -304,8 +349,7 @@ impl NetRuntime {
         } else {
             HeaderMap::new()
         };
-        let mut body =
-            Vec::with_capacity(content_len.filter(|&len| len <= max_bytes).unwrap_or(0) as usize);
+        let mut body = Vec::with_capacity(initial_body_capacity(content_len, max_bytes));
         while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
             let next_len = (body.len() as u64).saturating_add(chunk.len() as u64);
             if next_len > max_bytes {
@@ -383,19 +427,18 @@ impl NetRuntime {
         let should_commit = Arc::new(AtomicBool::new(false));
         let commit_for_writer = should_commit.clone();
 
-        let writer_handle = self.handle.spawn_blocking(move || {
-            let res = (|| -> Result<u64, CoreError> {
+        let writer_handle = self
+            .handle
+            .spawn_blocking(move || -> Result<u64, CoreError> {
                 fs::create_dir_all(&parent)?;
                 let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+                let mut tmp_guard = TempFileGuard::new(tmp.clone());
                 let mut writer = BufWriter::new(file);
                 let mut written = 0u64;
                 let mut head = [0u8; 12];
                 let mut head_len = 0usize;
-                fn as_slice<T: AsRef<[u8]>>(chunk: &T) -> &[u8] {
-                    chunk.as_ref()
-                }
                 while let Some(chunk) = chunk_rx.blocking_recv() {
-                    let bytes = as_slice(&chunk);
+                    let bytes = AsRef::<[u8]>::as_ref(&chunk);
                     if verify_magic && head_len < head.len() {
                         let copy_n = (head.len() - head_len).min(bytes.len());
                         head[head_len..head_len + copy_n].copy_from_slice(&bytes[..copy_n]);
@@ -416,19 +459,14 @@ impl NetRuntime {
                         "downloaded wallpaper is not a supported image".into(),
                     ));
                 }
-                writer.flush()?;
                 writer
                     .into_inner()
                     .map_err(std::io::Error::from)?
                     .sync_all()?;
                 fs::rename(&tmp, &dest_path)?;
+                tmp_guard.disarm();
                 Ok(written)
-            })();
-            if res.is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-            res
-        });
+            });
 
         let mut received = 0u64;
         let mut send_failed = false;
@@ -469,9 +507,10 @@ fn map_reqwest_err(err: reqwest::Error) -> CoreError {
     if err.is_timeout() {
         CoreError::Network("请求超时，请检查网络或代理设置".to_string())
     } else if err.is_connect() {
+        let err = err.without_url();
         CoreError::Network(format!("无法连接服务器或代理：{err}"))
     } else {
-        CoreError::Network(err.to_string())
+        CoreError::Network(err.without_url().to_string())
     }
 }
 
@@ -501,6 +540,58 @@ mod tests {
             custom_url: String::new(),
         };
         assert!(build_reqwest_client(&direct, Duration::from_secs(5)).is_ok());
+
+        for bad_url in [
+            "http://127.0.0.1:7890\r\nX-Injected: 1",
+            "socks5://",
+            "http://:7890",
+        ] {
+            let bad = ProxyConfig {
+                mode: ProxyMode::Custom,
+                custom_url: bad_url.to_string(),
+            };
+            assert!(
+                matches!(
+                    build_reqwest_client(&bad, Duration::from_secs(5)),
+                    Err(CoreError::InvalidProxy(_))
+                ),
+                "expected InvalidProxy for {bad_url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn initial_body_capacity_caps_untrusted_content_length() {
+        assert_eq!(initial_body_capacity(None, MAX_JSON_BYTES), 0);
+        assert_eq!(initial_body_capacity(Some(1024), MAX_JSON_BYTES), 1024);
+        assert_eq!(
+            initial_body_capacity(Some(500 * 1024 * 1024), 600 * 1024 * 1024),
+            MAX_INITIAL_BODY_CAPACITY
+        );
+        assert_eq!(initial_body_capacity(Some(2048), 512), 512);
+    }
+
+    #[test]
+    fn map_reqwest_err_strips_url_credentials() {
+        let net = NetRuntime::spawn(&ProxyConfig {
+            mode: ProxyMode::Direct,
+            custom_url: String::new(),
+        })
+        .unwrap();
+        let res = net
+            .block_on(async move {
+                reqwest::Client::new()
+                    .get("http://alice:s3cr3t@127.0.0.1:1/private?q=secret")
+                    .send()
+                    .await
+                    .map_err(map_reqwest_err)
+            })
+            .unwrap();
+        net.shutdown();
+        let err_msg = res.unwrap_err().to_string();
+        assert!(!err_msg.contains("alice"), "leaked username: {err_msg}");
+        assert!(!err_msg.contains("s3cr3t"), "leaked password: {err_msg}");
+        assert!(!err_msg.contains("secret"), "leaked query: {err_msg}");
     }
 
     #[test]

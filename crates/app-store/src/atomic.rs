@@ -1,17 +1,69 @@
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::StoreError;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_TMP_ATTEMPTS: usize = 16;
+const MAX_BACKUP_SEQ: usize = 64;
 
 /// Atomically writes `bytes` to `path` by writing to a unique sibling temp file,
 /// syncing it to disk, and renaming it over the target path.
 #[cfg(test)]
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    use std::io::Write as _;
     atomic_write_with(path, |writer| writer.write_all(bytes))
+}
+
+fn resolve_parent_dir(path: &Path) -> Option<&Path> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Some(parent),
+        Some(_) => Some(Path::new(".")),
+        None => None,
+    }
+}
+
+fn open_unique_temp_file(
+    parent: &Path,
+    file_name: &str,
+    seq_counter: &AtomicU64,
+) -> Result<(File, PathBuf), StoreError> {
+    let mut created_dir = false;
+    for _ in 0..MAX_TMP_ATTEMPTS {
+        let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => return Ok((file, tmp_path)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == ErrorKind::NotFound && !created_dir => {
+                fs::create_dir_all(parent).map_err(|source| StoreError::Io {
+                    path: parent.display().to_string(),
+                    source,
+                })?;
+                created_dir = true;
+            }
+            Err(source) => {
+                return Err(StoreError::Io {
+                    path: tmp_path.display().to_string(),
+                    source,
+                });
+            }
+        }
+    }
+    Err(StoreError::Io {
+        path: parent.display().to_string(),
+        source: std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "exhausted unique temp file candidates",
+        ),
+    })
 }
 
 /// Atomically writes content produced by `write_fn` to `path` via a unique sibling temp file.
@@ -19,35 +71,24 @@ pub(crate) fn atomic_write_with(
     path: &Path,
     write_fn: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> Result<(), StoreError> {
-    let parent = path.parent().ok_or_else(|| StoreError::Io {
+    let parent = resolve_parent_dir(path).ok_or_else(|| StoreError::Io {
         path: path.display().to_string(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent dir"),
+        source: std::io::Error::new(ErrorKind::InvalidInput, "path has no parent dir"),
     })?;
 
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
+    let file_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("file"));
+    let (file, tmp_path) = open_unique_temp_file(parent, &file_name, &TMP_SEQ)?;
 
     let map_tmp_err = |source| StoreError::Io {
         path: tmp_path.display().to_string(),
         source,
     };
     let write_res = (|| -> Result<(), StoreError> {
-        let file = match File::create(&tmp_path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir_all(parent).map_err(|source| StoreError::Io {
-                    path: parent.display().to_string(),
-                    source,
-                })?;
-                File::create(&tmp_path).map_err(map_tmp_err)?
-            }
-            Err(source) => return Err(map_tmp_err(source)),
-        };
         let mut writer = BufWriter::new(file);
         write_fn(&mut writer).map_err(map_tmp_err)?;
-        writer.flush().map_err(map_tmp_err)?;
         writer
             .into_inner()
             .map_err(|err| map_tmp_err(err.into_error()))?
@@ -65,9 +106,7 @@ pub(crate) fn atomic_write_with(
     loop {
         match fs::rename(&tmp_path, path) {
             Ok(()) => return Ok(()),
-            Err(source)
-                if attempt < 2 && matches!(source.kind(), std::io::ErrorKind::PermissionDenied) =>
-            {
+            Err(source) if attempt < 2 && source.kind() == ErrorKind::PermissionDenied => {
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
             }
@@ -83,7 +122,7 @@ pub(crate) fn atomic_write_with(
 }
 
 #[cfg(test)]
-pub(crate) fn unique_temp_path(label: &str) -> std::path::PathBuf {
+pub(crate) fn unique_temp_path(label: &str) -> PathBuf {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -95,33 +134,100 @@ pub(crate) fn unique_temp_path(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("walldeck_{label}_{nanos}_{seq}"))
 }
 
-/// Copies a corrupted file aside as `<filename>.bak` (or `<filename>.<epoch>.bak`
-/// if a `.bak` already exists) so previous corrupted backups are never lost.
-pub fn backup_corrupted_file(path: &Path) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let default_backup = parent.join(format!("{file_name}.bak"));
-    let backup = if default_backup.exists() {
-        parent.join(format!("{file_name}.{}.bak", app_domain::now_epoch_secs()))
+fn backup_candidate_path(parent: &Path, file_name: &OsStr, epoch: u64, seq: usize) -> PathBuf {
+    let mut name = OsString::from(file_name);
+    if seq == 0 {
+        name.push(".bak");
+    } else if seq == 1 {
+        name.push(format!(".{epoch}.bak"));
     } else {
-        default_backup
-    };
-    if let Err(err) = fs::rename(path, &backup) {
-        tracing::warn!(
-            path = %path.display(),
-            backup = %backup.display(),
-            error = %err,
-            "failed to back up corrupted file"
-        );
-    } else {
-        tracing::warn!(
-            path = %path.display(),
-            backup = %backup.display(),
-            "backed up corrupted file and reset to defaults"
-        );
+        name.push(format!(".{epoch}.{}.bak", seq - 1));
     }
+    parent.join(name)
+}
+
+/// Moves a corrupted file aside as `<filename>.bak` (or `<filename>.<epoch>[.<seq>].bak`
+/// if a backup already exists) without overwriting previous backups or losing non-UTF-8 names.
+/// Returns `true` when the corrupted file was moved aside successfully.
+pub(crate) fn backup_corrupted_file_checked(path: &Path) -> bool {
+    let Some(parent) = resolve_parent_dir(path) else {
+        return false;
+    };
+    let file_name = path.file_name().unwrap_or_else(|| OsStr::new("file"));
+    let epoch = app_domain::now_epoch_secs();
+
+    for seq in 0..=MAX_BACKUP_SEQ {
+        let backup = backup_candidate_path(parent, file_name, epoch, seq);
+        match fs::hard_link(path, &backup) {
+            Ok(()) => {
+                if let Err(err) = fs::remove_file(path) {
+                    tracing::warn!(
+                        path = %path.display(),
+                        backup = %backup.display(),
+                        error = %err,
+                        "linked corrupted backup but failed to remove original file"
+                    );
+                    return false;
+                }
+                tracing::warn!(
+                    path = %path.display(),
+                    backup = %backup.display(),
+                    "backed up corrupted file and reset to defaults"
+                );
+                return true;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == ErrorKind::Unsupported => {
+                match fs::symlink_metadata(&backup) {
+                    Ok(_) => continue,
+                    Err(meta_err) if meta_err.kind() == ErrorKind::NotFound => {
+                        return match fs::rename(path, &backup) {
+                            Ok(()) => {
+                                tracing::warn!(
+                                    path = %path.display(),
+                                    backup = %backup.display(),
+                                    "backed up corrupted file and reset to defaults"
+                                );
+                                true
+                            }
+                            Err(ren_err) => {
+                                tracing::warn!(
+                                    path = %path.display(),
+                                    backup = %backup.display(),
+                                    error = %ren_err,
+                                    "failed to back up corrupted file"
+                                );
+                                false
+                            }
+                        };
+                    }
+                    Err(meta_err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            backup = %backup.display(),
+                            error = %meta_err,
+                            "failed to inspect backup candidate path"
+                        );
+                        return false;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    backup = %backup.display(),
+                    error = %err,
+                    "failed to back up corrupted file"
+                );
+                return false;
+            }
+        }
+    }
+    tracing::warn!(
+        path = %path.display(),
+        "exhausted backup candidate names for corrupted file"
+    );
+    false
 }
 
 #[cfg(test)]
@@ -164,7 +270,7 @@ mod tests {
         fs::write(&first_bak, b"original-bak").unwrap();
         fs::write(&target, b"second-corrupt").unwrap();
 
-        backup_corrupted_file(&target);
+        assert!(backup_corrupted_file_checked(&target));
 
         assert!(!target.exists());
         assert_eq!(fs::read_to_string(&first_bak).unwrap(), "original-bak");
@@ -205,6 +311,74 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
         assert!(target_dir.is_dir());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_parent_dir_handles_bare_filename() {
+        assert_eq!(
+            resolve_parent_dir(Path::new("config.toml")),
+            Some(Path::new("."))
+        );
+        assert_eq!(
+            resolve_parent_dir(Path::new("dir/config.toml")),
+            Some(Path::new("dir"))
+        );
+    }
+
+    #[test]
+    fn open_unique_temp_file_skips_existing_candidate() {
+        let dir = temp_dir("tmp_exists");
+        let seq = AtomicU64::new(0);
+        let collided = dir.join(format!(".cfg.toml.tmp.{}.0", std::process::id()));
+        fs::write(&collided, b"occupied").unwrap();
+
+        let (file, tmp_path) = open_unique_temp_file(&dir, "cfg.toml", &seq).unwrap();
+        drop(file);
+        assert_ne!(tmp_path, collided);
+        assert_eq!(fs::read_to_string(&collided).unwrap(), "occupied");
+        assert!(tmp_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_corrupted_file_handles_same_second_collisions() {
+        let dir = temp_dir("bak_same_sec");
+        let target = dir.join("state.json");
+        fs::write(&target, b"bad-1").unwrap();
+        assert!(backup_corrupted_file_checked(&target));
+        fs::write(&target, b"bad-2").unwrap();
+        assert!(backup_corrupted_file_checked(&target));
+        fs::write(&target, b"bad-3").unwrap();
+        assert!(backup_corrupted_file_checked(&target));
+
+        let mut contents: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, vec!["bad-1", "bad-2", "bad-3"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_corrupted_file_preserves_non_utf8_filename() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = temp_dir("bak_non_utf8");
+        let raw_name = OsStr::from_bytes(b"bad-\xff.toml");
+        let target = dir.join(raw_name);
+        fs::write(&target, b"corrupt").unwrap();
+
+        assert!(backup_corrupted_file_checked(&target));
+        assert!(!target.exists());
+        let expected = dir.join(OsStr::from_bytes(b"bad-\xff.toml.bak"));
+        assert_eq!(fs::read_to_string(&expected).unwrap(), "corrupt");
 
         let _ = fs::remove_dir_all(&dir);
     }

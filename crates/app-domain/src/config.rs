@@ -221,10 +221,12 @@ fn redact_secret(value: &str) -> &'static str {
 
 fn redact_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some((scheme, rest)) = trimmed.split_once("://")
-        && let Some((_userinfo, host)) = rest.rsplit_once('@')
-    {
-        return format!("{scheme}://[REDACTED]@{host}");
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(auth_end);
+        if let Some((_userinfo, host)) = authority.rsplit_once('@') {
+            return format!("{scheme}://[REDACTED]@{host}{suffix}");
+        }
     }
     trimmed.to_string()
 }
@@ -315,22 +317,42 @@ impl AppConfig {
         self.original_cache_limit_mb.saturating_mul(1024 * 1024)
     }
 
+    fn trimmed_fields(&self) -> [&str; 6] {
+        [
+            &self.custom_proxy_url,
+            &self.wallhaven_api_key,
+            &self.pexels_api_key,
+            &self.unsplash_access_key,
+            &self.light_wallpaper_keyword,
+            &self.dark_wallpaper_keyword,
+        ]
+    }
+
+    fn trimmed_fields_mut(&mut self) -> [&mut String; 6] {
+        [
+            &mut self.custom_proxy_url,
+            &mut self.wallhaven_api_key,
+            &mut self.pexels_api_key,
+            &mut self.unsplash_access_key,
+            &mut self.light_wallpaper_keyword,
+            &mut self.dark_wallpaper_keyword,
+        ]
+    }
+
+    fn has_invalid_purity(&self) -> bool {
+        (self.wallhaven_api_key.trim().is_empty()
+            || !is_valid_wallhaven_bitstring(&self.wallhaven_purity))
+            && self.wallhaven_purity != "100"
+    }
+
     /// Returns true if calling `sanitize()` would modify any field.
     pub fn needs_sanitize(&self) -> bool {
         let thumb_oob =
             !(MIN_THUMB_CACHE_MB..=MAX_THUMB_CACHE_MB).contains(&self.thumb_cache_limit_mb);
         let original_oob = !(MIN_ORIGINAL_CACHE_MB..=MAX_ORIGINAL_CACHE_MB)
             .contains(&self.original_cache_limit_mb);
-        let untrimmed = !is_trimmed(&self.custom_proxy_url)
-            || !is_trimmed(&self.wallhaven_api_key)
-            || !is_trimmed(&self.pexels_api_key)
-            || !is_trimmed(&self.unsplash_access_key)
-            || !is_trimmed(&self.light_wallpaper_keyword)
-            || !is_trimmed(&self.dark_wallpaper_keyword);
-        let bad_purity = (self.wallhaven_api_key.trim().is_empty()
-            || !is_valid_wallhaven_bitstring(&self.wallhaven_purity))
-            && self.wallhaven_purity != "100";
-        thumb_oob || original_oob || untrimmed || bad_purity
+        let untrimmed = self.trimmed_fields().into_iter().any(|s| !is_trimmed(s));
+        thumb_oob || original_oob || untrimmed || self.has_invalid_purity()
     }
 
     pub fn sanitize(&mut self) {
@@ -340,16 +362,10 @@ impl AppConfig {
         self.original_cache_limit_mb = self
             .original_cache_limit_mb
             .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
-        trim_in_place(&mut self.custom_proxy_url);
-        trim_in_place(&mut self.wallhaven_api_key);
-        trim_in_place(&mut self.pexels_api_key);
-        trim_in_place(&mut self.unsplash_access_key);
-        trim_in_place(&mut self.light_wallpaper_keyword);
-        trim_in_place(&mut self.dark_wallpaper_keyword);
-        if (self.wallhaven_api_key.is_empty()
-            || !is_valid_wallhaven_bitstring(&self.wallhaven_purity))
-            && self.wallhaven_purity != "100"
-        {
+        for field in self.trimmed_fields_mut() {
+            trim_in_place(field);
+        }
+        if self.has_invalid_purity() {
             self.wallhaven_purity.clear();
             self.wallhaven_purity.push_str("100");
         }
@@ -464,6 +480,71 @@ mod tests {
 
         cfg.thumb_cache_limit_mb = u64::MAX;
         assert_eq!(cfg.thumb_cache_limit_bytes(), u64::MAX);
+    }
+
+    #[test]
+    fn redact_proxy_url_ignores_at_sign_outside_authority() {
+        assert_eq!(
+            redact_proxy_url("http://127.0.0.1:8080/path?user=@alice#frag"),
+            "http://127.0.0.1:8080/path?user=@alice#frag"
+        );
+        assert_eq!(
+            redact_proxy_url("http://bob:pw@127.0.0.1:8080/path?user=@alice"),
+            "http://[REDACTED]@127.0.0.1:8080/path?user=@alice"
+        );
+    }
+
+    #[test]
+    fn needs_sanitize_matches_sanitize_for_all_dirty_fields() {
+        assert!(!AppConfig::default().needs_sanitize());
+
+        let cases = [
+            AppConfig {
+                thumb_cache_limit_mb: 1,
+                ..AppConfig::default()
+            },
+            AppConfig {
+                original_cache_limit_mb: MAX_ORIGINAL_CACHE_MB + 1,
+                ..AppConfig::default()
+            },
+            AppConfig {
+                custom_proxy_url: " http://127.0.0.1:7890".into(),
+                ..AppConfig::default()
+            },
+            AppConfig {
+                wallhaven_api_key: " key ".into(),
+                ..AppConfig::default()
+            },
+            AppConfig {
+                pexels_api_key: "key ".into(),
+                ..AppConfig::default()
+            },
+            AppConfig {
+                unsplash_access_key: "\tkey".into(),
+                ..AppConfig::default()
+            },
+            AppConfig {
+                light_wallpaper_keyword: " sky".into(),
+                ..AppConfig::default()
+            },
+            AppConfig {
+                dark_wallpaper_keyword: "night ".into(),
+                ..AppConfig::default()
+            },
+            AppConfig {
+                wallhaven_api_key: "   ".into(),
+                wallhaven_purity: "110".into(),
+                ..AppConfig::default()
+            },
+        ];
+        for mut cfg in cases {
+            assert!(cfg.needs_sanitize(), "expected needs_sanitize for {cfg:?}");
+            cfg.sanitize();
+            assert!(
+                !cfg.needs_sanitize(),
+                "expected clean after sanitize for {cfg:?}"
+            );
+        }
     }
 
     #[test]

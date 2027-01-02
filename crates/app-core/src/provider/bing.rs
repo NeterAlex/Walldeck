@@ -46,7 +46,7 @@ pub(super) fn bing_uhd_urls(origin: &str, safe_urlbase: &str) -> (String, String
 }
 
 pub(super) fn safe_bing_rel_path(raw: &str) -> &str {
-    if raw.starts_with('/') && !raw.starts_with("//") {
+    if raw.starts_with('/') && !raw.starts_with("//") && !raw.starts_with("/\\") {
         raw
     } else {
         ""
@@ -142,7 +142,8 @@ impl BingProvider {
 
         let url = format!(
             "{}/HPImageArchive.aspx?format=js&idx={idx}&n=8&mkt={}",
-            self.base_url, self.market
+            self.base_url,
+            crate::provider::encode_query_component(&self.market)
         );
         let resp: BingArchiveResponse = self.net.get_json(&url, None).await?;
         let mut seen = HashSet::new();

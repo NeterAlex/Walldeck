@@ -31,7 +31,7 @@ impl app_domain::StateRepository for FileStateRepository {
 
     fn save(&self, state: &AppState) -> Result<(), AppError> {
         self.store.save(|writer| {
-            serde_json::to_writer_pretty(writer, state).map_err(std::io::Error::other)
+            serde_json::to_writer_pretty(writer, state).map_err(std::io::Error::from)
         })
     }
 
@@ -159,5 +159,31 @@ mod tests {
         assert!(repo.save(&recovered).is_ok());
 
         let _ = fs::remove_dir_all(dir_as_file.parent().unwrap());
+    }
+
+    #[test]
+    fn serde_json_io_error_preserves_error_kind() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let json_err = serde_json::Error::io(io_err);
+        let converted = std::io::Error::from(json_err);
+        assert_eq!(converted.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn read_only_degraded_clears_after_corrupt_file_backup_recovery() {
+        let path = crate::atomic::unique_temp_path("state_degraded_corrupt").join("state.json");
+        fs::create_dir_all(&path).unwrap();
+        let repo = FileStateRepository::new(path.clone());
+        let _ = repo.load();
+        assert!(repo.is_read_only_degraded());
+
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, "{broken").unwrap();
+        let recovered = repo.load();
+        assert!(recovered.favorites.is_empty());
+        assert!(!repo.is_read_only_degraded());
+        assert!(repo.save(&recovered).is_ok());
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

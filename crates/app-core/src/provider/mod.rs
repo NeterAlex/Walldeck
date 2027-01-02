@@ -163,12 +163,14 @@ pub(crate) fn is_same_origin(base_url: &str, candidate: &str) -> bool {
         && origin_tuple(&base) == origin_tuple(&cand)
 }
 
-/// Joins a relative Bing path onto `origin`, rejecting non-leading-slash or protocol-relative values.
+/// Joins a relative Bing path onto `origin`, rejecting non-leading-slash, protocol-relative,
+/// backslash-prefixed, or cross-origin values.
 pub(crate) fn join_origin_relative(origin: &str, relative: &str) -> Option<String> {
-    if !relative.starts_with('/') || relative.starts_with("//") {
+    if !relative.starts_with('/') || relative.starts_with("//") || relative.starts_with("/\\") {
         return None;
     }
-    Some(format!("{}{relative}", origin.trim_end_matches('/')))
+    let joined = format!("{}{relative}", origin.trim_end_matches('/'));
+    is_same_origin(origin, &joined).then_some(joined)
 }
 
 /// Atomically reserves a slot in `bucket` and waits until the slot becomes ready.
@@ -230,4 +232,29 @@ pub(crate) async fn fetch_json_with_backoff<T: DeserializeOwned>(
 ) -> Result<T, CoreError> {
     let body = fetch_bytes_with_backoff(net, url, headers, bucket, retry_policy).await?;
     serde_json::from_slice(&body).map_err(|e| CoreError::Decode(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_origin_relative_rejects_protocol_relative_and_backslash_prefixes() {
+        assert_eq!(
+            join_origin_relative("https://www.bing.com", "/th?id=OHR.Test"),
+            Some("https://www.bing.com/th?id=OHR.Test".to_string())
+        );
+        assert_eq!(
+            join_origin_relative("https://www.bing.com", "//evil.example/x.jpg"),
+            None
+        );
+        assert_eq!(
+            join_origin_relative("https://www.bing.com", "/\\evil.example/x.jpg"),
+            None
+        );
+        assert_eq!(
+            join_origin_relative("https://www.bing.com", "https://www.bing.com/ok.jpg"),
+            None
+        );
+    }
 }
