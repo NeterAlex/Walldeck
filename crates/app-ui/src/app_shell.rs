@@ -636,7 +636,7 @@ fn open_or_focus_window(
             Ok(handle) => built
                 .borrow_mut()
                 .take()
-                .map(|view| (handle.into(), view))
+                .map(|view| (AnyWindowHandle::from(handle), view))
                 .ok_or_else(|| {
                     anyhow::anyhow!("open_window completed without building MainWindow")
                 }),
