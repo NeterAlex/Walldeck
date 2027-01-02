@@ -479,9 +479,8 @@ fn show_context_menu(ctx: &TrayContext) {
         match entry {
             MenuEntry::Separator => {
                 // SAFETY: `hmenu_guard.0` is valid and separator items ignore the text pointer.
-                if let Err(err) =
-                    unsafe { AppendMenuW(hmenu_guard.0, MF_SEPARATOR, 0, PCWSTR::null()) }
-                {
+                let res = unsafe { AppendMenuW(hmenu_guard.0, MF_SEPARATOR, 0, PCWSTR::null()) };
+                if let Err(err) = res {
                     tracing::warn!(error = %err, "AppendMenuW(separator) failed");
                 }
             }
