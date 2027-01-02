@@ -255,10 +255,12 @@ pub(crate) fn render_filter_popover(
                     cx,
                 ))
                 .child(render_enum_pills(
-                    "屏幕比例",
-                    "filter-aspect",
+                    EnumPillSpec {
+                        title: "屏幕比例",
+                        id_prefix: "filter-aspect",
+                        label_of: AspectFilter::label,
+                    },
                     AspectFilter::ALL.iter().copied(),
-                    AspectFilter::label,
                     |a| f.wh_aspect == a,
                     tokens,
                     cx,
@@ -281,10 +283,12 @@ pub(crate) fn render_filter_popover(
 
             if wh_is_toplist {
                 body = body.child(render_enum_pills(
-                    "榜单时间",
-                    "filter-toprange",
+                    EnumPillSpec {
+                        title: "榜单时间",
+                        id_prefix: "filter-toprange",
+                        label_of: WallhavenTopRange::label,
+                    },
                     WallhavenTopRange::ALL.iter().copied(),
-                    WallhavenTopRange::label,
                     |r| f.wh_top_range == r,
                     tokens,
                     cx,
@@ -316,10 +320,12 @@ pub(crate) fn render_filter_popover(
                 ))
                 .child(render_orientation_group(tab, f.us_orientation, tokens, cx))
                 .child(render_enum_pills(
-                    "排序",
-                    "filter-us-order",
+                    EnumPillSpec {
+                        title: "排序",
+                        id_prefix: "filter-us-order",
+                        label_of: UnsplashOrder::label,
+                    },
                     UnsplashOrder::ALL.iter().copied(),
-                    UnsplashOrder::label,
                     |o| f.us_order == o,
                     tokens,
                     cx,
@@ -391,10 +397,12 @@ pub(crate) fn render_filter_popover(
             }
 
             body = body.child(render_enum_pills(
-                "排序",
-                "filter-local-sort",
+                EnumPillSpec {
+                    title: "排序",
+                    id_prefix: "filter-local-sort",
+                    label_of: LocalSortMode::label,
+                },
                 LocalSortMode::ALL.iter().copied(),
-                LocalSortMode::label,
                 |m| f.local_sort == m,
                 tokens,
                 cx,
@@ -405,10 +413,12 @@ pub(crate) fn render_filter_popover(
             if let Some(col) = f.collection(tab) {
                 body = body
                     .child(render_enum_pills(
-                        "图源",
-                        "filter-col-src",
+                        EnumPillSpec {
+                            title: "图源",
+                            id_prefix: "filter-col-src",
+                            label_of: CollectionSourceFilter::label,
+                        },
                         CollectionSourceFilter::ALL.iter().copied(),
-                        CollectionSourceFilter::label,
                         |s| col.source == s,
                         tokens,
                         cx,
@@ -422,10 +432,12 @@ pub(crate) fn render_filter_popover(
                         cx,
                     ))
                     .child(render_enum_pills(
-                        "排序",
-                        "filter-col-sort",
+                        EnumPillSpec {
+                            title: "排序",
+                            id_prefix: "filter-col-sort",
+                            label_of: CollectionSortMode::label,
+                        },
                         CollectionSortMode::ALL.iter().copied(),
-                        CollectionSortMode::label,
                         |m| col.sort == m,
                         tokens,
                         cx,
