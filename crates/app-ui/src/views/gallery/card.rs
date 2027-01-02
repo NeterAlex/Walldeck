@@ -18,7 +18,7 @@ use gpui_kit::{
     WeakEntity, Window, div, img, px, transparent_black,
 };
 
-use crate::theme::{FluentTokens, overlay_palette};
+use crate::theme::{FluentTokens, OverlayPalette, overlay_palette};
 use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
 use crate::views::primitives::{
     FONT_CAPTION_PX, MOTION_HOVER, MOTION_MEDIA_FADE, RADIUS_FULL_PX, RADIUS_LG_PX,
@@ -206,169 +206,82 @@ fn build_card_menu(
     menu
 }
 
-pub(super) fn render_card(
-    view: &MainWindow,
-    props: CardProps<'_>,
-    tokens: FluentTokens,
-    window: &mut Window,
-    cx: &mut Context<MainWindow>,
+struct CardDetailsProps<'a> {
+    display: &'a DisplayWallpaper,
+    id_key: SharedString,
+    item: Rc<WallpaperItem>,
+    actions_visible: bool,
+    hover_opacity: f32,
+    is_fav: bool,
+    is_lock_applying: bool,
+    is_downloading: bool,
+    overlay: OverlayPalette,
+}
+
+fn render_card_status_pills(
+    is_fav: bool,
+    is_current: bool,
+    is_lock_screen: bool,
+    overlay: OverlayPalette,
 ) -> gpui_kit::AnyElement {
-    let CardProps {
-        display,
-        history_idx,
-        card_w,
-        img_h,
-        is_fav,
-        is_current,
-        is_lock_screen,
-    } = props;
-    let item = &display.item;
-    let is_lock_applying = view.service.is_lock_screen_applying();
-    let is_downloading = view.is_downloading(&item.key);
-    let thumb_path = view.thumb_path(&item.key).cloned();
-    let thumb_failed = view.thumb_failed.contains(&item.key);
-    let badge = display.badge;
-    let dims = display.dims.clone();
-    let id_key = display.id_key.clone();
-    let overlay = overlay_palette();
-    // Share a single Rc across card action closures instead of cloning the item per frame.
-    let item_rc = Rc::clone(item);
-    let item_for_preview = Rc::clone(&item_rc);
-    let item_for_apply = Rc::clone(&item_rc);
-    let item_for_key = Rc::clone(&item_rc);
-    let item_for_dropdown = Rc::clone(&item_rc);
-    let item_for_menu = item_rc;
-    let border_color = if is_current {
-        tokens.primary_bg
-    } else {
-        tokens.border
-    };
-
-    let preview = render_card_media(view, display, img_h, thumb_path, thumb_failed, tokens);
-
-    let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
-    let hover_key = id_key.clone();
-    let card_focus = window
-        .use_keyed_state(display.focus_id.clone(), cx, |_, cx| cx.focus_handle())
-        .read(cx)
-        .clone();
-    let card_focus_for_key = card_focus.clone();
-    let actions_visible = is_hovered || card_focus.within_focused(window, cx);
-    let hover_opacity = transition(
-        (id_key.clone(), "card-hover-opacity"),
-        if actions_visible { 1.0_f32 } else { 0.0_f32 },
-        Transition::new(MOTION_HOVER),
-        window,
-        cx,
-    );
-    let dropdown_source_url = display.source_url.clone();
-    let menu_source_url = display.source_url.clone();
-    let menu_entity = cx.entity().downgrade();
-    let dropdown_entity = menu_entity.clone();
-
-    let mut card = focus_ring_visible(
-        div()
-            .relative()
-            .id(display.card_id.clone())
-            .role(Role::Button)
-            .test_support()
-            .aria_label(display.title.clone())
-            .track_focus(&card_focus.tab_index(0).tab_stop(true))
-            .w(px(card_w))
-            .h(px(img_h))
-            .flex_1()
-            .min_w_0()
-            .rounded(rem_px(RADIUS_LG_PX))
-            .border_1()
-            .border_color(border_color)
-            .bg(tokens.surface)
-            .overflow_hidden()
-            .hover(|style| style.border_color(tokens.muted))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if card_focus_for_key.is_focused(window)
-                    && !event.keystroke.modifiers.modified()
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    this.open_preview_at((*item_for_key).clone(), history_idx, window, cx);
-                }
-            }))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    if this.hovered_card_id.as_ref() != Some(&hover_key) {
-                        this.hovered_card_id = Some(hover_key.clone());
-                        cx.notify();
-                    }
-                } else if this.hovered_card_id.as_ref() == Some(&hover_key) {
-                    this.hovered_card_id = None;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_preview_at((*item_for_preview).clone(), history_idx, window, cx);
-            }))
-            .child(preview),
-        tokens.ring,
-    );
-
-    // Keep wallpaper surfaces pure by default; show resolution pill softly on hover or focus.
-    if !badge.is_empty() {
-        card = card.child(
+    let mut status_pills = div()
+        .absolute()
+        .top_2()
+        .right_2()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(4.0));
+    if is_current {
+        status_pills = status_pills.child(card_status_pill(
+            "当前",
+            overlay.pill_current,
+            overlay.text_bright,
+        ));
+    }
+    if is_lock_screen {
+        status_pills =
+            status_pills.child(card_status_pill("锁屏", overlay.pill_lock, overlay.lock_fg));
+    }
+    if is_fav {
+        status_pills = status_pills.child(
             div()
-                .absolute()
-                .top_2()
-                .left_2()
-                .px(rem_px(6.0))
-                .py(rem_px(2.0))
+                .size(rem_px(22.0))
                 .rounded(px(RADIUS_FULL_PX))
                 .bg(overlay.pill_dark)
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(overlay.text_bright)
-                .opacity(hover_opacity)
-                .child(badge),
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::StarFill)
+                        .xsmall()
+                        .text_color(overlay.star_active),
+                ),
         );
     }
+    status_pills.into_any_element()
+}
 
-    if is_fav || is_current || is_lock_screen {
-        let mut status_pills = div()
-            .absolute()
-            .top_2()
-            .right_2()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(4.0));
-        if is_current {
-            status_pills = status_pills.child(card_status_pill(
-                "当前",
-                overlay.pill_current,
-                overlay.text_bright,
-            ));
-        }
-        if is_lock_screen {
-            status_pills =
-                status_pills.child(card_status_pill("锁屏", overlay.pill_lock, overlay.lock_fg));
-        }
-        if is_fav {
-            status_pills = status_pills.child(
-                div()
-                    .size(rem_px(22.0))
-                    .rounded(px(RADIUS_FULL_PX))
-                    .bg(overlay.pill_dark)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(IconName::StarFill)
-                            .xsmall()
-                            .text_color(overlay.star_active),
-                    ),
-            );
-        }
-        card = card.child(status_pills);
-    }
+fn render_card_details(
+    view: &MainWindow,
+    props: CardDetailsProps<'_>,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    let CardDetailsProps {
+        display,
+        id_key,
+        item,
+        actions_visible,
+        hover_opacity,
+        is_fav,
+        is_lock_applying,
+        is_downloading,
+        overlay,
+    } = props;
+    let item_for_apply = Rc::clone(&item);
+    let item_for_dropdown = item;
+    let dropdown_source_url = display.source_url.clone();
+    let dropdown_entity = cx.entity().downgrade();
 
     let mut details = div()
         .absolute()
@@ -395,7 +308,7 @@ pub(super) fn render_card(
             .font_weight(FontWeight::MEDIUM)
             .text_color(overlay.text_dim)
             .truncate()
-            .child(dims),
+            .child(display.dims.clone()),
     );
     if let Some(attribution) = display.attribution.clone() {
         metadata = metadata.child(
@@ -512,8 +425,155 @@ pub(super) fn render_card(
         .child(apply)
         .child(menu_wrap);
 
-    details = details.child(metadata).child(actions);
-    card = card.child(details);
+    details.child(metadata).child(actions).into_any_element()
+}
+
+pub(super) fn render_card(
+    view: &MainWindow,
+    props: CardProps<'_>,
+    tokens: FluentTokens,
+    window: &mut Window,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    let CardProps {
+        display,
+        history_idx,
+        card_w,
+        img_h,
+        is_fav,
+        is_current,
+        is_lock_screen,
+    } = props;
+    let item = &display.item;
+    let is_lock_applying = view.service.is_lock_screen_applying();
+    let is_downloading = view.is_downloading(&item.key);
+    let thumb_path = view.thumb_path(&item.key).cloned();
+    let thumb_failed = view.thumb_failed.contains(&item.key);
+    let badge = display.badge;
+    let id_key = display.id_key.clone();
+    let overlay = overlay_palette();
+    // Share a single Rc across card action closures instead of cloning the item per frame.
+    let item_rc = Rc::clone(item);
+    let item_for_preview = Rc::clone(&item_rc);
+    let item_for_key = Rc::clone(&item_rc);
+    let item_for_details = Rc::clone(&item_rc);
+    let item_for_menu = item_rc;
+    let border_color = if is_current {
+        tokens.primary_bg
+    } else {
+        tokens.border
+    };
+
+    let preview = render_card_media(view, display, img_h, thumb_path, thumb_failed, tokens);
+
+    let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
+    let hover_key = id_key.clone();
+    let card_focus = window
+        .use_keyed_state(display.focus_id.clone(), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let card_focus_for_key = card_focus.clone();
+    let actions_visible = is_hovered || card_focus.within_focused(window, cx);
+    let hover_opacity = transition(
+        (id_key.clone(), "card-hover-opacity"),
+        if actions_visible { 1.0_f32 } else { 0.0_f32 },
+        Transition::new(MOTION_HOVER),
+        window,
+        cx,
+    );
+    let menu_source_url = display.source_url.clone();
+    let menu_entity = cx.entity().downgrade();
+
+    let mut card = focus_ring_visible(
+        div()
+            .relative()
+            .id(display.card_id.clone())
+            .role(Role::Button)
+            .test_support()
+            .aria_label(display.title.clone())
+            .track_focus(&card_focus.tab_index(0).tab_stop(true))
+            .w(px(card_w))
+            .h(px(img_h))
+            .flex_1()
+            .min_w_0()
+            .rounded(rem_px(RADIUS_LG_PX))
+            .border_1()
+            .border_color(border_color)
+            .bg(tokens.surface)
+            .overflow_hidden()
+            .hover(|style| style.border_color(tokens.muted))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if card_focus_for_key.is_focused(window)
+                    && !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.open_preview_at((*item_for_key).clone(), history_idx, window, cx);
+                }
+            }))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    if this.hovered_card_id.as_ref() != Some(&hover_key) {
+                        this.hovered_card_id = Some(hover_key.clone());
+                        cx.notify();
+                    }
+                } else if this.hovered_card_id.as_ref() == Some(&hover_key) {
+                    this.hovered_card_id = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_preview_at((*item_for_preview).clone(), history_idx, window, cx);
+            }))
+            .child(preview),
+        tokens.ring,
+    );
+
+    // Keep wallpaper surfaces pure by default; show resolution pill softly on hover or focus.
+    if !badge.is_empty() {
+        card = card.child(
+            div()
+                .absolute()
+                .top_2()
+                .left_2()
+                .px(rem_px(6.0))
+                .py(rem_px(2.0))
+                .rounded(px(RADIUS_FULL_PX))
+                .bg(overlay.pill_dark)
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(overlay.text_bright)
+                .opacity(hover_opacity)
+                .child(badge),
+        );
+    }
+
+    if is_fav || is_current || is_lock_screen {
+        card = card.child(render_card_status_pills(
+            is_fav,
+            is_current,
+            is_lock_screen,
+            overlay,
+        ));
+    }
+
+    card = card.child(render_card_details(
+        view,
+        CardDetailsProps {
+            display,
+            id_key,
+            item: item_for_details,
+            actions_visible,
+            hover_opacity,
+            is_fav,
+            is_lock_applying,
+            is_downloading,
+            overlay,
+        },
+        cx,
+    ));
+
     card.context_menu(move |menu, _, _| {
         build_card_menu(
             menu,

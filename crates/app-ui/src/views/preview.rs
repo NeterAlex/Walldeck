@@ -124,30 +124,20 @@ fn busy_action_button(
     })
 }
 
-pub(crate) fn render_preview_overlay(
+fn render_preview_header(
     view: &MainWindow,
     preview: &PreviewState,
     position: Option<(usize, usize)>,
-    window: &gpui_kit::Window,
+    scale: f32,
+    overlay: OverlayPalette,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
-    let overlay = overlay_palette();
     let item = &preview.item;
-    let is_fav = view.is_favorite(&item.key);
     let is_current = view.is_current(&item.key);
     let is_lock_screen = view.is_lock_screen(&item.key);
-    let is_lock_applying = view.service.is_lock_screen_applying();
-    let is_downloading = view.is_downloading(&item.key);
-    let display_path = preview
-        .resolved_original
-        .clone()
-        .or_else(|| view.thumb_path(&item.key).cloned());
-
     let (index, total) = position.unwrap_or((0, 1));
-    let can_prev = total > 1 && index > 0;
-    let can_next = total > 1 && index + 1 < total;
 
     let mut title_row = div()
         .flex()
@@ -298,6 +288,30 @@ pub(crate) fn render_preview_overlay(
                 .child(close_btn),
         );
 
+    EffectTransition::new(MOTION_OVERLAY_ENTER)
+        .fade(0.2, 1.0)
+        .slide_y(px(-6.0 * scale), px(0.0))
+        .apply(header, "preview-header-enter")
+        .into_any_element()
+}
+
+fn render_preview_stage(
+    view: &MainWindow,
+    preview: &PreviewState,
+    position: Option<(usize, usize)>,
+    overlay: OverlayPalette,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+
+    let display_path = preview
+        .resolved_original
+        .clone()
+        .or_else(|| view.thumb_path(&preview.item.key).cloned());
+    let (index, total) = position.unwrap_or((0, 1));
+    let can_prev = total > 1 && index > 0;
+    let can_next = total > 1 && index + 1 < total;
+
     let prev_btn = render_preview_nav_button(
         PreviewNavButtonProps {
             id: "preview-prev-btn",
@@ -425,6 +439,25 @@ pub(crate) fn render_preview_overlay(
         )
         .child(next_btn);
 
+    EffectTransition::new(MOTION_OVERLAY_ENTER)
+        .fade(0.25, 1.0)
+        .apply(stage, "preview-stage-enter")
+        .into_any_element()
+}
+
+fn render_preview_action_bar(
+    view: &MainWindow,
+    preview: &PreviewState,
+    scale: f32,
+    overlay: OverlayPalette,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+
+    let item = &preview.item;
+    let is_fav = view.is_favorite(&item.key);
+    let is_lock_applying = view.service.is_lock_screen_applying();
+    let is_downloading = view.is_downloading(&item.key);
     let item_for_apply = Rc::clone(item);
     let item_for_lock = Rc::clone(item);
     let item_for_download = Rc::clone(item);
@@ -600,18 +633,27 @@ pub(crate) fn render_preview_overlay(
         );
     }
 
-    let scale = rem_scale(window);
-    let header = EffectTransition::new(MOTION_OVERLAY_ENTER)
-        .fade(0.2, 1.0)
-        .slide_y(px(-6.0 * scale), px(0.0))
-        .apply(header, "preview-header-enter");
-    let stage = EffectTransition::new(MOTION_OVERLAY_ENTER)
-        .fade(0.25, 1.0)
-        .apply(stage, "preview-stage-enter");
-    let action_bar = EffectTransition::new(MOTION_OVERLAY_ENTER)
+    EffectTransition::new(MOTION_OVERLAY_ENTER)
         .fade(0.2, 1.0)
         .slide_y(px(6.0 * scale), px(0.0))
-        .apply(action_bar, "preview-bar-enter");
+        .apply(action_bar, "preview-bar-enter")
+        .into_any_element()
+}
+
+pub(crate) fn render_preview_overlay(
+    view: &MainWindow,
+    preview: &PreviewState,
+    position: Option<(usize, usize)>,
+    window: &gpui_kit::Window,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+
+    let overlay = overlay_palette();
+    let scale = rem_scale(window);
+    let header = render_preview_header(view, preview, position, scale, overlay, cx);
+    let stage = render_preview_stage(view, preview, position, overlay, cx);
+    let action_bar = render_preview_action_bar(view, preview, scale, overlay, cx);
 
     div()
         .id("preview-overlay-host")

@@ -220,6 +220,189 @@ fn render_color_palette(
         .into_any_element()
 }
 
+fn render_wallhaven_filters(
+    f: &super::state::TabFilterState,
+    wh_is_toplist: bool,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> AnyElement {
+    let tab = NavTab::Wallhaven;
+    let mut body = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(rem_px(12.0))
+        .child(render_resolution_group(
+            tab,
+            ResolutionTier::ALL,
+            f.wh_resolution,
+            tokens,
+            cx,
+        ))
+        .child(render_enum_pills(
+            EnumPillSpec {
+                title: "屏幕比例",
+                id_prefix: "filter-aspect",
+                label_of: AspectFilter::label,
+            },
+            AspectFilter::ALL.iter().copied(),
+            |a| f.wh_aspect == a,
+            tokens,
+            cx,
+            |this, a, cx| this.set_wh_aspect_filter(a, cx),
+        ));
+
+    let cat_pills = [(0usize, "常规"), (1usize, "动漫"), (2usize, "人物")]
+        .into_iter()
+        .map(|(bit, label)| {
+            let active = (f.wh_categories & (1u8 << bit)) != 0;
+            filter_pill(
+                format!("filter-cat-{bit}"),
+                label,
+                active,
+                tokens,
+                cx.listener(move |this, _, _, cx| this.toggle_wh_category_bit(bit, cx)),
+            )
+        });
+    body = body.child(render_pill_group("分类", cat_pills, tokens));
+
+    if wh_is_toplist {
+        body = body.child(render_enum_pills(
+            EnumPillSpec {
+                title: "榜单时间",
+                id_prefix: "filter-toprange",
+                label_of: WallhavenTopRange::label,
+            },
+            WallhavenTopRange::ALL.iter().copied(),
+            |r| f.wh_top_range == r,
+            tokens,
+            cx,
+            |this, r, cx| this.set_wh_top_range(r, cx),
+        ));
+    }
+    body.child(render_color_palette(tab, f.wh_color, tokens, cx))
+        .into_any_element()
+}
+
+fn render_local_filters(
+    f: &super::state::TabFilterState,
+    cfg: &AppConfig,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> AnyElement {
+    let tab = NavTab::Local;
+    let mut body = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(rem_px(12.0))
+        .child(render_resolution_group(
+            tab,
+            ResolutionTier::ALL,
+            f.local_resolution,
+            tokens,
+            cx,
+        ))
+        .child(render_orientation_group(
+            tab,
+            f.local_orientation,
+            tokens,
+            cx,
+        ));
+
+    if cfg.local_folder_paths.len() > 1 {
+        let mut folder_pills = Vec::with_capacity(cfg.local_folder_paths.len() + 1);
+        folder_pills.push(filter_pill(
+            "filter-local-dir-all",
+            "全部",
+            f.local_folder.is_none(),
+            tokens,
+            cx.listener(|this, _, _, cx| this.set_local_folder_filter(None, cx)),
+        ));
+        for folder in &cfg.local_folder_paths {
+            let name = folder
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("目录")
+                .to_string();
+            let tip = folder.display().to_string();
+            let id = format!("filter-local-dir-{}", app_core::stable_hash_hex(&tip));
+            let active = f.local_folder.as_ref() == Some(folder);
+            let folder_for_click = folder.clone();
+            folder_pills.push(filter_pill_with_tooltip(
+                id,
+                name,
+                active,
+                Some(tip),
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.set_local_folder_filter(Some(folder_for_click.clone()), cx);
+                }),
+            ));
+        }
+        body = body.child(render_pill_group("目录", folder_pills, tokens));
+    }
+
+    body.child(render_enum_pills(
+        EnumPillSpec {
+            title: "排序",
+            id_prefix: "filter-local-sort",
+            label_of: LocalSortMode::label,
+        },
+        LocalSortMode::ALL.iter().copied(),
+        |m| f.local_sort == m,
+        tokens,
+        cx,
+        |this, m, cx| this.set_local_sort_mode(m, cx),
+    ))
+    .into_any_element()
+}
+
+fn render_collection_filters(
+    tab: NavTab,
+    col: super::state::CollectionFilters,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(rem_px(12.0))
+        .child(render_enum_pills(
+            EnumPillSpec {
+                title: "图源",
+                id_prefix: "filter-col-src",
+                label_of: CollectionSourceFilter::label,
+            },
+            CollectionSourceFilter::ALL.iter().copied(),
+            |s| col.source == s,
+            tokens,
+            cx,
+            move |this, s, cx| this.set_collection_source_filter(tab, s, cx),
+        ))
+        .child(render_resolution_group(
+            tab,
+            ResolutionTier::COLLECTION_ALL,
+            col.resolution,
+            tokens,
+            cx,
+        ))
+        .child(render_enum_pills(
+            EnumPillSpec {
+                title: "排序",
+                id_prefix: "filter-col-sort",
+                label_of: CollectionSortMode::label,
+            },
+            CollectionSortMode::ALL.iter().copied(),
+            |m| col.sort == m,
+            tokens,
+            cx,
+            move |this, m, cx| this.set_collection_sort_mode(tab, m, cx),
+        ))
+        .into_any_element()
+}
+
 pub(crate) fn render_filter_popover(
     view: &MainWindow,
     cfg: &AppConfig,
@@ -246,56 +429,7 @@ pub(crate) fn render_filter_popover(
             );
         }
         NavTab::Wallhaven => {
-            body = body
-                .child(render_resolution_group(
-                    tab,
-                    ResolutionTier::ALL,
-                    f.wh_resolution,
-                    tokens,
-                    cx,
-                ))
-                .child(render_enum_pills(
-                    EnumPillSpec {
-                        title: "屏幕比例",
-                        id_prefix: "filter-aspect",
-                        label_of: AspectFilter::label,
-                    },
-                    AspectFilter::ALL.iter().copied(),
-                    |a| f.wh_aspect == a,
-                    tokens,
-                    cx,
-                    |this, a, cx| this.set_wh_aspect_filter(a, cx),
-                ));
-
-            let cat_pills = [(0usize, "常规"), (1usize, "动漫"), (2usize, "人物")]
-                .into_iter()
-                .map(|(bit, label)| {
-                    let active = (f.wh_categories & (1u8 << bit)) != 0;
-                    filter_pill(
-                        format!("filter-cat-{bit}"),
-                        label,
-                        active,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.toggle_wh_category_bit(bit, cx)),
-                    )
-                });
-            body = body.child(render_pill_group("分类", cat_pills, tokens));
-
-            if wh_is_toplist {
-                body = body.child(render_enum_pills(
-                    EnumPillSpec {
-                        title: "榜单时间",
-                        id_prefix: "filter-toprange",
-                        label_of: WallhavenTopRange::label,
-                    },
-                    WallhavenTopRange::ALL.iter().copied(),
-                    |r| f.wh_top_range == r,
-                    tokens,
-                    cx,
-                    |this, r, cx| this.set_wh_top_range(r, cx),
-                ));
-            }
-            body = body.child(render_color_palette(tab, f.wh_color, tokens, cx));
+            body = body.child(render_wallhaven_filters(f, wh_is_toplist, tokens, cx));
         }
         NavTab::Pexels => {
             body = body
@@ -348,101 +482,11 @@ pub(crate) fn render_filter_popover(
                 ));
         }
         NavTab::Local => {
-            body = body
-                .child(render_resolution_group(
-                    tab,
-                    ResolutionTier::ALL,
-                    f.local_resolution,
-                    tokens,
-                    cx,
-                ))
-                .child(render_orientation_group(
-                    tab,
-                    f.local_orientation,
-                    tokens,
-                    cx,
-                ));
-
-            if cfg.local_folder_paths.len() > 1 {
-                let mut folder_pills = Vec::with_capacity(cfg.local_folder_paths.len() + 1);
-                folder_pills.push(filter_pill(
-                    "filter-local-dir-all",
-                    "全部",
-                    f.local_folder.is_none(),
-                    tokens,
-                    cx.listener(|this, _, _, cx| this.set_local_folder_filter(None, cx)),
-                ));
-                for folder in &cfg.local_folder_paths {
-                    let name = folder
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("目录")
-                        .to_string();
-                    let tip = folder.display().to_string();
-                    let id = format!("filter-local-dir-{}", app_core::stable_hash_hex(&tip));
-                    let active = f.local_folder.as_ref() == Some(folder);
-                    let folder_for_click = folder.clone();
-                    folder_pills.push(filter_pill_with_tooltip(
-                        id,
-                        name,
-                        active,
-                        Some(tip),
-                        tokens,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_local_folder_filter(Some(folder_for_click.clone()), cx);
-                        }),
-                    ));
-                }
-                body = body.child(render_pill_group("目录", folder_pills, tokens));
-            }
-
-            body = body.child(render_enum_pills(
-                EnumPillSpec {
-                    title: "排序",
-                    id_prefix: "filter-local-sort",
-                    label_of: LocalSortMode::label,
-                },
-                LocalSortMode::ALL.iter().copied(),
-                |m| f.local_sort == m,
-                tokens,
-                cx,
-                |this, m, cx| this.set_local_sort_mode(m, cx),
-            ));
+            body = body.child(render_local_filters(f, cfg, tokens, cx));
         }
         NavTab::Favorites | NavTab::History => {
             if let Some(col) = f.collection(tab) {
-                body = body
-                    .child(render_enum_pills(
-                        EnumPillSpec {
-                            title: "图源",
-                            id_prefix: "filter-col-src",
-                            label_of: CollectionSourceFilter::label,
-                        },
-                        CollectionSourceFilter::ALL.iter().copied(),
-                        |s| col.source == s,
-                        tokens,
-                        cx,
-                        move |this, s, cx| this.set_collection_source_filter(tab, s, cx),
-                    ))
-                    .child(render_resolution_group(
-                        tab,
-                        ResolutionTier::COLLECTION_ALL,
-                        col.resolution,
-                        tokens,
-                        cx,
-                    ))
-                    .child(render_enum_pills(
-                        EnumPillSpec {
-                            title: "排序",
-                            id_prefix: "filter-col-sort",
-                            label_of: CollectionSortMode::label,
-                        },
-                        CollectionSortMode::ALL.iter().copied(),
-                        |m| col.sort == m,
-                        tokens,
-                        cx,
-                        move |this, m, cx| this.set_collection_sort_mode(tab, m, cx),
-                    ));
+                body = body.child(render_collection_filters(tab, col, tokens, cx));
             }
         }
         NavTab::Settings => {}

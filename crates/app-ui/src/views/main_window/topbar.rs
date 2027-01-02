@@ -36,24 +36,15 @@ use super::NavTab;
 use super::ui_tooltip;
 
 impl MainWindow {
-    pub(super) fn render_topbar(
+    fn render_topbar_left(
         &self,
-        is_dark: bool,
-        is_maximized: bool,
-        window: &Window,
         tokens: FluentTokens,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui_kit::AnyElement {
         let is_settings = self.active_tab == NavTab::Settings;
         let show_sorting = self.active_tab == NavTab::Wallhaven;
         let show_konachan_sorting = self.active_tab == NavTab::Konachan;
         let show_archive_pager = self.active_tab == NavTab::Bing;
-        let show_search = self.active_tab.supports_search();
-        let show_filter = self.active_tab.supports_filter();
-        let vp_w = f32::from(window.viewport_size().width);
-        let scale = rem_scale(window);
-        let show_kbd_hint = vp_w >= 1060.0 * scale;
-        let compact_filter = vp_w < 1040.0 * scale;
 
         let mut left = div()
             .h_full()
@@ -194,72 +185,76 @@ impl MainWindow {
             left = left.child(pager);
         }
 
-        let drag_left = div()
+        left.into_any_element()
+    }
+
+    fn render_topbar_search(
+        &self,
+        show_kbd_hint: bool,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if !self.active_tab.supports_search() {
+            return None;
+        }
+        let has_search = !self.search_input.read(cx).value().is_empty();
+        let mut search = div()
+            .h(rem_px(32.0))
             .flex_1()
-            .min_w(rem_px(6.0))
-            .h_full()
-            .window_control_area(WindowControlArea::Drag);
+            .min_w(rem_px(110.0))
+            .max_w(rem_px(280.0))
+            .px(rem_px(10.0))
+            .rounded(rem_px(RADIUS_MD_PX))
+            .bg(tokens.segment_track)
+            .border_1()
+            .border_color(tokens.control_border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(6.0))
+            .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search_input)
+                        .appearance(false)
+                        .xsmall()
+                        .aria_label("搜索壁纸"),
+                ),
+            );
+        if has_search {
+            search = search.child(focus_ring_visible(
+                BaseButton::new("toolbar-search-clear")
+                    .accessibility_label("清空搜索")
+                    .size(rem_px(22.0))
+                    .rounded(px(RADIUS_FULL_PX))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .hover(|style| style.bg(tokens.hover))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search_terms.remove(&this.active_tab);
+                        this.search_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        this.reload_active_tab(cx);
+                    }))
+                    .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
+                tokens.ring,
+            ));
+        } else if show_kbd_hint {
+            search = search.child(shortcut_hint_badge("Ctrl K", tokens));
+        }
+        Some(search.into_any_element())
+    }
 
-        let search_center = if show_search {
-            let has_search = !self.search_input.read(cx).value().is_empty();
-            let mut search = div()
-                .h(rem_px(32.0))
-                .flex_1()
-                .min_w(rem_px(110.0))
-                .max_w(rem_px(280.0))
-                .px(rem_px(10.0))
-                .rounded(rem_px(RADIUS_MD_PX))
-                .bg(tokens.segment_track)
-                .border_1()
-                .border_color(tokens.control_border)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem_px(6.0))
-                .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.search_input)
-                            .appearance(false)
-                            .xsmall()
-                            .aria_label("搜索壁纸"),
-                    ),
-                );
-            if has_search {
-                search = search.child(focus_ring_visible(
-                    BaseButton::new("toolbar-search-clear")
-                        .accessibility_label("清空搜索")
-                        .size(rem_px(22.0))
-                        .rounded(px(RADIUS_FULL_PX))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .hover(|style| style.bg(tokens.hover))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.search_terms.remove(&this.active_tab);
-                            this.search_input.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                            });
-                            this.reload_active_tab(cx);
-                        }))
-                        .child(Icon::new(IconName::Close).xsmall().text_color(tokens.muted)),
-                    tokens.ring,
-                ));
-            } else if show_kbd_hint {
-                search = search.child(shortcut_hint_badge("Ctrl K", tokens));
-            }
-            Some(search)
-        } else {
-            None
-        };
-
-        let drag_right = div()
-            .flex_1()
-            .min_w(rem_px(6.0))
-            .h_full()
-            .window_control_area(WindowControlArea::Drag);
-
+    fn render_topbar_actions(
+        &self,
+        is_dark: bool,
+        compact_filter: bool,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let mut quick_actions = div().flex().flex_row().items_center().gap(rem_px(6.0));
-        if show_filter {
+        if self.active_tab.supports_filter() {
             let wh_is_toplist = self.cached_config.wallhaven_sorting == WallhavenSorting::Toplist;
             let active_count = self
                 .tab_filters
@@ -400,43 +395,36 @@ impl MainWindow {
             ));
         }
 
-        let win_controls = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(2.0))
-            .pl(rem_px(6.0))
-            .child(window_control_btn(
-                "win-minimize",
-                "最小化",
-                "icons/window-minimize.svg",
-                WindowControlArea::Min,
-                false,
-                tokens,
-                |_, window, _| window.minimize_window(),
-            ))
-            .child(window_control_btn(
-                "win-maximize",
-                if is_maximized { "还原" } else { "最大化" },
-                if is_maximized {
-                    "icons/window-restore.svg"
-                } else {
-                    "icons/window-maximize.svg"
-                },
-                WindowControlArea::Max,
-                false,
-                tokens,
-                |_, window, _| window.zoom_window(),
-            ))
-            .child(window_control_btn(
-                "win-close",
-                "关闭",
-                "icons/window-close.svg",
-                WindowControlArea::Close,
-                true,
-                tokens,
-                |_, window, _| window.remove_window(),
-            ));
+        quick_actions.into_any_element()
+    }
+
+    pub(super) fn render_topbar(
+        &self,
+        is_dark: bool,
+        is_maximized: bool,
+        window: &Window,
+        tokens: FluentTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let vp_w = f32::from(window.viewport_size().width);
+        let scale = rem_scale(window);
+        let show_kbd_hint = vp_w >= 1060.0 * scale;
+        let compact_filter = vp_w < 1040.0 * scale;
+
+        let left = self.render_topbar_left(tokens, cx);
+        let drag_left = div()
+            .flex_1()
+            .min_w(rem_px(6.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Drag);
+        let search_center = self.render_topbar_search(show_kbd_hint, tokens, cx);
+        let drag_right = div()
+            .flex_1()
+            .min_w(rem_px(6.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Drag);
+        let quick_actions = self.render_topbar_actions(is_dark, compact_filter, tokens, cx);
+        let win_controls = render_window_controls(is_maximized, tokens);
 
         let mut bar = div()
             .id("app-topbar")
@@ -457,6 +445,47 @@ impl MainWindow {
             .child(quick_actions)
             .child(win_controls)
     }
+}
+
+fn render_window_controls(is_maximized: bool, tokens: FluentTokens) -> gpui_kit::AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(2.0))
+        .pl(rem_px(6.0))
+        .child(window_control_btn(
+            "win-minimize",
+            "最小化",
+            "icons/window-minimize.svg",
+            WindowControlArea::Min,
+            false,
+            tokens,
+            |_, window, _| window.minimize_window(),
+        ))
+        .child(window_control_btn(
+            "win-maximize",
+            if is_maximized { "还原" } else { "最大化" },
+            if is_maximized {
+                "icons/window-restore.svg"
+            } else {
+                "icons/window-maximize.svg"
+            },
+            WindowControlArea::Max,
+            false,
+            tokens,
+            |_, window, _| window.zoom_window(),
+        ))
+        .child(window_control_btn(
+            "win-close",
+            "关闭",
+            "icons/window-close.svg",
+            WindowControlArea::Close,
+            true,
+            tokens,
+            |_, window, _| window.remove_window(),
+        ))
+        .into_any_element()
 }
 
 fn archive_step_btn(
