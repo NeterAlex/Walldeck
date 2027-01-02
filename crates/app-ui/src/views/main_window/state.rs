@@ -854,7 +854,7 @@ impl MainWindow {
         }
         state.auto_load_queued = true;
         let queued_seq = self.tab_load_seq.get(&tab).copied().unwrap_or(0);
-        let entity = cx.entity().clone();
+        let entity = cx.entity();
         window.defer(cx, move |_, cx| {
             entity.update(cx, |view, cx| {
                 let p = view.pagination.entry(tab).or_default();

@@ -460,7 +460,7 @@ pub(super) fn render_card(
         .accessibility_label("更多操作")
         .tooltip("更多操作")
         .icon(Icon::default().path("icons/ellipsis.svg").xsmall());
-    let id_for_open = id_key.clone();
+    let id_for_open = id_key;
     let mut menu_popover = Popover::new(display.menu_popover_id.clone())
         .appearance(false)
         .anchor(Anchor::TopRight)

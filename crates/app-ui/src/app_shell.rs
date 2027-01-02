@@ -197,9 +197,9 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
         }
     };
 
-    let service_for_app = service.clone();
+    let service_for_app = service;
     let tray_for_app = tray.clone();
-    let command_tx_for_app = cmd_tx.clone();
+    let command_tx_for_app = cmd_tx;
     let net_for_quit = net.clone();
 
     gpui_kit::application()
@@ -265,7 +265,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
 
             let slot_loop = slot.clone();
             let opening_loop = opening.clone();
-            let action_busy_loop = action_busy.clone();
+            let action_busy_loop = action_busy;
             let service_loop = service_for_app.clone();
             let tray_loop = tray_for_app.clone();
             let command_tx_loop = command_tx_for_app.clone();
