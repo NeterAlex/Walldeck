@@ -11,7 +11,7 @@ fn main() {
         let version = std::env::var("CARGO_PKG_VERSION")
             .unwrap_or_else(|_| "0.0.0".into())
             .replace('\\', "\\\\")
-            .replace('"', "\\\"");
+            .replace('"', "\"\"");
         let manifest_dir =
             PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"));
         let icon_file = manifest_dir
@@ -27,7 +27,7 @@ fn main() {
         let icon_path = icon_file
             .to_string_lossy()
             .replace('\\', "/")
-            .replace('"', "\\\"");
+            .replace('"', "\"\"");
 
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
         // Do not embed an RT_MANIFEST (type 24, ID 1) here: gpui.lib already embeds

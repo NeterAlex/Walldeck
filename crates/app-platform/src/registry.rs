@@ -209,8 +209,12 @@ fn read_reg_non_empty_sz_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name
         return false;
     }
 
+    const MAX_REG_SZ_BYTES: u32 = 1024 * 1024;
     let mut required_bytes = capacity;
     for _ in 0..3 {
+        if required_bytes > MAX_REG_SZ_BYTES {
+            return false;
+        }
         let len_u16 = (required_bytes as usize).div_ceil(size_of::<u16>());
         let Some(byte_len) = len_u16
             .checked_mul(size_of::<u16>())

@@ -179,14 +179,23 @@ pub fn scan_local_folders_with_options(
     }
 
     match sort {
-        LocalSortMode::Newest => {
-            entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)))
-        }
-        LocalSortMode::Name => entries.sort_unstable_by(|a, b| a.2.cmp(&b.2)),
+        LocalSortMode::Newest => entries.sort_unstable_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.title.cmp(&b.0.title))
+                .then_with(|| a.0.local_path.cmp(&b.0.local_path))
+        }),
+        LocalSortMode::Name => entries.sort_unstable_by(|a, b| {
+            a.2.cmp(&b.2)
+                .then_with(|| a.0.title.cmp(&b.0.title))
+                .then_with(|| a.0.local_path.cmp(&b.0.local_path))
+        }),
         LocalSortMode::Resolution => entries.sort_unstable_by(|a, b| {
             let area_a = u64::from(a.0.width) * u64::from(a.0.height);
             let area_b = u64::from(b.0.width) * u64::from(b.0.height);
-            area_b.cmp(&area_a).then_with(|| a.0.title.cmp(&b.0.title))
+            area_b
+                .cmp(&area_a)
+                .then_with(|| a.0.title.cmp(&b.0.title))
+                .then_with(|| a.0.local_path.cmp(&b.0.local_path))
         }),
     }
 

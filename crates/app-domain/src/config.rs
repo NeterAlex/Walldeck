@@ -234,7 +234,7 @@ fn redact_secret(value: &str) -> &'static str {
 fn redact_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some((scheme, rest)) = trimmed.split_once("://") {
-        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let auth_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
         let (authority, suffix) = rest.split_at(auth_end);
         if let Some((_userinfo, host)) = authority.rsplit_once('@') {
             return format!("{scheme}://[REDACTED]@{host}{suffix}");

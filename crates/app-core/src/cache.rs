@@ -434,8 +434,8 @@ fn is_temp_file_name(name: &std::ffi::OsStr) -> bool {
 /// `webp` (including WebP bytes mislabeled as `.jpg`) or unknown formats to RGB
 /// JPEG for universal WIC compatibility.
 pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf, CoreError> {
-    let mut src_file = match File::open(src) {
-        Ok(file) => file,
+    let pre_meta = match fs::metadata(src) {
+        Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(CoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -444,6 +444,13 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
         }
         Err(err) => return Err(CoreError::Io(err)),
     };
+    if !pre_meta.is_file() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("lock screen source file not found: {}", src.display()),
+        )));
+    }
+    let mut src_file = File::open(src)?;
     let meta = src_file.metadata()?;
     if !meta.is_file() {
         return Err(CoreError::Io(std::io::Error::new(
@@ -459,7 +466,14 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
     fs::create_dir_all(staging_dir)?;
 
     let mut head = [0u8; 12];
-    let n = src_file.read(&mut head)?;
+    let mut n = 0usize;
+    while n < head.len() {
+        let read = src_file.read(&mut head[n..])?;
+        if read == 0 {
+            break;
+        }
+        n += read;
+    }
     let sniffed = sniff_image_kind_bytes(&head[..n]);
     src_file.rewind()?;
     let passthrough_ext = match sniffed {
@@ -481,14 +495,17 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
 
     if passthrough_ext.is_some() {
         let tmp = staging_dir.join(format!(".lock.{}.{seq}.tmp", std::process::id()));
-        let mut out_file = fs::OpenOptions::new()
+        let out_file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)?;
         let mut tmp_guard = TempFileGuard::new(tmp.clone());
-        std::io::copy(&mut src_file, &mut out_file)?;
-        out_file.sync_all()?;
-        drop(out_file);
+        let mut writer = BufWriter::new(out_file);
+        std::io::copy(&mut src_file, &mut writer)?;
+        writer
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?
+            .sync_all()?;
         fs::rename(&tmp, &dest)?;
         tmp_guard.disarm();
     } else {

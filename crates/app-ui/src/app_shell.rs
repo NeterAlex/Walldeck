@@ -564,8 +564,12 @@ fn open_or_focus_window(
         {
             return;
         }
-        // Handle went stale before on_window_closed cleared it; drop it and reopen.
-        let _ = slot.borrow_mut().take();
+        // Handle went stale before on_window_closed cleared it; clear L1 cache and reopen.
+        if let Some(stale) = slot.borrow_mut().take() {
+            stale
+                .l1_cache
+                .update(cx, |cache, cx| cache.clear_all(None, cx));
+        }
     }
     if opening.swap(true, Ordering::AcqRel) {
         return;

@@ -655,11 +655,11 @@ unsafe extern "system" fn tray_wnd_proc(
                 LRESULT(0)
             }
             WM_DESTROY => {
+                ctx.destroyed.set(true);
                 {
                     let mut alive = ctx.alive.lock().unwrap_or_else(PoisonError::into_inner);
                     *alive = false;
                 }
-                ctx.destroyed.set(true);
                 // SAFETY: Clears `GWLP_USERDATA` on any destruction path and terminates the message loop.
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);

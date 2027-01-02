@@ -712,6 +712,31 @@ impl ApplicationService {
         Ok(result)
     }
 
+    fn mutate_state_if(
+        &self,
+        bump_rev: bool,
+        should_skip: impl FnOnce(&AppState) -> bool,
+        update: impl FnOnce(&mut AppState) -> bool,
+    ) -> Result<(), AppError> {
+        let _persistence = lock_unpoisoned(&self.state_persistence);
+        let mut candidate = {
+            let guard = lock_unpoisoned(&self.state);
+            if should_skip(&guard.snapshot.state) {
+                return Ok(());
+            }
+            guard.snapshot.state.clone()
+        };
+        if update(&mut candidate) {
+            self.state_repository.save(&candidate)?;
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.snapshot.state = candidate;
+            if bump_rev {
+                guard.state_rev = guard.state_rev.wrapping_add(1);
+            }
+        }
+        Ok(())
+    }
+
     pub fn toggle_pause(&self) -> bool {
         let mut guard = lock_unpoisoned(&self.state);
         guard.scheduler_rev = guard.scheduler_rev.wrapping_add(1);
@@ -742,65 +767,41 @@ impl ApplicationService {
 
     pub fn blacklist_key(&self, key: impl Into<String>) -> Result<(), AppError> {
         let key = key.into();
-        {
+        let _persistence = lock_unpoisoned(&self.state_persistence);
+        let mut candidate = {
             let guard = lock_unpoisoned(&self.state);
             let s = &guard.snapshot.state;
             if s.blacklist.contains(&key) && !s.favorites.iter().any(|fav| fav.key == key) {
                 return Ok(());
             }
-        }
-        self.mutate_state_with(
-            true,
-            |changed| *changed,
-            |state| {
-                let prev_favs = state.favorites.len();
-                let had_key = state.blacklist.contains(&key);
-                state.blacklist_key(key);
-                !had_key || state.favorites.len() != prev_favs
-            },
-            |_| {},
-        )?;
+            s.clone()
+        };
+        candidate.blacklist_key(key);
+        self.state_repository.save(&candidate)?;
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(())
     }
 
     pub fn remove_blacklist(&self, key: &str) -> Result<(), AppError> {
-        if !lock_unpoisoned(&self.state)
-            .snapshot
-            .state
-            .blacklist
-            .contains(key)
-        {
-            return Ok(());
-        }
-        self.mutate_state_with(
+        self.mutate_state_if(
             true,
-            |changed| *changed,
+            |s| !s.blacklist.contains(key),
             |state| state.blacklist.remove(key),
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     pub fn clear_blacklist(&self) -> Result<(), AppError> {
-        if lock_unpoisoned(&self.state)
-            .snapshot
-            .state
-            .blacklist
-            .is_empty()
-        {
-            return Ok(());
-        }
-        self.mutate_state_with(
+        self.mutate_state_if(
             true,
-            |changed| *changed,
+            |s| s.blacklist.is_empty(),
             |state| {
                 let changed = !state.blacklist.is_empty();
                 state.clear_blacklist();
                 changed
             },
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     /// Atomically restores previously cleared blacklist keys without overriding current favorites.
@@ -835,48 +836,30 @@ impl ApplicationService {
     }
 
     pub fn remove_recent_search(&self, query: &str) -> Result<(), AppError> {
-        if query.trim().is_empty()
-            || lock_unpoisoned(&self.state)
-                .snapshot
-                .state
-                .recent_searches
-                .is_empty()
-        {
+        if query.trim().is_empty() {
             return Ok(());
         }
-        self.mutate_state_with(
+        self.mutate_state_if(
             false,
-            |changed| *changed,
+            |s| s.recent_searches.is_empty(),
             |state| {
                 let prev_len = state.recent_searches.len();
                 state.remove_recent_search(query);
                 state.recent_searches.len() != prev_len
             },
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     pub fn clear_recent_searches(&self) -> Result<(), AppError> {
-        if lock_unpoisoned(&self.state)
-            .snapshot
-            .state
-            .recent_searches
-            .is_empty()
-        {
-            return Ok(());
-        }
-        self.mutate_state_with(
+        self.mutate_state_if(
             false,
-            |changed| *changed,
+            |s| s.recent_searches.is_empty(),
             |state| {
                 let changed = !state.recent_searches.is_empty();
                 state.clear_recent_searches();
                 changed
             },
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     pub fn record_applied(

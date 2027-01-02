@@ -206,6 +206,9 @@ fn set_lock_screen_on_mta(path: &str) -> Result<(), PlatformError> {
     let file_op = StorageFile::GetFileFromPathAsync(&hpath)
         .map_err(|e| win32_err("StorageFile::GetFileFromPathAsync", e))?;
     let storage_file = await_op(&file_op, "StorageFile::GetFileFromPathAsync", deadline)?;
+    if Instant::now() >= deadline {
+        return Err(PlatformError::LockScreenTimeout);
+    }
     let set_action = LockScreen::SetImageFileAsync(&storage_file)
         .map_err(|e| win32_err("LockScreen::SetImageFileAsync", e))?;
     await_action(&set_action, "LockScreen::SetImageFileAsync", deadline)?;

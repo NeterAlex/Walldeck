@@ -125,8 +125,7 @@ fn safe_file_stem(title: &str) -> String {
                 .is_some_and(|b| matches!(b, b'1'..=b'9')));
     if is_reserved {
         let capped = truncate_utf16_units(stem, MAX_STEM_UTF16_UNITS - 1)
-            .trim_end()
-            .trim_end_matches('.');
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
         format!("_{capped}")
     } else {
         stem.to_string()

@@ -4,7 +4,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app_core::{
     BING_ARCHIVE_MIN_YM, BingArchiveProvider, BingProvider, CoreError, DiskCache, FeedQuery,
@@ -25,7 +25,7 @@ struct MockServer {
 impl Drop for MockServer {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
-        let _ = TcpStream::connect(self.addr);
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -48,11 +48,14 @@ where
     let handler = Arc::new(handler);
 
     let handle = thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for accepted in listener.incoming() {
             if shutdown_clone.load(Ordering::Acquire) {
                 break;
             }
-            let mut stream = stream;
+            let Ok(mut stream) = accepted else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 4096];
             let Ok(n) = stream.read(&mut buf) else {
                 continue;

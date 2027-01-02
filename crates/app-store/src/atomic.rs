@@ -145,7 +145,7 @@ impl Drop for TestDir {
 }
 
 #[cfg(test)]
-pub(crate) fn unique_temp_path(label: &str) -> PathBuf {
+fn unique_temp_path(label: &str) -> PathBuf {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -172,6 +172,9 @@ fn backup_candidate_path(parent: &Path, file_name: &OsStr, epoch: u64, seq: usiz
 /// Moves a corrupted file aside as `<filename>.bak` (or `<filename>.<epoch>[.<seq>].bak`
 /// if a backup already exists) without overwriting previous backups or losing non-UTF-8 names.
 /// Returns `true` when the corrupted file was moved aside successfully.
+///
+/// Assumes single-writer access to the target directory (`hard_link` + `remove_file` and the
+/// `ErrorKind::Unsupported` `rename` fallback are not cross-process atomic).
 pub(crate) fn backup_corrupted_file_checked(path: &Path) -> bool {
     let Some(parent) = resolve_parent_dir(path) else {
         return false;
@@ -184,11 +187,12 @@ pub(crate) fn backup_corrupted_file_checked(path: &Path) -> bool {
         match fs::hard_link(path, &backup) {
             Ok(()) => {
                 if let Err(err) = fs::remove_file(path) {
+                    let _ = fs::remove_file(&backup);
                     tracing::warn!(
                         path = %path.display(),
                         backup = %backup.display(),
                         error = %err,
-                        "linked corrupted backup but failed to remove original file"
+                        "linked corrupted backup but failed to remove original file; removed orphan backup"
                     );
                     return false;
                 }

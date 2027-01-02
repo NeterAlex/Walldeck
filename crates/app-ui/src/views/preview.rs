@@ -430,7 +430,7 @@ pub(crate) fn render_preview_overlay(
     let item_for_download = Rc::clone(item);
     let item_for_fav = Rc::clone(item);
     let reveal_path = preview.resolved_original.clone();
-    let source_url = preview.source_url.as_deref();
+    let source_url = preview.source_url.as_ref();
 
     let mut action_bar = div()
         .id("preview-action-bar")
@@ -569,7 +569,7 @@ pub(crate) fn render_preview_overlay(
             external_link_button(
                 "preview-source-btn",
                 "查看出处",
-                url.to_string(),
+                url.clone(),
                 overlay.text_bright,
                 move |target, _, _, cx| {
                     cx.stop_propagation();
