@@ -5,8 +5,8 @@ mod suggestions;
 
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, IntoElement as _, ParentElement as _, Styled as _,
-    Window, div, px, transparent_black,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _, Window, div, px, transparent_black,
 };
 
 use crate::theme::FluentTokens;
@@ -15,7 +15,7 @@ use crate::views::primitives::{FONT_CAPTION_PX, focus_ring_visible, rem_px};
 pub(crate) use self::chips::render_active_filter_chips;
 pub(crate) use self::popover::render_filter_popover;
 pub use self::state::CollectionSourceFilter;
-pub(crate) use self::state::{FilterChipKind, TabFilterState, WH_CAT_ALL};
+pub(crate) use self::state::{FilterChipKind, TabFilterState};
 pub(crate) use self::suggestions::render_search_suggestions;
 
 pub(super) fn section_label(text: &'static str, tokens: FluentTokens) -> AnyElement {
