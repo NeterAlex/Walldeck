@@ -26,8 +26,8 @@ use gpui_kit::transparent_black;
 use crate::theme::FluentTokens;
 use crate::views::primitives::{
     FONT_BODY_PX, FONT_CAPTION_PX, FONT_TITLE_PX, RADIUS_FULL_PX, RADIUS_MD_PX, RADIUS_SM_PX,
-    TOPBAR_HEIGHT_PX, focus_ring_visible, rem_px, rem_scale, render_segmented_control,
-    shortcut_hint_badge,
+    SegmentedControlStyle, TOPBAR_HEIGHT_PX, focus_ring_visible, rem_px, rem_scale,
+    render_segmented_control, shortcut_hint_badge,
 };
 
 use super::ArchivePickerKind;
@@ -109,9 +109,11 @@ impl MainWindow {
                     .copied()
                     .map(|s| (s, s.label())),
                 |s| active == s,
-                "toolbar-sort",
-                24.0,
-                8.0,
+                SegmentedControlStyle {
+                    id_prefix: "toolbar-sort",
+                    height_px: 24.0,
+                    px_pad: 8.0,
+                },
                 tokens,
                 cx,
                 |this, sorting, _, cx| this.set_wallhaven_sorting(sorting, cx),
@@ -123,9 +125,11 @@ impl MainWindow {
             left = left.child(render_segmented_control(
                 KonachanSorting::ALL.iter().copied().map(|s| (s, s.label())),
                 |s| active == s,
-                "toolbar-kc-sort",
-                24.0,
-                8.0,
+                SegmentedControlStyle {
+                    id_prefix: "toolbar-kc-sort",
+                    height_px: 24.0,
+                    px_pad: 8.0,
+                },
                 tokens,
                 cx,
                 |this, sorting, _, cx| this.set_konachan_sorting(sorting, cx),

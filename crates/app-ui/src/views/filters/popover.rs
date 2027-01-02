@@ -97,11 +97,15 @@ fn render_pill_group(
         .into_any_element()
 }
 
-fn render_enum_pills<T: Copy + std::fmt::Debug + 'static>(
+struct EnumPillSpec<T> {
     title: &'static str,
     id_prefix: &'static str,
-    items: impl IntoIterator<Item = T>,
     label_of: fn(T) -> &'static str,
+}
+
+fn render_enum_pills<T: Copy + std::fmt::Debug + 'static>(
+    spec: EnumPillSpec<T>,
+    items: impl IntoIterator<Item = T>,
     is_active: impl Fn(T) -> bool,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
@@ -110,8 +114,8 @@ fn render_enum_pills<T: Copy + std::fmt::Debug + 'static>(
     let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
     for value in items {
         row = row.child(filter_pill(
-            format!("{id_prefix}-{value:?}"),
-            label_of(value),
+            format!("{}-{value:?}", spec.id_prefix),
+            (spec.label_of)(value),
             is_active(value),
             tokens,
             cx.listener(move |this, _, _, cx| on_select(this, value, cx)),
@@ -122,7 +126,7 @@ fn render_enum_pills<T: Copy + std::fmt::Debug + 'static>(
         .flex()
         .flex_col()
         .gap(rem_px(6.0))
-        .child(section_label(title, tokens))
+        .child(section_label(spec.title, tokens))
         .child(row)
         .into_any_element()
 }
@@ -135,10 +139,12 @@ fn render_resolution_group(
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     render_enum_pills(
-        "分辨率",
-        "filter-res",
+        EnumPillSpec {
+            title: "分辨率",
+            id_prefix: "filter-res",
+            label_of: ResolutionTier::label,
+        },
         tiers.iter().copied(),
-        ResolutionTier::label,
         |t| t == current,
         tokens,
         cx,
@@ -153,10 +159,12 @@ fn render_orientation_group(
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     render_enum_pills(
-        "方向",
-        "filter-ori",
+        EnumPillSpec {
+            title: "方向",
+            id_prefix: "filter-ori",
+            label_of: OrientationFilter::label,
+        },
         OrientationFilter::ALL.iter().copied(),
-        OrientationFilter::label,
         |o| o == current,
         tokens,
         cx,

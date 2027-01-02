@@ -217,13 +217,17 @@ pub(crate) fn segmented_button(
     slot.child(btn)
 }
 
+pub(crate) struct SegmentedControlStyle {
+    pub(crate) id_prefix: &'static str,
+    pub(crate) height_px: f32,
+    pub(crate) px_pad: f32,
+}
+
 /// Shared segmented-control group with zero heap allocations for options or handlers.
 pub(crate) fn render_segmented_control<V: 'static, T: Copy + std::fmt::Debug + 'static>(
     items: impl IntoIterator<Item = (T, &'static str), IntoIter: ExactSizeIterator>,
     is_active: impl Fn(T) -> bool,
-    id_prefix: &'static str,
-    height_px: f32,
-    px_pad: f32,
+    style: SegmentedControlStyle,
     tokens: FluentTokens,
     cx: &mut gpui_kit::Context<V>,
     on_select: impl Fn(&mut V, T, &mut Window, &mut gpui_kit::Context<V>) + Copy + 'static,
@@ -235,13 +239,13 @@ pub(crate) fn render_segmented_control<V: 'static, T: Copy + std::fmt::Debug + '
         let active = is_active(value);
         track = track.child(segmented_button(
             SegmentButtonProps {
-                id: SharedString::from(format!("{id_prefix}-{value:?}")).into(),
+                id: SharedString::from(format!("{}-{value:?}", style.id_prefix)).into(),
                 label,
                 active,
                 idx,
                 total,
-                height_px,
-                px_pad,
+                height_px: style.height_px,
+                px_pad: style.px_pad,
             },
             tokens,
             cx.listener(move |this, _, window, cx| {

@@ -6,12 +6,14 @@ use gpui_kit::{Context, IntoElement as _, SharedString, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::{provider_label, rem_px, render_segmented_control};
+use crate::views::primitives::{
+    SegmentedControlStyle, provider_label, rem_px, render_segmented_control,
+};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_row_with_tooltip,
-    render_switch_row,
+    SettingSection, SettingsQuery, SwitchRowProps, push_section_if_non_empty, render_row,
+    render_row_with_tooltip, render_switch_row,
 };
 
 fn format_blacklist_label(key: &str) -> (&str, &str) {
@@ -30,11 +32,13 @@ pub(super) fn append(
     let mut rot_rows = Vec::new();
     if query.matches("轮换 自动轮换 启用定时 切换壁纸") {
         rot_rows.push(render_switch_row(
-            "switch-rotation-enabled",
-            "icons/clock.svg",
-            "启用自动轮换",
-            "按设定间隔在后台自动更换壁纸",
-            cfg.rotation_enabled,
+            SwitchRowProps {
+                id: "switch-rotation-enabled",
+                icon_path: "icons/clock.svg",
+                title: "启用自动轮换",
+                subtitle: "按设定间隔在后台自动更换壁纸",
+                checked: cfg.rotation_enabled,
+            },
             tokens,
             cx,
             MainWindow::set_rotation_enabled,
@@ -85,11 +89,13 @@ pub(super) fn append(
     let mut rule_rows = Vec::new();
     if query.matches("轮换 应用规则 全屏 避让 游戏 演示 跳过") {
         rule_rows.push(render_switch_row(
-            "switch-skip-fullscreen",
-            "icons/pause.svg",
-            "全屏时自动避让",
-            "游戏或演示全屏时跳过本轮切换",
-            cfg.skip_fullscreen,
+            SwitchRowProps {
+                id: "switch-skip-fullscreen",
+                icon_path: "icons/pause.svg",
+                title: "全屏时自动避让",
+                subtitle: "游戏或演示全屏时跳过本轮切换",
+                checked: cfg.skip_fullscreen,
+            },
             tokens,
             cx,
             MainWindow::set_skip_fullscreen,
@@ -97,11 +103,13 @@ pub(super) fn append(
     }
     if query.matches("轮换 应用规则 锁屏 同步 自动轮换 切换") {
         rule_rows.push(render_switch_row(
-            "switch-sync-lock-rotation",
-            "icons/lock.svg",
-            "轮换时同步锁屏壁纸",
-            "自动切换桌面壁纸后同步更新锁屏",
-            cfg.sync_lock_screen_with_rotation,
+            SwitchRowProps {
+                id: "switch-sync-lock-rotation",
+                icon_path: "icons/lock.svg",
+                title: "轮换时同步锁屏壁纸",
+                subtitle: "自动切换桌面壁纸后同步更新锁屏",
+                checked: cfg.sync_lock_screen_with_rotation,
+            },
             tokens,
             cx,
             MainWindow::set_sync_lock_screen_with_rotation,
@@ -121,9 +129,11 @@ pub(super) fn append(
                     (WallpaperFitMode::Span, "跨屏"),
                 ],
                 |fit| active_fit == fit,
-                "fit",
-                26.0,
-                11.0,
+                SegmentedControlStyle {
+                    id_prefix: "fit",
+                    height_px: 26.0,
+                    px_pad: 11.0,
+                },
                 tokens,
                 cx,
                 |this, fit, _, cx| this.set_default_fit(fit, cx),

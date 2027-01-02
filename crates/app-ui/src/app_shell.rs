@@ -628,7 +628,7 @@ fn open_or_focus_window(
                     .expect("open_window ran its build closure");
                 Ok::<(AnyWindowHandle, Entity<MainWindow>), anyhow::Error>((handle.into(), view))
             }
-            Err(err) => Err(err.into()),
+            Err(err) => Err(err),
         };
         match open_outcome {
             Ok((handle, view)) => {

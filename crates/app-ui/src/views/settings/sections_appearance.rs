@@ -6,12 +6,14 @@ use gpui_kit::{Context, Entity, IntoElement as _, ParentElement as _, Styled as 
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::{FONT_CAPTION_PX, rem_px, render_segmented_control};
+use crate::views::primitives::{
+    FONT_CAPTION_PX, SegmentedControlStyle, rem_px, render_segmented_control,
+};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_stacked_row,
-    render_switch_row,
+    SettingSection, SettingsQuery, SwitchRowProps, push_section_if_non_empty, render_row,
+    render_stacked_row, render_switch_row,
 };
 
 fn keyword_input_column(
@@ -57,9 +59,11 @@ pub(super) fn append(
                     (ThemeMode::System, "跟随系统"),
                 ],
                 |mode| active_theme == mode,
-                "theme-mode",
-                26.0,
-                11.0,
+                SegmentedControlStyle {
+                    id_prefix: "theme-mode",
+                    height_px: 26.0,
+                    px_pad: 11.0,
+                },
                 tokens,
                 cx,
                 |this, mode, window, cx| this.set_theme_mode(mode, window, cx),
@@ -93,9 +97,11 @@ pub(super) fn append(
                     (WindowBackdropMode::Acrylic, "Acrylic"),
                 ],
                 |mode| active_backdrop == mode,
-                "backdrop-mode",
-                26.0,
-                11.0,
+                SegmentedControlStyle {
+                    id_prefix: "backdrop-mode",
+                    height_px: 26.0,
+                    px_pad: 11.0,
+                },
                 tokens,
                 cx,
                 |this, mode, window, cx| this.set_backdrop_mode(mode, window, cx),
@@ -116,9 +122,11 @@ pub(super) fn append(
                     .copied()
                     .map(|mode| (mode, mode.label())),
                 |mode| active_motion == mode,
-                "motion-mode",
-                26.0,
-                11.0,
+                SegmentedControlStyle {
+                    id_prefix: "motion-mode",
+                    height_px: 26.0,
+                    px_pad: 11.0,
+                },
                 tokens,
                 cx,
                 |this, mode, _, cx| this.set_motion_mode(mode, cx),
@@ -138,11 +146,13 @@ pub(super) fn append(
     let mut sync_rows = Vec::new();
     if query.matches("外观 主题联动 随系统深浅色切换壁纸 亮度 自动") {
         sync_rows.push(render_switch_row(
-            "switch-sync-wallpaper-theme",
-            "icons/image.svg",
-            "随系统深浅色换壁纸",
-            "深浅色切换时匹配对应亮度的壁纸",
-            cfg.sync_wallpaper_with_theme,
+            SwitchRowProps {
+                id: "switch-sync-wallpaper-theme",
+                icon_path: "icons/image.svg",
+                title: "随系统深浅色换壁纸",
+                subtitle: "深浅色切换时匹配对应亮度的壁纸",
+                checked: cfg.sync_wallpaper_with_theme,
+            },
             tokens,
             cx,
             MainWindow::set_sync_wallpaper_with_theme,

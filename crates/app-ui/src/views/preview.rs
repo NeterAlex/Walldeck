@@ -34,76 +34,96 @@ fn preview_badge_pill(label: &'static str, bg: Hsla, border: Hsla, fg: Hsla) -> 
         .child(label)
 }
 
-fn render_preview_nav_button(
+struct PreviewNavButtonProps {
     id: &'static str,
     aria_label: &'static str,
     tooltip: &'static str,
     icon: IconName,
     enabled: bool,
     delta: isize,
+}
+
+fn render_preview_nav_button(
+    props: PreviewNavButtonProps,
     overlay: OverlayPalette,
     cx: &mut Context<MainWindow>,
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
 
     focus_ring_visible(
-        BaseButton::new(id)
-            .accessibility_label(aria_label)
-            .disabled(!enabled)
+        BaseButton::new(props.id)
+            .accessibility_label(props.aria_label)
+            .disabled(!props.enabled)
             .size(rem_px(36.0))
             .rounded(px(RADIUS_FULL_PX))
             .bg(overlay.stage_panel)
             .border_1()
             .border_color(overlay.border)
-            .opacity(if enabled { 1.0 } else { 0.3 })
-            .when(enabled, |d| {
+            .opacity(if props.enabled { 1.0 } else { 0.3 })
+            .when(props.enabled, |d| {
                 d.hover(move |style| style.bg(overlay.nav_hover))
             })
-            .tooltip(ui_tooltip(tooltip))
+            .tooltip(ui_tooltip(props.tooltip))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.step_preview(delta, window, cx);
+                this.step_preview(props.delta, window, cx);
             }))
-            .child(Icon::new(icon).small().text_color(overlay.text_bright)),
+            .child(
+                Icon::new(props.icon)
+                    .small()
+                    .text_color(overlay.text_bright),
+            ),
         overlay.text_bright,
     )
     .into_any_element()
 }
 
-fn busy_action_button(
+struct BusyActionProps {
     id: &'static str,
     busy: bool,
     idle_label: &'static str,
     busy_label: &'static str,
     busy_aria: &'static str,
     icon_path: &'static str,
+}
+
+fn busy_action_button(
+    props: BusyActionProps,
     overlay: OverlayPalette,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> BaseButton {
     use gpui_kit::IntoElement as _;
 
     overlay_pill_button(
-        id,
-        if busy { busy_aria } else { idle_label },
-        busy,
+        props.id,
+        if props.busy {
+            props.busy_aria
+        } else {
+            props.idle_label
+        },
+        props.busy,
         false,
         false,
         on_click,
     )
-    .child(if busy {
+    .child(if props.busy {
         Spinner::new()
             .xsmall()
             .color(overlay.text_bright)
             .into_any_element()
     } else {
         Icon::default()
-            .path(icon_path)
+            .path(props.icon_path)
             .xsmall()
             .text_color(overlay.text_bright)
             .into_any_element()
     })
-    .child(if busy { busy_label } else { idle_label })
+    .child(if props.busy {
+        props.busy_label
+    } else {
+        props.idle_label
+    })
 }
 
 pub(crate) fn render_preview_overlay(
@@ -293,22 +313,26 @@ pub(crate) fn render_preview_overlay(
         );
 
     let prev_btn = render_preview_nav_button(
-        "preview-prev-btn",
-        "上一张",
-        "上一张 (←)",
-        IconName::ChevronLeft,
-        can_prev,
-        -1,
+        PreviewNavButtonProps {
+            id: "preview-prev-btn",
+            aria_label: "上一张",
+            tooltip: "上一张 (←)",
+            icon: IconName::ChevronLeft,
+            enabled: can_prev,
+            delta: -1,
+        },
         overlay,
         cx,
     );
     let next_btn = render_preview_nav_button(
-        "preview-next-btn",
-        "下一张",
-        "下一张 (→)",
-        IconName::ChevronRight,
-        can_next,
-        1,
+        PreviewNavButtonProps {
+            id: "preview-next-btn",
+            aria_label: "下一张",
+            tooltip: "下一张 (→)",
+            icon: IconName::ChevronRight,
+            enabled: can_next,
+            delta: 1,
+        },
         overlay,
         cx,
     );
@@ -453,12 +477,14 @@ pub(crate) fn render_preview_overlay(
             .child("设为壁纸"),
         )
         .child(busy_action_button(
-            "preview-lockscreen-btn",
-            is_lock_applying,
-            "设为锁屏",
-            "设置中…",
-            "正在设置锁屏",
-            "icons/lock.svg",
+            BusyActionProps {
+                id: "preview-lockscreen-btn",
+                busy: is_lock_applying,
+                idle_label: "设为锁屏",
+                busy_label: "设置中…",
+                busy_aria: "正在设置锁屏",
+                icon_path: "icons/lock.svg",
+            },
             overlay,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -466,12 +492,14 @@ pub(crate) fn render_preview_overlay(
             }),
         ))
         .child(busy_action_button(
-            "preview-download-btn",
-            is_downloading,
-            "下载原图",
-            "下载中…",
-            "正在下载图片",
-            "icons/download.svg",
+            BusyActionProps {
+                id: "preview-download-btn",
+                busy: is_downloading,
+                idle_label: "下载原图",
+                busy_label: "下载中…",
+                busy_aria: "正在下载图片",
+                icon_path: "icons/download.svg",
+            },
             overlay,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();

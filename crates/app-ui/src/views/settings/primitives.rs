@@ -207,23 +207,27 @@ pub(super) fn render_stacked_row(
         .into_any_element()
 }
 
+pub(super) struct SwitchRowProps {
+    pub(super) id: &'static str,
+    pub(super) icon_path: &'static str,
+    pub(super) title: &'static str,
+    pub(super) subtitle: &'static str,
+    pub(super) checked: bool,
+}
+
 pub(super) fn render_switch_row(
-    id: &'static str,
-    icon_path: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    checked: bool,
+    props: SwitchRowProps,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
     on_toggle: fn(&mut MainWindow, bool, &mut Context<MainWindow>),
 ) -> AnyElement {
     render_row(
-        icon_path,
-        title,
-        subtitle,
-        Switch::new(id)
-            .accessibility_label(title)
-            .checked(checked)
+        props.icon_path,
+        props.title,
+        props.subtitle,
+        Switch::new(props.id)
+            .accessibility_label(props.title)
+            .checked(props.checked)
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 on_toggle(this, *checked, cx);
             }))
@@ -283,24 +287,28 @@ pub(super) fn render_open_dir_row(
     )
 }
 
+pub(super) struct ApiKeyRowProps<'a> {
+    pub(super) title: &'static str,
+    pub(super) subtitle: &'static str,
+    pub(super) save_btn_id: &'static str,
+    pub(super) input: &'a Entity<InputState>,
+    pub(super) saved_value: &'a str,
+    pub(super) aria_label: &'static str,
+}
+
 pub(super) fn render_api_key_row(
-    title: &'static str,
-    subtitle: &'static str,
-    save_btn_id: &'static str,
-    input: &Entity<InputState>,
-    saved_value: &str,
-    aria_label: &'static str,
+    props: ApiKeyRowProps<'_>,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
     on_save: fn(&mut MainWindow, &mut Context<MainWindow>),
 ) -> AnyElement {
-    let dirty = input.read(cx).value().trim() != saved_value.trim();
+    let dirty = props.input.read(cx).value().trim() != props.saved_value.trim();
     render_stacked_row(
         "icons/eye-off.svg",
-        title,
-        subtitle,
+        props.title,
+        props.subtitle,
         Some(
-            Button::new(save_btn_id)
+            Button::new(props.save_btn_id)
                 .primary()
                 .small()
                 .label("保存")
@@ -310,10 +318,10 @@ pub(super) fn render_api_key_row(
                 }))
                 .into_any_element(),
         ),
-        Input::new(input)
+        Input::new(props.input)
             .small()
             .mask_toggle()
-            .aria_label(aria_label)
+            .aria_label(props.aria_label)
             .into_any_element(),
         tokens,
     )

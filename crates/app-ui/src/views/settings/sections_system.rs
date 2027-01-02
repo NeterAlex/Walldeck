@@ -17,8 +17,8 @@ use crate::views::primitives::{
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_open_dir_row, render_row,
-    render_slider_row, render_stacked_row, render_switch_row,
+    SettingSection, SettingsQuery, SwitchRowProps, push_section_if_non_empty, render_open_dir_row,
+    render_row, render_slider_row, render_stacked_row, render_switch_row,
 };
 
 const GITHUB_URL: &str = "https://github.com/NeterAlex/Walldeck";
@@ -233,11 +233,13 @@ pub(super) fn append_system(
     let mut sys_rows = Vec::new();
     if query.matches("系统 开机自启 自启动 登录 启动") {
         sys_rows.push(render_switch_row(
-            "switch-autostart",
-            "icons/play.svg",
-            "开机自启",
-            "登录 Windows 后自动在后台运行",
-            cfg.autostart,
+            SwitchRowProps {
+                id: "switch-autostart",
+                icon_path: "icons/play.svg",
+                title: "开机自启",
+                subtitle: "登录 Windows 后自动在后台运行",
+                checked: cfg.autostart,
+            },
             tokens,
             cx,
             MainWindow::set_autostart,
@@ -246,11 +248,13 @@ pub(super) fn append_system(
     if query.matches("系统 全局快捷键 热键 hotkey ctrl alt shift 下一张 上一张 锁屏 收藏")
     {
         sys_rows.push(render_switch_row(
-            "switch-global-hotkeys",
-            "icons/keyboard.svg",
-            "启用全局快捷键",
-            "Ctrl+Alt+Shift + N/P/L/F（下一张/上一张/锁屏/收藏）",
-            cfg.global_hotkeys_enabled,
+            SwitchRowProps {
+                id: "switch-global-hotkeys",
+                icon_path: "icons/keyboard.svg",
+                title: "启用全局快捷键",
+                subtitle: "Ctrl+Alt+Shift + N/P/L/F（下一张/上一张/锁屏/收藏）",
+                checked: cfg.global_hotkeys_enabled,
+            },
             tokens,
             cx,
             MainWindow::set_global_hotkeys_enabled,

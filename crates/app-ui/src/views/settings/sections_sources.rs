@@ -10,12 +10,14 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::{FONT_CAPTION_PX, rem_px, render_segmented_control};
+use crate::views::primitives::{
+    FONT_CAPTION_PX, SegmentedControlStyle, rem_px, render_segmented_control,
+};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_api_key_row, render_row,
-    render_row_with_tooltip, render_stacked_row,
+    ApiKeyRowProps, SettingSection, SettingsQuery, push_section_if_non_empty, render_api_key_row,
+    render_row, render_row_with_tooltip, render_stacked_row,
 };
 
 pub(super) fn append_sources(
@@ -39,9 +41,11 @@ pub(super) fn append_sources(
                     .copied()
                     .map(|s| (s, s.label())),
                 |s| active_sorting == s,
-                "wh-default-sort",
-                26.0,
-                11.0,
+                SegmentedControlStyle {
+                    id_prefix: "wh-default-sort",
+                    height_px: 26.0,
+                    px_pad: 11.0,
+                },
                 tokens,
                 cx,
                 |this, sorting, _, cx| this.set_wallhaven_sorting(sorting, cx),
@@ -52,12 +56,14 @@ pub(super) fn append_sources(
     }
     if query.matches("图源 wallhaven api key 密钥") {
         wh_rows.push(render_api_key_row(
-            "API Key（可选）",
-            "留空仅浏览常规内容",
-            "save-wh-key-btn",
-            &view.wallhaven_key_input,
-            &cfg.wallhaven_api_key,
-            "Wallhaven API Key",
+            ApiKeyRowProps {
+                title: "API Key（可选）",
+                subtitle: "留空仅浏览常规内容",
+                save_btn_id: "save-wh-key-btn",
+                input: &view.wallhaven_key_input,
+                saved_value: &cfg.wallhaven_api_key,
+                aria_label: "Wallhaven API Key",
+            },
             tokens,
             cx,
             MainWindow::save_wallhaven_key,
@@ -75,9 +81,11 @@ pub(super) fn append_sources(
                 render_segmented_control(
                     [(0usize, "SFW"), (1usize, "Sketchy"), (2usize, "NSFW")],
                     move |bit| purity_bits[bit],
-                    "wh-purity",
-                    26.0,
-                    11.0,
+                    SegmentedControlStyle {
+                        id_prefix: "wh-purity",
+                        height_px: 26.0,
+                        px_pad: 11.0,
+                    },
                     tokens,
                     cx,
                     |this, bit, _, cx| this.toggle_wallhaven_purity_bit(bit, cx),
@@ -120,12 +128,14 @@ pub(super) fn append_sources(
             "Pexels",
             None,
             vec![render_api_key_row(
-                "API Key",
-                "使用个人 Key，界面保留摄影师署名",
-                "save-pexels-key-btn",
-                &view.pexels_key_input,
-                &cfg.pexels_api_key,
-                "Pexels API Key",
+                ApiKeyRowProps {
+                    title: "API Key",
+                    subtitle: "使用个人 Key，界面保留摄影师署名",
+                    save_btn_id: "save-pexels-key-btn",
+                    input: &view.pexels_key_input,
+                    saved_value: &cfg.pexels_api_key,
+                    aria_label: "Pexels API Key",
+                },
                 tokens,
                 cx,
                 MainWindow::save_pexels_key,
@@ -140,12 +150,14 @@ pub(super) fn append_sources(
             "Unsplash",
             None,
             vec![render_api_key_row(
-                "Access Key",
-                "需保留署名，应用壁纸时自动上报下载",
-                "save-unsplash-key-btn",
-                &view.unsplash_key_input,
-                &cfg.unsplash_access_key,
-                "Unsplash Access Key",
+                ApiKeyRowProps {
+                    title: "Access Key",
+                    subtitle: "需保留署名，应用壁纸时自动上报下载",
+                    save_btn_id: "save-unsplash-key-btn",
+                    input: &view.unsplash_key_input,
+                    saved_value: &cfg.unsplash_access_key,
+                    aria_label: "Unsplash Access Key",
+                },
                 tokens,
                 cx,
                 MainWindow::save_unsplash_key,
@@ -299,9 +311,11 @@ pub(super) fn append_network(
                     (ProxyMode::Custom, "自定义"),
                 ],
                 |mode| active_proxy == mode,
-                "proxy-mode",
-                26.0,
-                11.0,
+                SegmentedControlStyle {
+                    id_prefix: "proxy-mode",
+                    height_px: 26.0,
+                    px_pad: 11.0,
+                },
                 tokens,
                 cx,
                 |this, mode, _, cx| this.set_proxy_mode(mode, cx),
