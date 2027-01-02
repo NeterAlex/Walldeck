@@ -22,7 +22,6 @@ use app_core::GalleryStateFlags;
 use app_core::SidebarSummary;
 use app_core::WallpaperItem;
 use app_domain::AppConfig;
-use app_domain::KonachanSorting;
 use app_domain::MAX_ORIGINAL_CACHE_MB;
 use app_domain::MAX_THUMB_CACHE_MB;
 use app_domain::MIN_ORIGINAL_CACHE_MB;
@@ -30,7 +29,6 @@ use app_domain::MIN_THUMB_CACHE_MB;
 use app_domain::ProxyMode;
 use app_domain::RotationInterval;
 use app_domain::RotationSource;
-use app_domain::WallhavenSorting;
 use app_domain::current_year_month;
 use gpui_kit::AnyView;
 use gpui_kit::App;
@@ -117,7 +115,7 @@ pub fn ensure_keybindings(cx: &mut App) {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreviewState {
-    pub(crate) item: WallpaperItem,
+    pub(crate) item: Rc<WallpaperItem>,
     pub(crate) row_index: Option<usize>,
     pub(crate) resolved_original: Option<PathBuf>,
     pub(crate) loading_original: bool,
@@ -275,16 +273,20 @@ impl NavTab {
         }
     }
 
+    pub(super) fn feed_source(self) -> Option<app_domain::FeedSource> {
+        match self {
+            Self::Bing => Some(app_domain::FeedSource::Bing),
+            Self::Wallhaven => Some(app_domain::FeedSource::Wallhaven),
+            Self::Pexels => Some(app_domain::FeedSource::Pexels),
+            Self::Unsplash => Some(app_domain::FeedSource::Unsplash),
+            Self::Konachan => Some(app_domain::FeedSource::Konachan),
+            Self::Local => Some(app_domain::FeedSource::Local),
+            Self::Favorites | Self::History | Self::Settings => None,
+        }
+    }
+
     pub fn is_feed(self) -> bool {
-        matches!(
-            self,
-            Self::Bing
-                | Self::Wallhaven
-                | Self::Pexels
-                | Self::Unsplash
-                | Self::Konachan
-                | Self::Local
-        )
+        self.feed_source().is_some()
     }
 
     pub(crate) fn is_online_tag_feed(self) -> bool {
@@ -327,8 +329,34 @@ pub enum BannerKind {
 #[derive(Debug, Clone)]
 pub struct BannerMessage {
     pub kind: BannerKind,
-    pub text: String,
+    pub text: SharedString,
     pub show_network_actions: bool,
+}
+
+impl BannerMessage {
+    pub(crate) fn info(text: impl Into<SharedString>) -> Self {
+        Self {
+            kind: BannerKind::Info,
+            text: text.into(),
+            show_network_actions: false,
+        }
+    }
+
+    pub(crate) fn warning(text: impl Into<SharedString>) -> Self {
+        Self {
+            kind: BannerKind::Warning,
+            text: text.into(),
+            show_network_actions: false,
+        }
+    }
+
+    pub(crate) fn error(text: impl Into<SharedString>, show_network_actions: bool) -> Self {
+        Self {
+            kind: BannerKind::Error,
+            text: text.into(),
+            show_network_actions,
+        }
+    }
 }
 
 struct TooltipLabel {
@@ -435,7 +463,7 @@ pub struct MainWindow {
     pub(crate) preview: Option<PreviewState>,
     preview_request_id: u64,
     apply_seq: Arc<AtomicU64>,
-    pub(crate) monitor_picker_item: Option<WallpaperItem>,
+    pub(crate) monitor_picker_item: Option<Rc<WallpaperItem>>,
     pub(crate) cache_stats: CacheStats,
 
     // Controls
@@ -453,6 +481,25 @@ pub struct MainWindow {
     pub(crate) thumb_limit_slider: Entity<SliderState>,
     pub(crate) original_limit_slider: Entity<SliderState>,
     _subscriptions: Vec<Subscription>,
+}
+
+fn make_select<T, V>(
+    values: &[V],
+    active: V,
+    wrap: fn(V) -> T,
+    window: &mut Window,
+    cx: &mut Context<MainWindow>,
+) -> Entity<SelectState<Vec<T>>>
+where
+    V: Copy + PartialEq,
+    T: SelectItem<Value = V> + 'static,
+{
+    let items: Vec<T> = values.iter().copied().map(wrap).collect();
+    let idx = items
+        .iter()
+        .position(|opt| *opt.value() == active)
+        .map(IndexPath::new);
+    cx.new(|cx| SelectState::new(items, idx, window, cx))
 }
 
 impl MainWindow {
@@ -474,80 +521,83 @@ impl MainWindow {
             .unwrap_or_else(|| (1, service.sorted_blacklist()));
         let cache_stats = CacheStats::default();
 
-        let search_input = cx.new(|cx| InputState::new(window, cx));
-        search_input.update(cx, |state, cx| {
-            state.set_placeholder(NavTab::Bing.search_placeholder(), window, cx);
-        });
-        let settings_search_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_placeholder("搜索设置", window, cx);
-            s
-        });
-        let wallhaven_key_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).masked(true);
-            s.set_placeholder("留空仅浏览常规内容", window, cx);
-            s.set_value(cfg.wallhaven_api_key.clone(), window, cx);
-            s
-        });
-        let pexels_key_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).masked(true);
-            s.set_placeholder("填入 Pexels API Key", window, cx);
-            s.set_value(cfg.pexels_api_key.clone(), window, cx);
-            s
-        });
-        let unsplash_key_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).masked(true);
-            s.set_placeholder("填入 Unsplash Access Key", window, cx);
-            s.set_value(cfg.unsplash_access_key.clone(), window, cx);
-            s
-        });
-        let light_kw_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_placeholder("例如：sky, minimal", window, cx);
-            s.set_value(cfg.light_wallpaper_keyword.clone(), window, cx);
-            s
-        });
-        let dark_kw_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_placeholder("例如：night, dark", window, cx);
-            s.set_value(cfg.dark_wallpaper_keyword.clone(), window, cx);
-            s
-        });
-        let local_folder_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_placeholder(r"例如：D:\Wallpapers", window, cx);
-            s
-        });
-        let proxy_url_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_placeholder("http://127.0.0.1:7890", window, cx);
-            s.set_value(cfg.custom_proxy_url.clone(), window, cx);
-            s
-        });
+        let make_input = |placeholder: &'static str,
+                          initial: Option<&str>,
+                          masked: bool,
+                          window: &mut Window,
+                          cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut s = InputState::new(window, cx);
+                if masked {
+                    s = s.masked(true);
+                }
+                s.set_placeholder(placeholder, window, cx);
+                if let Some(value) = initial {
+                    s.set_value(value.to_string(), window, cx);
+                }
+                s
+            })
+        };
+        let search_input = make_input(NavTab::Bing.search_placeholder(), None, false, window, cx);
+        let settings_search_input = make_input("搜索设置", None, false, window, cx);
+        let wallhaven_key_input = make_input(
+            "留空仅浏览常规内容",
+            Some(cfg.wallhaven_api_key.as_str()),
+            true,
+            window,
+            cx,
+        );
+        let pexels_key_input = make_input(
+            "填入 Pexels API Key",
+            Some(cfg.pexels_api_key.as_str()),
+            true,
+            window,
+            cx,
+        );
+        let unsplash_key_input = make_input(
+            "填入 Unsplash Access Key",
+            Some(cfg.unsplash_access_key.as_str()),
+            true,
+            window,
+            cx,
+        );
+        let light_kw_input = make_input(
+            "例如：sky, minimal",
+            Some(cfg.light_wallpaper_keyword.as_str()),
+            false,
+            window,
+            cx,
+        );
+        let dark_kw_input = make_input(
+            "例如：night, dark",
+            Some(cfg.dark_wallpaper_keyword.as_str()),
+            false,
+            window,
+            cx,
+        );
+        let local_folder_input = make_input(r"例如：D:\Wallpapers", None, false, window, cx);
+        let proxy_url_input = make_input(
+            "http://127.0.0.1:7890",
+            Some(cfg.custom_proxy_url.as_str()),
+            false,
+            window,
+            cx,
+        );
 
-        let interval_items: Vec<RotationIntervalOption> = RotationInterval::ALL
-            .iter()
-            .copied()
-            .map(RotationIntervalOption)
-            .collect();
-        let interval_idx = interval_items
-            .iter()
-            .position(|opt| opt.0 == cfg.rotation_interval)
-            .map(IndexPath::new);
-        let rotation_interval_select =
-            cx.new(|cx| SelectState::new(interval_items, interval_idx, window, cx));
-
-        let source_items: Vec<RotationSourceOption> = RotationSource::ALL
-            .iter()
-            .copied()
-            .map(RotationSourceOption)
-            .collect();
-        let source_idx = source_items
-            .iter()
-            .position(|opt| opt.0 == cfg.rotation_source)
-            .map(IndexPath::new);
-        let rotation_source_select =
-            cx.new(|cx| SelectState::new(source_items, source_idx, window, cx));
+        let rotation_interval_select = make_select(
+            RotationInterval::ALL,
+            cfg.rotation_interval,
+            RotationIntervalOption,
+            window,
+            cx,
+        );
+        let rotation_source_select = make_select(
+            RotationSource::ALL,
+            cfg.rotation_source,
+            RotationSourceOption,
+            window,
+            cx,
+        );
 
         let thumb_limit_slider = cx.new(|_| {
             SliderState::new()
@@ -563,6 +613,30 @@ impl MainWindow {
                 .step(100.0)
                 .default_value(cfg.original_cache_limit_mb as f32)
         });
+
+        let subscribe_input_submit = |input: &Entity<InputState>,
+                                      on_enter: fn(&mut Self, &mut Context<Self>),
+                                      cx: &mut Context<Self>| {
+            cx.subscribe(input, move |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => on_enter(this, cx),
+                _ => {}
+            })
+        };
+        let subscribe_cache_slider = |slider: &Entity<SliderState>,
+                                      min_mb: u64,
+                                      max_mb: u64,
+                                      assign: fn(&mut Self, u64),
+                                      cx: &mut Context<Self>| {
+            cx.subscribe(slider, move |this, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let mb = (val.start().round() as u64).clamp(min_mb, max_mb);
+                    assign(this, mb);
+                    this.schedule_cache_limit_save(cx);
+                    cx.notify();
+                }
+            })
+        };
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe(
@@ -582,15 +656,7 @@ impl MainWindow {
                 }
                 InputEvent::PressEnter { .. } => {
                     let kw = this.search_input.read(cx).value().trim().to_string();
-                    this.search_terms.insert(this.active_tab, kw.clone());
-                    this.search_suggest_open = false;
-                    if this.active_tab.is_feed()
-                        && !kw.is_empty()
-                        && let Err(error) = this.service.push_recent_search(&kw)
-                    {
-                        tracing::warn!(%error, "failed to persist recent search");
-                    }
-                    this.reload_active_tab(cx);
+                    this.submit_search_term(kw, cx);
                 }
                 InputEvent::Change => {
                     let val = this.search_input.read(cx).value().to_string();
@@ -603,12 +669,14 @@ impl MainWindow {
                         return;
                     }
                     let term_changed = val.trim() != prev.trim();
+                    let empty_changed = val.is_empty() != prev.is_empty()
+                        || val.trim().is_empty() != prev.trim().is_empty();
                     this.search_terms.insert(this.active_tab, val);
                     if matches!(this.active_tab, NavTab::Bing | NavTab::Local) {
                         if term_changed {
                             this.schedule_local_feed_filter(cx);
                         }
-                    } else {
+                    } else if !this.active_tab.is_online_tag_feed() || empty_changed {
                         cx.notify();
                     }
                 }
@@ -622,53 +690,35 @@ impl MainWindow {
                 }
             }),
         );
-        subs.push(cx.subscribe(
+        subs.push(subscribe_input_submit(
             &wallhaven_key_input,
-            |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.save_wallhaven_key(cx),
-                _ => {}
-            },
+            Self::save_wallhaven_key,
+            cx,
         ));
-        subs.push(cx.subscribe(
+        subs.push(subscribe_input_submit(
             &pexels_key_input,
-            |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.save_pexels_key(cx),
-                _ => {}
-            },
+            Self::save_pexels_key,
+            cx,
         ));
-        subs.push(cx.subscribe(
+        subs.push(subscribe_input_submit(
             &unsplash_key_input,
-            |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.save_unsplash_key(cx),
-                _ => {}
-            },
+            Self::save_unsplash_key,
+            cx,
         ));
-        subs.push(cx.subscribe(
+        subs.push(subscribe_input_submit(
             &light_kw_input,
-            |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.save_theme_keywords(cx),
-                _ => {}
-            },
+            Self::save_theme_keywords,
+            cx,
         ));
-        subs.push(cx.subscribe(
+        subs.push(subscribe_input_submit(
             &dark_kw_input,
-            |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.save_theme_keywords(cx),
-                _ => {}
-            },
+            Self::save_theme_keywords,
+            cx,
         ));
-        subs.push(cx.subscribe(
+        subs.push(subscribe_input_submit(
             &local_folder_input,
-            |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.add_local_folder_from_input(cx),
-                _ => {}
-            },
+            Self::add_local_folder_from_input,
+            cx,
         ));
         subs.push(cx.subscribe(
             &proxy_url_input,
@@ -697,28 +747,19 @@ impl MainWindow {
                 }
             },
         ));
-        subs.push(
-            cx.subscribe(&thumb_limit_slider, |this, _, event: &SliderEvent, cx| {
-                if let SliderEvent::Change(val) = event {
-                    let mb =
-                        (val.start().round() as u64).clamp(MIN_THUMB_CACHE_MB, MAX_THUMB_CACHE_MB);
-                    this.pending_thumb_limit_mb = Some(mb);
-                    this.schedule_cache_limit_save(cx);
-                    cx.notify();
-                }
-            }),
-        );
-        subs.push(cx.subscribe(
+        subs.push(subscribe_cache_slider(
+            &thumb_limit_slider,
+            MIN_THUMB_CACHE_MB,
+            MAX_THUMB_CACHE_MB,
+            |this, mb| this.pending_thumb_limit_mb = Some(mb),
+            cx,
+        ));
+        subs.push(subscribe_cache_slider(
             &original_limit_slider,
-            |this, _, event: &SliderEvent, cx| {
-                if let SliderEvent::Change(val) = event {
-                    let mb = (val.start().round() as u64)
-                        .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
-                    this.pending_original_limit_mb = Some(mb);
-                    this.schedule_cache_limit_save(cx);
-                    cx.notify();
-                }
-            },
+            MIN_ORIGINAL_CACHE_MB,
+            MAX_ORIGINAL_CACHE_MB,
+            |this, mb| this.pending_original_limit_mb = Some(mb),
+            cx,
         ));
 
         ensure_keybindings(cx);
@@ -838,7 +879,7 @@ impl MainWindow {
     pub(super) fn set_banner(
         &mut self,
         kind: BannerKind,
-        text: impl Into<String>,
+        text: impl Into<SharedString>,
         show_network_actions: bool,
     ) {
         self.banner_seq = self.banner_seq.wrapping_add(1);
@@ -915,17 +956,30 @@ impl Render for MainWindow {
         let frame_bg = root_bg_with_backdrop(tokens.sidebar, backdrop);
         let panel_bg = panel_bg_with_backdrop(tokens.canvas, backdrop);
         let fg = tokens.text;
-        let banner = self.banner.clone();
-        let preview = self.preview.clone();
-        let preview_pos = preview.as_ref().and_then(|_| self.preview_position());
-        let picker_item = self.monitor_picker_item.clone();
-        let monitors = self.monitors_snapshot();
+        let monitors = (self.active_tab != NavTab::Settings || self.monitor_picker_item.is_some())
+            .then(|| self.monitors_snapshot());
 
         let body = if self.active_tab == NavTab::Settings {
             render_settings(self, &config, window, tokens, cx)
         } else {
-            render_gallery(self, &config, &monitors, is_maximized, window, tokens, cx)
+            render_gallery(
+                self,
+                &config,
+                monitors.as_deref().unwrap_or(&[]),
+                is_maximized,
+                window,
+                tokens,
+                cx,
+            )
         };
+        let preview_pos = if self.preview.is_some() {
+            self.preview_position()
+        } else {
+            None
+        };
+        let banner = self.banner.as_ref();
+        let preview = self.preview.as_ref();
+        let picker_item = self.monitor_picker_item.as_ref();
 
         let mut panel = div()
             .relative()
@@ -960,7 +1014,7 @@ impl Render for MainWindow {
                         .mx_4()
                         .mt_1()
                         .relative()
-                        .child(self.render_banner(&b, cx)),
+                        .child(self.render_banner(b, cx)),
                     SharedString::from(format!("banner-enter-{}", self.banner_seq)),
                 ),
             );
@@ -1023,7 +1077,7 @@ impl Render for MainWindow {
         if let Some(preview_state) = preview {
             root = root.child(render_preview_overlay(
                 self,
-                &preview_state,
+                preview_state,
                 preview_pos,
                 window,
                 cx,
@@ -1032,8 +1086,8 @@ impl Render for MainWindow {
 
         if let Some(item) = picker_item {
             root = root.child(render_monitor_picker(
-                &item,
-                &monitors,
+                item,
+                monitors.as_deref().unwrap_or(&[]),
                 &self.monitor_picker_focus,
                 window,
                 cx,

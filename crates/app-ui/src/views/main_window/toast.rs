@@ -68,7 +68,7 @@ impl MainWindow {
     pub(super) fn push_toast(
         &mut self,
         kind: ToastKind,
-        text: impl Into<String>,
+        text: impl Into<SharedString>,
         key: Option<&str>,
         cx: &mut Context<Self>,
     ) {
@@ -78,7 +78,7 @@ impl MainWindow {
     pub(super) fn push_toast_with_action(
         &mut self,
         kind: ToastKind,
-        text: impl Into<String>,
+        text: impl Into<SharedString>,
         key: Option<&str>,
         action: Option<ToastUndo>,
         cx: &mut Context<Self>,
@@ -103,7 +103,7 @@ impl MainWindow {
             id,
             ToastItem {
                 kind,
-                text: text.into().into(),
+                text: text.into(),
                 seq,
                 autohide,
                 action,

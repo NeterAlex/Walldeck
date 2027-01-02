@@ -244,8 +244,10 @@ pub struct OverlayPalette {
     pub star_active: Hsla,
 }
 
+static OVERLAY_PALETTE: OnceLock<OverlayPalette> = OnceLock::new();
+
 pub fn overlay_palette() -> OverlayPalette {
-    OverlayPalette {
+    *OVERLAY_PALETTE.get_or_init(|| OverlayPalette {
         modal_backdrop: gpui_kit::rgba(0x00000088).into(),
         preview_backdrop: gpui_kit::rgba(0x090b10d9).into(),
         scrim_top: gpui_kit::rgba(0x090b1000).into(),
@@ -290,7 +292,7 @@ pub fn overlay_palette() -> OverlayPalette {
         text_soft: gpui_kit::rgba(0xe2e8f0ff).into(),
         nav_hover: gpui_kit::rgba(0x334155e6).into(),
         star_active: gpui_kit::rgba(0xfbbf24ff).into(),
-    }
+    })
 }
 
 /// Derives `FluentTokens` directly from `gpui-component`'s global `Theme`.

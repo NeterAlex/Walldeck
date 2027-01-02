@@ -6,28 +6,41 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div, px, rgba, transparent_black,
+    SharedString, Styled as _, TestSupportExt as _, div, px, rgba,
 };
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, NavTab};
 use crate::views::primitives::{FONT_CAPTION_PX, RADIUS_FULL_PX, focus_ring_visible, rem_px};
 
-use super::state::{CollectionSourceFilter, FilterChipKind};
+use super::ghost_caption_button;
+use super::state::{CollectionSourceFilter, FilterChipKind, WH_CAT_ALL};
 
-fn format_categories_label(bits: &str) -> String {
-    let b = bits.as_bytes();
-    let mut parts = Vec::with_capacity(3);
-    if b.first().copied() == Some(b'1') {
-        parts.push("常规");
+const WH_CAT_LABELS: [&str; 8] = [
+    "",
+    "常规",
+    "动漫",
+    "常规/动漫",
+    "人物",
+    "常规/人物",
+    "动漫/人物",
+    "常规/动漫/人物",
+];
+
+fn chip_id(kind: FilterChipKind) -> &'static str {
+    match kind {
+        FilterChipKind::Resolution => "active-chip-Resolution",
+        FilterChipKind::Aspect => "active-chip-Aspect",
+        FilterChipKind::Categories => "active-chip-Categories",
+        FilterChipKind::TopRange => "active-chip-TopRange",
+        FilterChipKind::Color => "active-chip-Color",
+        FilterChipKind::Orientation => "active-chip-Orientation",
+        FilterChipKind::UnsplashOrder => "active-chip-UnsplashOrder",
+        FilterChipKind::LocalFolder => "active-chip-LocalFolder",
+        FilterChipKind::LocalSort => "active-chip-LocalSort",
+        FilterChipKind::CollectionSource => "active-chip-CollectionSource",
+        FilterChipKind::CollectionSort => "active-chip-CollectionSort",
     }
-    if b.get(1).copied() == Some(b'1') {
-        parts.push("动漫");
-    }
-    if b.get(2).copied() == Some(b'1') {
-        parts.push("人物");
-    }
-    parts.join("/")
 }
 
 pub(crate) fn render_active_filter_chips(
@@ -37,27 +50,28 @@ pub(crate) fn render_active_filter_chips(
 ) -> Option<AnyElement> {
     let tab = view.active_tab;
     let f = &view.tab_filters;
-    let mut chips: Vec<(FilterChipKind, String, Option<u32>)> = Vec::new();
+    let mut chips: Vec<(FilterChipKind, SharedString, Option<u32>)> = Vec::new();
     match tab {
         NavTab::Wallhaven => {
             if f.wh_resolution != ResolutionTier::MatchPrimary {
                 chips.push((
                     FilterChipKind::Resolution,
-                    format!("分辨率 {}", f.wh_resolution.label()),
+                    format!("分辨率 {}", f.wh_resolution.label()).into(),
                     None,
                 ));
             }
             if f.wh_aspect != AspectFilter::Primary {
                 chips.push((
                     FilterChipKind::Aspect,
-                    format!("比例 {}", f.wh_aspect.label()),
+                    format!("比例 {}", f.wh_aspect.label()).into(),
                     None,
                 ));
             }
-            if f.wh_categories != "111" {
+            if f.wh_categories != WH_CAT_ALL {
+                let label = WH_CAT_LABELS[(f.wh_categories & WH_CAT_ALL) as usize];
                 chips.push((
                     FilterChipKind::Categories,
-                    format!("分类 {}", format_categories_label(&f.wh_categories)),
+                    format!("分类 {label}").into(),
                     None,
                 ));
             }
@@ -66,14 +80,14 @@ pub(crate) fn render_active_filter_chips(
             {
                 chips.push((
                     FilterChipKind::TopRange,
-                    format!("榜单 {}", f.wh_top_range.label()),
+                    format!("榜单 {}", f.wh_top_range.label()).into(),
                     None,
                 ));
             }
             if let Some(c) = f.wh_color {
                 chips.push((
                     FilterChipKind::Color,
-                    c.label().to_string(),
+                    SharedString::from(c.label()),
                     Some(c.preview_rgba()),
                 ));
             }
@@ -82,21 +96,21 @@ pub(crate) fn render_active_filter_chips(
             if f.px_resolution != ResolutionTier::MatchPrimary {
                 chips.push((
                     FilterChipKind::Resolution,
-                    format!("分辨率 {}", f.px_resolution.label()),
+                    format!("分辨率 {}", f.px_resolution.label()).into(),
                     None,
                 ));
             }
             if f.px_orientation != OrientationFilter::Landscape {
                 chips.push((
                     FilterChipKind::Orientation,
-                    f.px_orientation.label().to_string(),
+                    SharedString::from(f.px_orientation.label()),
                     None,
                 ));
             }
             if let Some(c) = f.px_color {
                 chips.push((
                     FilterChipKind::Color,
-                    c.label().to_string(),
+                    SharedString::from(c.label()),
                     Some(c.preview_rgba()),
                 ));
             }
@@ -105,28 +119,28 @@ pub(crate) fn render_active_filter_chips(
             if f.us_resolution != ResolutionTier::MatchPrimary {
                 chips.push((
                     FilterChipKind::Resolution,
-                    format!("分辨率 {}", f.us_resolution.label()),
+                    format!("分辨率 {}", f.us_resolution.label()).into(),
                     None,
                 ));
             }
             if f.us_orientation != OrientationFilter::Landscape {
                 chips.push((
                     FilterChipKind::Orientation,
-                    f.us_orientation.label().to_string(),
+                    SharedString::from(f.us_orientation.label()),
                     None,
                 ));
             }
             if f.us_order != UnsplashOrder::Relevant {
                 chips.push((
                     FilterChipKind::UnsplashOrder,
-                    format!("排序 {}", f.us_order.label()),
+                    format!("排序 {}", f.us_order.label()).into(),
                     None,
                 ));
             }
             if let Some(c) = f.us_color {
                 chips.push((
                     FilterChipKind::Color,
-                    c.label().to_string(),
+                    SharedString::from(c.label()),
                     Some(c.preview_rgba()),
                 ));
             }
@@ -135,14 +149,14 @@ pub(crate) fn render_active_filter_chips(
             if f.kc_resolution != ResolutionTier::MatchPrimary {
                 chips.push((
                     FilterChipKind::Resolution,
-                    format!("分辨率 {}", f.kc_resolution.label()),
+                    format!("分辨率 {}", f.kc_resolution.label()).into(),
                     None,
                 ));
             }
             if f.kc_orientation != OrientationFilter::Landscape {
                 chips.push((
                     FilterChipKind::Orientation,
-                    f.kc_orientation.label().to_string(),
+                    SharedString::from(f.kc_orientation.label()),
                     None,
                 ));
             }
@@ -151,14 +165,14 @@ pub(crate) fn render_active_filter_chips(
             if f.local_resolution != ResolutionTier::MatchPrimary {
                 chips.push((
                     FilterChipKind::Resolution,
-                    format!("分辨率 {}", f.local_resolution.label()),
+                    format!("分辨率 {}", f.local_resolution.label()).into(),
                     None,
                 ));
             }
             if f.local_orientation != OrientationFilter::Landscape {
                 chips.push((
                     FilterChipKind::Orientation,
-                    f.local_orientation.label().to_string(),
+                    SharedString::from(f.local_orientation.label()),
                     None,
                 ));
             }
@@ -167,60 +181,43 @@ pub(crate) fn render_active_filter_chips(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("指定目录");
-                chips.push((FilterChipKind::LocalFolder, format!("目录 {name}"), None));
+                chips.push((
+                    FilterChipKind::LocalFolder,
+                    format!("目录 {name}").into(),
+                    None,
+                ));
             }
             if f.local_sort != LocalSortMode::Newest {
                 chips.push((
                     FilterChipKind::LocalSort,
-                    format!("排序 {}", f.local_sort.label()),
+                    format!("排序 {}", f.local_sort.label()).into(),
                     None,
                 ));
             }
         }
-        NavTab::Favorites => {
-            if f.fav_source != CollectionSourceFilter::All {
-                chips.push((
-                    FilterChipKind::CollectionSource,
-                    f.fav_source.label().to_string(),
-                    None,
-                ));
-            }
-            if f.fav_resolution != ResolutionTier::Any {
-                chips.push((
-                    FilterChipKind::Resolution,
-                    f.fav_resolution.label().to_string(),
-                    None,
-                ));
-            }
-            if f.fav_sort != CollectionSortMode::Recent {
-                chips.push((
-                    FilterChipKind::CollectionSort,
-                    format!("排序 {}", f.fav_sort.label()),
-                    None,
-                ));
-            }
-        }
-        NavTab::History => {
-            if f.hist_source != CollectionSourceFilter::All {
-                chips.push((
-                    FilterChipKind::CollectionSource,
-                    f.hist_source.label().to_string(),
-                    None,
-                ));
-            }
-            if f.hist_resolution != ResolutionTier::Any {
-                chips.push((
-                    FilterChipKind::Resolution,
-                    f.hist_resolution.label().to_string(),
-                    None,
-                ));
-            }
-            if f.hist_sort != CollectionSortMode::Recent {
-                chips.push((
-                    FilterChipKind::CollectionSort,
-                    format!("排序 {}", f.hist_sort.label()),
-                    None,
-                ));
+        NavTab::Favorites | NavTab::History => {
+            if let Some(col) = f.collection(tab) {
+                if col.source != CollectionSourceFilter::All {
+                    chips.push((
+                        FilterChipKind::CollectionSource,
+                        SharedString::from(col.source.label()),
+                        None,
+                    ));
+                }
+                if col.resolution != ResolutionTier::Any {
+                    chips.push((
+                        FilterChipKind::Resolution,
+                        SharedString::from(col.resolution.label()),
+                        None,
+                    ));
+                }
+                if col.sort != CollectionSortMode::Recent {
+                    chips.push((
+                        FilterChipKind::CollectionSort,
+                        format!("排序 {}", col.sort.label()).into(),
+                        None,
+                    ));
+                }
             }
         }
         NavTab::Bing | NavTab::Settings => return None,
@@ -245,7 +242,7 @@ pub(crate) fn render_active_filter_chips(
 
     for (kind, label, dot_rgba) in chips {
         let mut chip = focus_ring_visible(
-            BaseButton::new(SharedString::from(format!("active-chip-{kind:?}")))
+            BaseButton::new(chip_id(kind))
                 .accessibility_label(format!("移除筛选 {label}"))
                 .h(rem_px(24.0))
                 .px(rem_px(9.0))
@@ -281,23 +278,20 @@ pub(crate) fn render_active_filter_chips(
         strip = strip.child(chip);
     }
 
-    strip = strip.child(focus_ring_visible(
-        BaseButton::new("active-chips-reset-btn")
-            .accessibility_label("重置筛选")
-            .h(rem_px(24.0))
-            .px(rem_px(8.0))
-            .rounded(px(RADIUS_FULL_PX))
-            .border_1()
-            .border_color(transparent_black())
-            .hover(|style| style.bg(tokens.hover))
-            .text_size(rem_px(FONT_CAPTION_PX))
-            .text_color(tokens.muted)
-            .on_click(cx.listener(move |this, _, _, cx| {
+    strip = strip.child(
+        ghost_caption_button(
+            "active-chips-reset-btn",
+            "重置",
+            "重置筛选",
+            RADIUS_FULL_PX,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
                 this.reset_tab_filters(tab, cx);
-            }))
-            .child("重置"),
-        tokens.ring,
-    ));
+            }),
+        )
+        .h(rem_px(24.0))
+        .px(rem_px(8.0)),
+    );
 
     Some(strip.into_any_element())
 }

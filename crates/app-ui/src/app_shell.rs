@@ -86,25 +86,54 @@ struct WindowSlot {
     l1_cache: Entity<L1ImageCache>,
 }
 
+pub(crate) fn apply_and_record_lock_screen(
+    service: &ApplicationService,
+    mut entry: app_domain::WallpaperEntry,
+    path: std::path::PathBuf,
+) -> Result<(app_domain::LockScreenOutcome, Option<String>), app_core::CoreError> {
+    let outcome = service.apply_lock_screen(&path)?;
+    // Persist before hopping back to the UI entity so closing the window
+    // to tray mid-flight never drops the applied lock screen record.
+    entry.local_path = Some(path.clone());
+    let persist_err = service
+        .record_lock_screen_applied(entry, path, app_domain::now_epoch_secs())
+        .err()
+        .map(|error| {
+            tracing::error!(%error, "failed to persist lock screen state");
+            error.user_message()
+        });
+    Ok((outcome, persist_err))
+}
+
+pub(crate) fn format_lock_screen_message(
+    title: &str,
+    outcome: app_domain::LockScreenOutcome,
+    persist_err: Option<&str>,
+) -> (BannerKind, String) {
+    let base_text = if outcome.disabled_spotlight {
+        format!("已设为锁屏壁纸：{title}（已自动关闭 Windows 聚焦）")
+    } else {
+        format!("已设为锁屏壁纸：{title}")
+    };
+    if let Some(err_msg) = persist_err {
+        (
+            BannerKind::Warning,
+            format!("{base_text}，但记录保存失败：{err_msg}"),
+        )
+    } else {
+        (BannerKind::Info, base_text)
+    }
+}
+
 pub fn tray_menu_state(service: &ApplicationService) -> TrayMenuState {
-    let snapshot = service.snapshot();
-    let current_title = snapshot
-        .state
-        .current
-        .as_ref()
-        .map(|record| record.entry.title.clone())
-        .unwrap_or_else(|| "尚未应用壁纸".to_string());
-    let current_favorited = snapshot
-        .state
-        .current
-        .as_ref()
-        .is_some_and(|record| snapshot.state.is_favorite(&record.entry.key));
+    let summary = service.tray_summary();
+    let current_title = summary.current_title.as_deref().unwrap_or("尚未应用壁纸");
     TrayMenuState {
-        paused: snapshot.scheduler.paused,
-        current_favorited,
-        has_prev: snapshot.state.can_step_prev(),
-        has_current: snapshot.state.current.is_some(),
-        hotkeys_enabled: snapshot.config.global_hotkeys_enabled,
+        paused: summary.paused,
+        current_favorited: summary.current_favorited,
+        has_prev: summary.has_prev,
+        has_current: summary.has_current,
+        hotkeys_enabled: summary.hotkeys_enabled,
         tooltip: format!("Walldeck — {current_title}"),
     }
 }
@@ -270,11 +299,15 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                         AppCommand::TogglePause => {
                             let paused = service_loop.toggle_pause();
                             tray_loop.update_state(tray_menu_state(&service_loop));
-                            notify_open_window(&slot_loop, Some(BannerMessage {
-                                kind: BannerKind::Info,
-                                text: if paused { "已暂停自动轮换" } else { "已恢复自动轮换" }.to_string(),
-                                show_network_actions: false,
-                            }), cx);
+                            notify_open_window(
+                                &slot_loop,
+                                Some(BannerMessage::info(if paused {
+                                    "已暂停自动轮换"
+                                } else {
+                                    "已恢复自动轮换"
+                                })),
+                                cx,
+                            );
                         }
                         AppCommand::ToggleFavoriteCurrent => {
                             let service = service_loop.clone();
@@ -290,27 +323,17 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                             entry.local_path = Some(current.local_path);
                                             let title = entry.title.clone();
                                             match service_for_task.toggle_favorite(entry) {
-                                                Ok(favorite) => BannerMessage {
-                                                    kind: BannerKind::Info,
-                                                    text: if favorite {
-                                                        format!("已收藏：{title}")
-                                                    } else {
-                                                        format!("已取消收藏：{title}")
-                                                    },
-                                                    show_network_actions: false,
-                                                },
-                                                Err(error) => BannerMessage {
-                                                    kind: BannerKind::Error,
-                                                    text: error.user_message(),
-                                                    show_network_actions: false,
-                                                },
+                                                Ok(favorite) => BannerMessage::info(if favorite {
+                                                    format!("已收藏：{title}")
+                                                } else {
+                                                    format!("已取消收藏：{title}")
+                                                }),
+                                                Err(error) => {
+                                                    BannerMessage::error(error.user_message(), false)
+                                                }
                                             }
                                         } else {
-                                            BannerMessage {
-                                                kind: BannerKind::Warning,
-                                                text: "尚未应用壁纸".to_string(),
-                                                show_network_actions: false,
-                                            }
+                                            BannerMessage::warning("尚未应用壁纸")
                                         }
                                     })
                                     .await;
@@ -324,14 +347,10 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             if !labels.is_empty() {
                                 notify_open_window(
                                     &slot_loop,
-                                    Some(BannerMessage {
-                                        kind: BannerKind::Warning,
-                                        text: format!(
-                                            "部分全局快捷键已被占用，未能注册：{}",
-                                            labels.join("、")
-                                        ),
-                                        show_network_actions: false,
-                                    }),
+                                    Some(BannerMessage::warning(format!(
+                                        "部分全局快捷键已被占用，未能注册：{}",
+                                        labels.join("、")
+                                    ))),
                                     cx,
                                 );
                             }
@@ -340,11 +359,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             let Some(lock_guard) = service_loop.try_acquire_lock_screen() else {
                                 notify_open_window(
                                     &slot_loop,
-                                    Some(BannerMessage {
-                                        kind: BannerKind::Info,
-                                        text: "正在设置锁屏壁纸，请稍候".to_string(),
-                                        show_network_actions: false,
-                                    }),
+                                    Some(BannerMessage::info("正在设置锁屏壁纸，请稍候")),
                                     cx,
                                 );
                                 continue;
@@ -358,67 +373,34 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                     .spawn(async move {
                                         let _lock_guard = lock_guard;
                                         let Some(current) = service.current_record() else {
-                                            return BannerMessage {
-                                                kind: BannerKind::Warning,
-                                                text: "尚未应用壁纸".to_string(),
-                                                show_network_actions: false,
-                                            };
+                                            return BannerMessage::warning("尚未应用壁纸");
                                         };
                                         if !current.local_path.is_file() {
-                                            return BannerMessage {
-                                                kind: BannerKind::Warning,
-                                                text: "当前壁纸原图已不存在，请重新应用"
-                                                    .to_string(),
-                                                show_network_actions: false,
-                                            };
+                                            return BannerMessage::warning(
+                                                "当前壁纸原图已不存在，请重新应用",
+                                            );
                                         }
                                         let title = current.entry.title.clone();
-                                        let path = current.local_path;
-                                        match service.apply_lock_screen(&path) {
-                                            Ok(outcome) => {
-                                                let mut entry = current.entry;
-                                                entry.local_path = Some(path.clone());
-                                                let persist_err = service
-                                                    .record_lock_screen_applied(
-                                                        entry,
-                                                        path,
-                                                        app_domain::now_epoch_secs(),
-                                                    )
-                                                    .err()
-                                                    .map(|error| {
-                                                        tracing::error!(%error, "failed to persist lock screen state");
-                                                        error.user_message()
-                                                    });
-                                                let base_text = if outcome.disabled_spotlight {
-                                                    format!(
-                                                        "已设为锁屏壁纸：{title}（已自动关闭 Windows 聚焦）"
-                                                    )
-                                                } else {
-                                                    format!("已设为锁屏壁纸：{title}")
-                                                };
-                                                if let Some(err_msg) = persist_err {
-                                                    BannerMessage {
-                                                        kind: BannerKind::Warning,
-                                                        text: format!(
-                                                            "{base_text}，但记录保存失败：{err_msg}"
-                                                        ),
-                                                        show_network_actions: false,
-                                                    }
-                                                } else {
-                                                    BannerMessage {
-                                                        kind: BannerKind::Info,
-                                                        text: base_text,
-                                                        show_network_actions: false,
-                                                    }
+                                        match apply_and_record_lock_screen(
+                                            &service,
+                                            current.entry,
+                                            current.local_path,
+                                        ) {
+                                            Ok((outcome, persist_err)) => {
+                                                let (kind, text) = format_lock_screen_message(
+                                                    &title,
+                                                    outcome,
+                                                    persist_err.as_deref(),
+                                                );
+                                                BannerMessage {
+                                                    kind,
+                                                    text: text.into(),
+                                                    show_network_actions: false,
                                                 }
                                             }
                                             Err(error) => {
                                                 tracing::error!(%error, "failed to set current wallpaper as lock screen");
-                                                BannerMessage {
-                                                    kind: BannerKind::Error,
-                                                    text: error.user_message(),
-                                                    show_network_actions: false,
-                                                }
+                                                BannerMessage::error(error.user_message(), false)
                                             }
                                         }
                                     })
@@ -442,21 +424,12 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                     .spawn(async move { service_for_task.apply_prev_history() })
                                     .await;
                                 let banner = match result {
-                                    Ok(Some(record)) => BannerMessage {
-                                        kind: BannerKind::Info,
-                                        text: format!("已切回上一张：{}", record.entry.title),
-                                        show_network_actions: false,
-                                    },
-                                    Ok(None) => BannerMessage {
-                                        kind: BannerKind::Warning,
-                                        text: "没有更早的壁纸记录".to_string(),
-                                        show_network_actions: false,
-                                    },
-                                    Err(error) => BannerMessage {
-                                        kind: BannerKind::Error,
-                                        text: error.user_message(),
-                                        show_network_actions: false,
-                                    },
+                                    Ok(Some(record)) => BannerMessage::info(format!(
+                                        "已切回上一张：{}",
+                                        record.entry.title
+                                    )),
+                                    Ok(None) => BannerMessage::warning("没有更早的壁纸记录"),
+                                    Err(error) => BannerMessage::error(error.user_message(), false),
                                 };
                                 tray.update_state(tray_menu_state(&service));
                                 notify_open_window(&slot, Some(banner), cx);
@@ -483,11 +456,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                                 if let Some(error) = blacklist_err {
                                     notify_open_window(
                                         &slot,
-                                        Some(BannerMessage {
-                                            kind: BannerKind::Error,
-                                            text: error.user_message(),
-                                            show_network_actions: false,
-                                        }),
+                                        Some(BannerMessage::error(error.user_message(), false)),
                                         cx,
                                     );
                                     return;
@@ -562,25 +531,13 @@ async fn rotate(
         .await;
     tray.update_state(tray_menu_state(&service));
     match result {
-        Ok(entry) => BannerMessage {
-            kind: BannerKind::Info,
-            text: format!("已切换壁纸：{}", entry.title),
-            show_network_actions: false,
-        },
-        Err(AppError::FullscreenBusy) => BannerMessage {
-            kind: BannerKind::Info,
-            text: "全屏应用运行中，已暂缓自动轮换".to_string(),
-            show_network_actions: false,
-        },
+        Ok(entry) => BannerMessage::info(format!("已切换壁纸：{}", entry.title)),
+        Err(AppError::FullscreenBusy) => BannerMessage::info("全屏应用运行中，已暂缓自动轮换"),
         Err(error) => {
             if scheduled {
                 service.record_skipped_rotation();
             }
-            BannerMessage {
-                kind: BannerKind::Error,
-                text: error.user_message(),
-                show_network_actions: error.is_network_or_proxy(),
-            }
+            BannerMessage::error(error.user_message(), error.is_network_or_proxy())
         }
     }
 }

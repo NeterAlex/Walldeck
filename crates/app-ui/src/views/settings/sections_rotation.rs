@@ -2,22 +2,21 @@ use app_domain::{AppConfig, WallpaperFitMode};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::Select;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::{Context, IntoElement as _, SharedString, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::{provider_label, rem_px};
+use crate::views::primitives::{provider_label, rem_px, render_segmented_control};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SegmentOption, SettingSection, SettingsQuery, push_section_if_non_empty, render_row,
-    render_row_with_tooltip, render_segmented_group,
+    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_row_with_tooltip,
+    render_switch_row,
 };
 
-fn format_blacklist_label(key: &str) -> (String, String) {
+fn format_blacklist_label(key: &str) -> (&str, &str) {
     let (provider, id) = key.split_once(':').unwrap_or(("other", key));
-    (provider_label(provider).to_string(), id.to_string())
+    (provider_label(provider), id)
 }
 
 pub(super) fn append(
@@ -30,18 +29,15 @@ pub(super) fn append(
 ) {
     let mut rot_rows = Vec::new();
     if query.matches("轮换 自动轮换 启用定时 切换壁纸") {
-        rot_rows.push(render_row(
+        rot_rows.push(render_switch_row(
+            "switch-rotation-enabled",
             "icons/clock.svg",
             "启用自动轮换",
             "按设定间隔在后台自动更换壁纸",
-            Switch::new("switch-rotation-enabled")
-                .accessibility_label("启用自动轮换")
-                .checked(cfg.rotation_enabled)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_rotation_enabled(*checked, cx);
-                }))
-                .into_any_element(),
+            cfg.rotation_enabled,
             tokens,
+            cx,
+            MainWindow::set_rotation_enabled,
         ));
     }
     if cfg.rotation_enabled || query.is_searching() {
@@ -88,57 +84,51 @@ pub(super) fn append(
 
     let mut rule_rows = Vec::new();
     if query.matches("轮换 应用规则 全屏 避让 游戏 演示 跳过") {
-        rule_rows.push(render_row(
+        rule_rows.push(render_switch_row(
+            "switch-skip-fullscreen",
             "icons/pause.svg",
             "全屏时自动避让",
             "游戏或演示全屏时跳过本轮切换",
-            Switch::new("switch-skip-fullscreen")
-                .accessibility_label("全屏时自动避让")
-                .checked(cfg.skip_fullscreen)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_skip_fullscreen(*checked, cx);
-                }))
-                .into_any_element(),
+            cfg.skip_fullscreen,
             tokens,
+            cx,
+            MainWindow::set_skip_fullscreen,
         ));
     }
     if query.matches("轮换 应用规则 锁屏 同步 自动轮换 切换") {
-        rule_rows.push(render_row(
+        rule_rows.push(render_switch_row(
+            "switch-sync-lock-rotation",
             "icons/lock.svg",
             "轮换时同步锁屏壁纸",
             "自动切换桌面壁纸后同步更新锁屏",
-            Switch::new("switch-sync-lock-rotation")
-                .accessibility_label("轮换时同步锁屏壁纸")
-                .checked(cfg.sync_lock_screen_with_rotation)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_sync_lock_screen_with_rotation(*checked, cx);
-                }))
-                .into_any_element(),
+            cfg.sync_lock_screen_with_rotation,
             tokens,
+            cx,
+            MainWindow::set_sync_lock_screen_with_rotation,
         ));
     }
     if query.matches("轮换 应用规则 默认适应模式 填充 适应 居中 跨屏 拼接") {
-        let fit_items = [
-            (WallpaperFitMode::Fill, "填充"),
-            (WallpaperFitMode::Fit, "适应"),
-            (WallpaperFitMode::Center, "居中"),
-            (WallpaperFitMode::Span, "跨屏"),
-        ]
-        .into_iter()
-        .map(|(fit, label)| SegmentOption {
-            id: SharedString::from(format!("fit-{fit:?}")),
-            label,
-            active: cfg.default_fit == fit,
-            on_click: Box::new(cx.listener(move |this, _, _, cx| {
-                this.set_default_fit(fit, cx);
-            })),
-        })
-        .collect();
+        let active_fit = cfg.default_fit;
         rule_rows.push(render_row(
             "icons/monitor.svg",
             "默认适应模式",
             "壁纸在屏幕上的显示方式",
-            render_segmented_group(fit_items, tokens),
+            render_segmented_control(
+                [
+                    (WallpaperFitMode::Fill, "填充"),
+                    (WallpaperFitMode::Fit, "适应"),
+                    (WallpaperFitMode::Center, "居中"),
+                    (WallpaperFitMode::Span, "跨屏"),
+                ],
+                |fit| active_fit == fit,
+                "fit",
+                26.0,
+                11.0,
+                tokens,
+                cx,
+                |this, fit, _, cx| this.set_default_fit(fit, cx),
+            )
+            .into_any_element(),
             tokens,
         ));
     }
@@ -175,7 +165,9 @@ pub(super) fn append(
     } else {
         for key in blacklisted {
             let (provider, id) = format_blacklist_label(key);
-            if !query.matches(&format!("轮换 黑名单 屏蔽 恢复 {provider} {key}")) {
+            if query.is_searching()
+                && !query.matches(&format!("轮换 黑名单 屏蔽 恢复 {provider} {key}"))
+            {
                 continue;
             }
             let row_id = SharedString::from(format!("blacklist-row-{key}"));

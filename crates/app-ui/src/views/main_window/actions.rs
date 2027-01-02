@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -8,10 +9,11 @@ use gpui_kit::Context;
 use gpui_kit::Focusable as _;
 use gpui_kit::Window;
 
-use crate::app_shell::AppCommand;
+use crate::app_shell::{AppCommand, apply_and_record_lock_screen, format_lock_screen_message};
 
 use super::BannerKind;
 use super::DismissOverlay;
+use super::DisplayWallpaper;
 use super::FocusSearch;
 use super::FocusSettingsSearch;
 use super::MainWindow;
@@ -24,10 +26,29 @@ use super::toast::ToastKind;
 const PREVIEW_FETCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 impl MainWindow {
+    fn finish_persist_outcome(
+        &mut self,
+        toast_key: &'static str,
+        success_text: String,
+        persist_err: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(err_msg) = persist_err {
+            self.dismiss_toast(toast_key, cx);
+            self.set_banner(
+                BannerKind::Warning,
+                format!("{success_text}，但记录保存失败：{err_msg}"),
+                false,
+            );
+        } else {
+            self.push_toast(ToastKind::Success, success_text, Some(toast_key), cx);
+        }
+    }
+
     pub fn on_click_apply_item(&mut self, item: WallpaperItem, cx: &mut Context<Self>) {
         let monitors = self.monitors_snapshot();
         if monitors.len() > 1 {
-            self.monitor_picker_item = Some(item);
+            self.monitor_picker_item = Some(Rc::new(item));
             self.pending_picker_focus = true;
             self.pending_restore_picker_focus = false;
             cx.notify();
@@ -72,25 +93,15 @@ impl MainWindow {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let item_dl = item.clone();
+            let title = item.title.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
                     let _lock_guard = lock_guard;
-                    let path = service.ensure_original(&item_dl, limit_bytes, &protected)?;
-                    let outcome = service.apply_lock_screen(&path)?;
-                    // Persist before hopping back to the UI entity so closing the window
-                    // to tray mid-flight never drops the applied lock screen record.
-                    let mut entry = item_dl.to_entry();
-                    entry.local_path = Some(path.clone());
-                    let persist_err = service
-                        .record_lock_screen_applied(entry, path, now_epoch_secs())
-                        .err()
-                        .map(|error| {
-                            tracing::error!(%error, "failed to persist lock screen state");
-                            error.user_message()
-                        });
-                    service.on_wallpaper_applied(&item_dl);
+                    let path = service.ensure_original(&item, limit_bytes, &protected)?;
+                    let (outcome, persist_err) =
+                        apply_and_record_lock_screen(&service, item.to_entry(), path)?;
+                    service.on_wallpaper_applied(&item);
                     let stats = service.cache_stats();
                     Ok::<
                         (
@@ -107,20 +118,13 @@ impl MainWindow {
                 match res {
                     Ok((outcome, persist_err, stats)) => {
                         view.cache_stats = stats;
-                        let base_text = if outcome.disabled_spotlight {
-                            format!("已设为锁屏壁纸：{}（已自动关闭 Windows 聚焦）", item.title)
-                        } else {
-                            format!("已设为锁屏壁纸：{}", item.title)
-                        };
-                        if let Some(err_msg) = persist_err {
+                        let (kind, text) =
+                            format_lock_screen_message(&title, outcome, persist_err.as_deref());
+                        if kind == BannerKind::Warning {
                             view.dismiss_toast("lock-screen", cx);
-                            view.set_banner(
-                                BannerKind::Warning,
-                                format!("{base_text}，但记录保存失败：{err_msg}"),
-                                false,
-                            );
+                            view.set_banner(kind, text, false);
                         } else {
-                            view.push_toast(ToastKind::Success, base_text, Some("lock-screen"), cx);
+                            view.push_toast(ToastKind::Success, text, Some("lock-screen"), cx);
                         }
                     }
                     Err(err) => {
@@ -170,8 +174,9 @@ impl MainWindow {
             self.preview_previous_focus = window.focused(cx);
             self.pending_restore_preview_focus = false;
         }
+        let item_rc = Rc::new(item);
         self.preview = Some(PreviewState {
-            item: item.clone(),
+            item: Rc::clone(&item_rc),
             row_index,
             resolved_original: existing,
             loading_original,
@@ -203,7 +208,8 @@ impl MainWindow {
                 return;
             }
 
-            let item_for_fetch = item.clone();
+            let item_for_fetch = item_rc.as_ref().clone();
+            let item_key = item_for_fetch.key.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -225,7 +231,7 @@ impl MainWindow {
                         preview.original_error = None;
                     }
                     Err(error) => {
-                        tracing::debug!(key = %item.key, %error, "preview original load failed");
+                        tracing::debug!(key = %item_key, %error, "preview original load failed");
                         preview.original_error = Some("原图加载失败，当前显示缩略图".to_string());
                     }
                 }
@@ -259,7 +265,7 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn preview_position(&mut self) -> Option<(usize, usize)> {
+    fn resolve_preview_index(&mut self) -> Option<(Rc<Vec<DisplayWallpaper>>, usize)> {
         let (key, row_index) = {
             let preview = self.preview.as_ref()?;
             (preview.item.key.clone(), preview.row_index)
@@ -268,6 +274,11 @@ impl MainWindow {
         let idx = row_index
             .filter(|&idx| items.get(idx).is_some_and(|item| item.item.key == key))
             .or_else(|| items.iter().position(|item| item.item.key == key))?;
+        Some((items, idx))
+    }
+
+    pub(crate) fn preview_position(&mut self) -> Option<(usize, usize)> {
+        let (items, idx) = self.resolve_preview_index()?;
         Some((idx, items.len()))
     }
 
@@ -277,22 +288,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((current_key, row_index)) = self
-            .preview
-            .as_ref()
-            .map(|p| (p.item.key.clone(), p.row_index))
-        else {
+        if self.preview.is_none() {
             return;
-        };
-        let items = self.visible_items_rc();
-        let Some(idx) = row_index
-            .filter(|&idx| {
-                items
-                    .get(idx)
-                    .is_some_and(|item| item.item.key == current_key)
-            })
-            .or_else(|| items.iter().position(|item| item.item.key == current_key))
-        else {
+        }
+        let Some((items, idx)) = self.resolve_preview_index() else {
             self.close_preview(Some(window), cx);
             return;
         };
@@ -307,20 +306,10 @@ impl MainWindow {
     }
 
     pub(crate) fn blacklist_preview_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((key, row_index)) = self
-            .preview
-            .as_ref()
-            .map(|p| (p.item.key.clone(), p.row_index))
-        else {
+        let Some(key) = self.preview.as_ref().map(|p| p.item.key.clone()) else {
             return;
         };
-        let prev_idx = {
-            let items = self.visible_items_rc();
-            row_index
-                .filter(|&idx| items.get(idx).is_some_and(|item| item.item.key == key))
-                .or_else(|| items.iter().position(|item| item.item.key == key))
-                .unwrap_or(0)
-        };
+        let prev_idx = self.resolve_preview_index().map_or(0, |(_, idx)| idx);
         self.blacklist_item(&key, cx);
         let remaining = self.visible_items_rc();
         if remaining.is_empty() {
@@ -501,24 +490,12 @@ impl MainWindow {
                     Ok(Some((persist_err, stats))) => {
                         view.cache_stats = stats;
                         if view.apply_seq.load(Ordering::Acquire) == seq {
-                            if let Some(err_msg) = persist_err {
-                                view.dismiss_toast("apply-wallpaper", cx);
-                                view.set_banner(
-                                    BannerKind::Warning,
-                                    format!(
-                                        "已应用壁纸：{}，但记录保存失败：{err_msg}",
-                                        item.title
-                                    ),
-                                    false,
-                                );
-                            } else {
-                                view.push_toast(
-                                    ToastKind::Success,
-                                    format!("已应用壁纸：{}", item.title),
-                                    Some("apply-wallpaper"),
-                                    cx,
-                                );
-                            }
+                            view.finish_persist_outcome(
+                                "apply-wallpaper",
+                                format!("已应用壁纸：{}", item.title),
+                                persist_err,
+                                cx,
+                            );
                         }
                     }
                     Err(err) => {

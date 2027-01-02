@@ -12,7 +12,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, Context, FontWeight, InteractiveElement as _,
+    Anchor, Animation, AnimationExt as _, Context, Div, FontWeight, Hsla, InteractiveElement as _,
     IntoElement as _, KeyDownEvent, MouseButton, ObjectFit, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _,
     WeakEntity, Window, div, img, px, transparent_black,
@@ -22,7 +22,7 @@ use crate::theme::{FluentTokens, overlay_palette};
 use crate::views::main_window::{DisplayWallpaper, MainWindow, ui_tooltip};
 use crate::views::primitives::{
     FONT_CAPTION_PX, MOTION_HOVER, MOTION_MEDIA_FADE, RADIUS_FULL_PX, RADIUS_LG_PX,
-    focus_ring_visible, rem_px,
+    focus_ring_visible, rem_px, wallpaper_source_url,
 };
 
 pub(super) struct CardProps<'a> {
@@ -33,6 +33,83 @@ pub(super) struct CardProps<'a> {
     pub(super) is_fav: bool,
     pub(super) is_current: bool,
     pub(super) is_lock_screen: bool,
+}
+
+fn card_status_pill(label: &'static str, bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .px(rem_px(6.0))
+        .py(rem_px(2.0))
+        .rounded(px(RADIUS_FULL_PX))
+        .bg(bg)
+        .text_size(rem_px(FONT_CAPTION_PX))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .child(label)
+}
+
+fn render_card_media(
+    view: &MainWindow,
+    display: &DisplayWallpaper,
+    img_h: f32,
+    thumb_path: Option<std::path::PathBuf>,
+    thumb_failed: bool,
+    tokens: FluentTokens,
+) -> gpui_kit::AnyElement {
+    let shell = div()
+        .relative()
+        .w_full()
+        .h(px(img_h))
+        .bg(tokens.segment_track)
+        .overflow_hidden();
+    if let Some(path) = thumb_path {
+        shell
+            .child(
+                div()
+                    .size_full()
+                    .child(
+                        img(path)
+                            .image_cache(&view.l1_cache)
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .with_animation(
+                        display.thumb_fade_id.clone(),
+                        Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
+                        |el, delta| el.opacity(delta),
+                    ),
+            )
+            .into_any_element()
+    } else if thumb_failed {
+        shell
+            .id(display.thumb_failed_id.clone())
+            .test_support()
+            .aria_label("缩略图加载失败")
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(rem_px(4.0))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(tokens.muted),
+            )
+            .child(
+                div()
+                    .text_size(rem_px(FONT_CAPTION_PX))
+                    .text_color(tokens.muted)
+                    .child("缩略图加载失败"),
+            )
+            .into_any_element()
+    } else {
+        shell
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Spinner::new().small().color(tokens.muted))
+            .into_any_element()
+    }
 }
 
 fn build_card_menu(
@@ -167,70 +244,7 @@ pub(super) fn render_card(
         tokens.border
     };
 
-    let preview = if let Some(path) = thumb_path {
-        div()
-            .relative()
-            .w_full()
-            .h(px(img_h))
-            .bg(tokens.segment_track)
-            .overflow_hidden()
-            .child(
-                div()
-                    .size_full()
-                    .child(
-                        img(path)
-                            .image_cache(&view.l1_cache)
-                            .w_full()
-                            .h_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .with_animation(
-                        display.thumb_fade_id.clone(),
-                        Animation::new(MOTION_MEDIA_FADE).with_easing(ease_out_cubic),
-                        |el, delta| el.opacity(delta),
-                    ),
-            )
-            .into_any_element()
-    } else if thumb_failed {
-        div()
-            .id(display.thumb_failed_id.clone())
-            .test_support()
-            .aria_label("缩略图加载失败")
-            .relative()
-            .w_full()
-            .h(px(img_h))
-            .bg(tokens.segment_track)
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(rem_px(4.0))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .small()
-                    .text_color(tokens.muted),
-            )
-            .child(
-                div()
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .text_color(tokens.muted)
-                    .child("缩略图加载失败"),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .relative()
-            .w_full()
-            .h(px(img_h))
-            .bg(tokens.segment_track)
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Spinner::new().small().color(tokens.muted))
-            .into_any_element()
-    };
+    let preview = render_card_media(view, display, img_h, thumb_path, thumb_failed, tokens);
 
     let is_hovered = view.hovered_card_id.as_ref() == Some(&id_key);
     let hover_key = id_key.clone();
@@ -251,9 +265,8 @@ pub(super) fn render_card(
         window,
         cx,
     );
-    let source_url = (!item.page_url.is_empty())
-        .then(|| item.page_url.clone())
-        .or_else(|| item.author_url.clone());
+    let source_url =
+        wallpaper_source_url(&item.page_url, item.author_url.as_deref()).map(str::to_string);
     let dropdown_source_url = source_url.clone();
     let menu_source_url = source_url;
     let menu_entity = cx.entity().downgrade();
@@ -334,30 +347,15 @@ pub(super) fn render_card(
             .items_center()
             .gap(rem_px(4.0));
         if is_current {
-            status_pills = status_pills.child(
-                div()
-                    .px(rem_px(6.0))
-                    .py(rem_px(2.0))
-                    .rounded(px(RADIUS_FULL_PX))
-                    .bg(overlay.pill_current)
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(overlay.text_bright)
-                    .child("当前"),
-            );
+            status_pills = status_pills.child(card_status_pill(
+                "当前",
+                overlay.pill_current,
+                overlay.text_bright,
+            ));
         }
         if is_lock_screen {
-            status_pills = status_pills.child(
-                div()
-                    .px(rem_px(6.0))
-                    .py(rem_px(2.0))
-                    .rounded(px(RADIUS_FULL_PX))
-                    .bg(overlay.pill_lock)
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(overlay.lock_fg)
-                    .child("锁屏"),
-            );
+            status_pills =
+                status_pills.child(card_status_pill("锁屏", overlay.pill_lock, overlay.lock_fg));
         }
         if is_fav {
             status_pills = status_pills.child(
@@ -452,15 +450,12 @@ pub(super) fn render_card(
         .foreground(overlay.text_bright)
         .hover(overlay.action_hover_alt)
         .active(overlay.nav_hover);
-    let is_menu_open = view
-        .open_card_menu
-        .as_ref()
-        .is_some_and(|(open_id, _)| open_id == &id_key);
     let open_menu_entity = view
         .open_card_menu
         .as_ref()
         .filter(|(open_id, _)| open_id == &id_key)
         .map(|(_, menu)| menu.clone());
+    let is_menu_open = open_menu_entity.is_some();
     let menu_btn = Button::new(display.menu_id.clone())
         .custom(menu_variant)
         .small()

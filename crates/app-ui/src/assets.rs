@@ -216,8 +216,8 @@ const ASSETS: &[(&str, &[u8])] = &[
 
 impl AssetSource for WalldeckAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = ASSETS.iter().find(|(key, _)| *key == path) {
-            return Ok(Some(Cow::Borrowed(*bytes)));
+        if let Ok(idx) = ASSETS.binary_search_by_key(&path, |(key, _)| *key) {
+            return Ok(Some(Cow::Borrowed(ASSETS[idx].1)));
         }
         Ok(None)
     }
@@ -228,5 +228,22 @@ impl AssetSource for WalldeckAssets {
             .filter(|(key, _)| key.starts_with(path))
             .map(|(key, _)| SharedString::from(*key))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ASSETS;
+
+    #[test]
+    fn assets_are_strictly_sorted() {
+        for pair in ASSETS.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "ASSETS out of order: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
     }
 }

@@ -18,8 +18,8 @@ use crate::views::primitives::{
     focus_ring_visible, popover_card, rem_px,
 };
 
-use super::section_label;
 use super::state::CollectionSourceFilter;
+use super::{ghost_caption_button, section_label};
 
 fn filter_pill(
     id: impl Into<SharedString>,
@@ -80,7 +80,7 @@ fn filter_pill_with_tooltip(
 
 fn render_pill_group(
     title: &'static str,
-    pills: Vec<AnyElement>,
+    pills: impl IntoIterator<Item = AnyElement>,
     tokens: FluentTokens,
 ) -> AnyElement {
     let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
@@ -95,6 +95,73 @@ fn render_pill_group(
         .child(section_label(title, tokens))
         .child(row)
         .into_any_element()
+}
+
+fn render_enum_pills<T: Copy + std::fmt::Debug + 'static>(
+    title: &'static str,
+    id_prefix: &'static str,
+    items: impl IntoIterator<Item = T>,
+    label_of: fn(T) -> &'static str,
+    is_active: impl Fn(T) -> bool,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+    on_select: impl Fn(&mut MainWindow, T, &mut Context<MainWindow>) + Copy + 'static,
+) -> AnyElement {
+    let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
+    for value in items {
+        row = row.child(filter_pill(
+            format!("{id_prefix}-{value:?}"),
+            label_of(value),
+            is_active(value),
+            tokens,
+            cx.listener(move |this, _, _, cx| on_select(this, value, cx)),
+        ));
+    }
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(rem_px(6.0))
+        .child(section_label(title, tokens))
+        .child(row)
+        .into_any_element()
+}
+
+fn render_resolution_group(
+    tab: NavTab,
+    tiers: &'static [ResolutionTier],
+    current: ResolutionTier,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> AnyElement {
+    render_enum_pills(
+        "分辨率",
+        "filter-res",
+        tiers.iter().copied(),
+        ResolutionTier::label,
+        |t| t == current,
+        tokens,
+        cx,
+        move |this, t, cx| this.set_resolution_filter(tab, t, cx),
+    )
+}
+
+fn render_orientation_group(
+    tab: NavTab,
+    current: OrientationFilter,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> AnyElement {
+    render_enum_pills(
+        "方向",
+        "filter-ori",
+        OrientationFilter::ALL.iter().copied(),
+        OrientationFilter::label,
+        |o| o == current,
+        tokens,
+        cx,
+        move |this, o, cx| this.set_orientation_filter(tab, o, cx),
+    )
 }
 
 fn render_color_palette(
@@ -171,41 +238,29 @@ pub(crate) fn render_filter_popover(
             );
         }
         NavTab::Wallhaven => {
-            let res_pills = ResolutionTier::ALL
-                .iter()
-                .map(|tier| {
-                    let t = *tier;
-                    filter_pill(
-                        format!("filter-res-{t:?}"),
-                        t.label(),
-                        f.wh_resolution == t,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("分辨率", res_pills, tokens));
+            body = body
+                .child(render_resolution_group(
+                    tab,
+                    ResolutionTier::ALL,
+                    f.wh_resolution,
+                    tokens,
+                    cx,
+                ))
+                .child(render_enum_pills(
+                    "屏幕比例",
+                    "filter-aspect",
+                    AspectFilter::ALL.iter().copied(),
+                    AspectFilter::label,
+                    |a| f.wh_aspect == a,
+                    tokens,
+                    cx,
+                    |this, a, cx| this.set_wh_aspect_filter(a, cx),
+                ));
 
-            let aspect_pills = AspectFilter::ALL
-                .iter()
-                .map(|aspect| {
-                    let a = *aspect;
-                    filter_pill(
-                        format!("filter-aspect-{a:?}"),
-                        a.label(),
-                        f.wh_aspect == a,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_wh_aspect_filter(a, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("屏幕比例", aspect_pills, tokens));
-
-            let cat_bytes = f.wh_categories.as_bytes();
             let cat_pills = [(0usize, "常规"), (1usize, "动漫"), (2usize, "人物")]
                 .into_iter()
                 .map(|(bit, label)| {
-                    let active = cat_bytes.get(bit).copied() == Some(b'1');
+                    let active = (f.wh_categories & (1u8 << bit)) != 0;
                     filter_pill(
                         format!("filter-cat-{bit}"),
                         label,
@@ -213,183 +268,97 @@ pub(crate) fn render_filter_popover(
                         tokens,
                         cx.listener(move |this, _, _, cx| this.toggle_wh_category_bit(bit, cx)),
                     )
-                })
-                .collect();
+                });
             body = body.child(render_pill_group("分类", cat_pills, tokens));
 
             if wh_is_toplist {
-                let tr_pills = WallhavenTopRange::ALL
-                    .iter()
-                    .map(|tr| {
-                        let range = *tr;
-                        filter_pill(
-                            format!("filter-toprange-{range:?}"),
-                            range.label(),
-                            f.wh_top_range == range,
-                            tokens,
-                            cx.listener(move |this, _, _, cx| this.set_wh_top_range(range, cx)),
-                        )
-                    })
-                    .collect();
-                body = body.child(render_pill_group("榜单时间", tr_pills, tokens));
+                body = body.child(render_enum_pills(
+                    "榜单时间",
+                    "filter-toprange",
+                    WallhavenTopRange::ALL.iter().copied(),
+                    WallhavenTopRange::label,
+                    |r| f.wh_top_range == r,
+                    tokens,
+                    cx,
+                    |this, r, cx| this.set_wh_top_range(r, cx),
+                ));
             }
-
             body = body.child(render_color_palette(tab, f.wh_color, tokens, cx));
         }
         NavTab::Pexels => {
-            let res_pills = ResolutionTier::ALL
-                .iter()
-                .map(|tier| {
-                    let t = *tier;
-                    filter_pill(
-                        format!("filter-res-{t:?}"),
-                        t.label(),
-                        f.px_resolution == t,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("分辨率", res_pills, tokens));
-
-            let ori_pills = OrientationFilter::ALL
-                .iter()
-                .map(|ori| {
-                    let o = *ori;
-                    filter_pill(
-                        format!("filter-ori-{o:?}"),
-                        o.label(),
-                        f.px_orientation == o,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_orientation_filter(tab, o, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("方向", ori_pills, tokens));
-            body = body.child(render_color_palette(tab, f.px_color, tokens, cx));
+            body = body
+                .child(render_resolution_group(
+                    tab,
+                    ResolutionTier::ALL,
+                    f.px_resolution,
+                    tokens,
+                    cx,
+                ))
+                .child(render_orientation_group(tab, f.px_orientation, tokens, cx))
+                .child(render_color_palette(tab, f.px_color, tokens, cx));
         }
         NavTab::Unsplash => {
-            let res_pills = ResolutionTier::ALL
-                .iter()
-                .map(|tier| {
-                    let t = *tier;
-                    filter_pill(
-                        format!("filter-res-{t:?}"),
-                        t.label(),
-                        f.us_resolution == t,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("分辨率", res_pills, tokens));
-
-            let ori_pills = OrientationFilter::ALL
-                .iter()
-                .map(|ori| {
-                    let o = *ori;
-                    filter_pill(
-                        format!("filter-ori-{o:?}"),
-                        o.label(),
-                        f.us_orientation == o,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_orientation_filter(tab, o, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("方向", ori_pills, tokens));
-
-            let order_pills = UnsplashOrder::ALL
-                .iter()
-                .map(|order| {
-                    let o = *order;
-                    filter_pill(
-                        format!("filter-us-order-{o:?}"),
-                        o.label(),
-                        f.us_order == o,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_unsplash_order(o, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("排序", order_pills, tokens));
-            body = body.child(render_color_palette(tab, f.us_color, tokens, cx));
+            body = body
+                .child(render_resolution_group(
+                    tab,
+                    ResolutionTier::ALL,
+                    f.us_resolution,
+                    tokens,
+                    cx,
+                ))
+                .child(render_orientation_group(tab, f.us_orientation, tokens, cx))
+                .child(render_enum_pills(
+                    "排序",
+                    "filter-us-order",
+                    UnsplashOrder::ALL.iter().copied(),
+                    UnsplashOrder::label,
+                    |o| f.us_order == o,
+                    tokens,
+                    cx,
+                    |this, o, cx| this.set_unsplash_order(o, cx),
+                ))
+                .child(render_color_palette(tab, f.us_color, tokens, cx));
         }
         NavTab::Konachan => {
-            let res_pills = ResolutionTier::ALL
-                .iter()
-                .map(|tier| {
-                    let t = *tier;
-                    filter_pill(
-                        format!("filter-res-{t:?}"),
-                        t.label(),
-                        f.kc_resolution == t,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("分辨率", res_pills, tokens));
-
-            let ori_pills = OrientationFilter::ALL
-                .iter()
-                .map(|ori| {
-                    let o = *ori;
-                    filter_pill(
-                        format!("filter-ori-{o:?}"),
-                        o.label(),
-                        f.kc_orientation == o,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_orientation_filter(tab, o, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("方向", ori_pills, tokens));
-            body = body.child(div().text_size(rem_px(FONT_CAPTION_PX)).text_color(tokens.muted).child(
-                "来源：konachan.net（已严格锁定全年龄 rating:safe，搜索支持最多 2 个英文标签）",
-            ));
+            body = body
+                .child(render_resolution_group(
+                    tab,
+                    ResolutionTier::ALL,
+                    f.kc_resolution,
+                    tokens,
+                    cx,
+                ))
+                .child(render_orientation_group(tab, f.kc_orientation, tokens, cx))
+                .child(div().text_size(rem_px(FONT_CAPTION_PX)).text_color(tokens.muted).child(
+                    "来源：konachan.net（已严格锁定全年龄 rating:safe，搜索支持最多 2 个英文标签）",
+                ));
         }
         NavTab::Local => {
-            let res_pills = ResolutionTier::ALL
-                .iter()
-                .map(|tier| {
-                    let t = *tier;
-                    filter_pill(
-                        format!("filter-res-{t:?}"),
-                        t.label(),
-                        f.local_resolution == t,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("分辨率", res_pills, tokens));
+            body = body
+                .child(render_resolution_group(
+                    tab,
+                    ResolutionTier::ALL,
+                    f.local_resolution,
+                    tokens,
+                    cx,
+                ))
+                .child(render_orientation_group(
+                    tab,
+                    f.local_orientation,
+                    tokens,
+                    cx,
+                ));
 
-            let ori_pills = OrientationFilter::ALL
-                .iter()
-                .map(|ori| {
-                    let o = *ori;
-                    filter_pill(
-                        format!("filter-ori-{o:?}"),
-                        o.label(),
-                        f.local_orientation == o,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_orientation_filter(tab, o, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("方向", ori_pills, tokens));
-
-            let folders = cfg.local_folder_paths.clone();
-            if folders.len() > 1 {
-                let mut folder_pills = vec![filter_pill(
+            if cfg.local_folder_paths.len() > 1 {
+                let mut folder_pills = Vec::with_capacity(cfg.local_folder_paths.len() + 1);
+                folder_pills.push(filter_pill(
                     "filter-local-dir-all",
                     "全部",
                     f.local_folder.is_none(),
                     tokens,
                     cx.listener(|this, _, _, cx| this.set_local_folder_filter(None, cx)),
-                )];
-                for folder in folders {
+                ));
+                for folder in &cfg.local_folder_paths {
                     let name = folder
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -397,7 +366,8 @@ pub(crate) fn render_filter_popover(
                         .to_string();
                     let tip = folder.display().to_string();
                     let id = format!("filter-local-dir-{}", app_core::stable_hash_hex(&tip));
-                    let active = f.local_folder.as_ref() == Some(&folder);
+                    let active = f.local_folder.as_ref() == Some(folder);
+                    let folder_for_click = folder.clone();
                     folder_pills.push(filter_pill_with_tooltip(
                         id,
                         name,
@@ -405,83 +375,55 @@ pub(crate) fn render_filter_popover(
                         Some(tip),
                         tokens,
                         cx.listener(move |this, _, _, cx| {
-                            this.set_local_folder_filter(Some(folder.clone()), cx);
+                            this.set_local_folder_filter(Some(folder_for_click.clone()), cx);
                         }),
                     ));
                 }
                 body = body.child(render_pill_group("目录", folder_pills, tokens));
             }
 
-            let sort_pills = LocalSortMode::ALL
-                .iter()
-                .map(|mode| {
-                    let m = *mode;
-                    filter_pill(
-                        format!("filter-local-sort-{m:?}"),
-                        m.label(),
-                        f.local_sort == m,
-                        tokens,
-                        cx.listener(move |this, _, _, cx| this.set_local_sort_mode(m, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("排序", sort_pills, tokens));
+            body = body.child(render_enum_pills(
+                "排序",
+                "filter-local-sort",
+                LocalSortMode::ALL.iter().copied(),
+                LocalSortMode::label,
+                |m| f.local_sort == m,
+                tokens,
+                cx,
+                |this, m, cx| this.set_local_sort_mode(m, cx),
+            ));
         }
         NavTab::Favorites | NavTab::History => {
-            let (cur_source, cur_res, cur_sort) = if tab == NavTab::Favorites {
-                (f.fav_source, f.fav_resolution, f.fav_sort)
-            } else {
-                (f.hist_source, f.hist_resolution, f.hist_sort)
-            };
-
-            let src_pills = CollectionSourceFilter::ALL
-                .iter()
-                .map(|src| {
-                    let s = *src;
-                    filter_pill(
-                        format!("filter-col-src-{s:?}"),
-                        s.label(),
-                        cur_source == s,
+            if let Some(col) = f.collection(tab) {
+                body = body
+                    .child(render_enum_pills(
+                        "图源",
+                        "filter-col-src",
+                        CollectionSourceFilter::ALL.iter().copied(),
+                        CollectionSourceFilter::label,
+                        |s| col.source == s,
                         tokens,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_collection_source_filter(tab, s, cx)
-                        }),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("图源", src_pills, tokens));
-
-            let res_pills = ResolutionTier::COLLECTION_ALL
-                .iter()
-                .map(|tier| {
-                    let t = *tier;
-                    filter_pill(
-                        format!("filter-res-{t:?}"),
-                        t.label(),
-                        cur_res == t,
+                        cx,
+                        move |this, s, cx| this.set_collection_source_filter(tab, s, cx),
+                    ))
+                    .child(render_resolution_group(
+                        tab,
+                        ResolutionTier::COLLECTION_ALL,
+                        col.resolution,
                         tokens,
-                        cx.listener(move |this, _, _, cx| this.set_resolution_filter(tab, t, cx)),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("分辨率", res_pills, tokens));
-
-            let sort_pills = CollectionSortMode::ALL
-                .iter()
-                .map(|mode| {
-                    let m = *mode;
-                    filter_pill(
-                        format!("filter-col-sort-{m:?}"),
-                        m.label(),
-                        cur_sort == m,
+                        cx,
+                    ))
+                    .child(render_enum_pills(
+                        "排序",
+                        "filter-col-sort",
+                        CollectionSortMode::ALL.iter().copied(),
+                        CollectionSortMode::label,
+                        |m| col.sort == m,
                         tokens,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_collection_sort_mode(tab, m, cx)
-                        }),
-                    )
-                })
-                .collect();
-            body = body.child(render_pill_group("排序", sort_pills, tokens));
+                        cx,
+                        move |this, m, cx| this.set_collection_sort_mode(tab, m, cx),
+                    ));
+            }
         }
         NavTab::Settings => {}
     }
@@ -500,23 +442,20 @@ pub(crate) fn render_filter_popover(
                 .child("筛选"),
         );
     if active_count > 0 {
-        header = header.child(focus_ring_visible(
-            BaseButton::new("filter-popover-reset-btn")
-                .accessibility_label("重置筛选")
-                .px(rem_px(8.0))
-                .py(rem_px(3.0))
-                .rounded(rem_px(RADIUS_SM_PX))
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .hover(|style| style.bg(tokens.hover))
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .text_color(tokens.muted)
-                .on_click(cx.listener(move |this, _, _, cx| {
+        header = header.child(
+            ghost_caption_button(
+                "filter-popover-reset-btn",
+                "重置",
+                "重置筛选",
+                RADIUS_SM_PX,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
                     this.reset_tab_filters(tab, cx);
-                }))
-                .child("重置"),
-            tokens.ring,
-        ));
+                }),
+            )
+            .px(rem_px(8.0))
+            .py(rem_px(3.0)),
+        );
     }
 
     div()

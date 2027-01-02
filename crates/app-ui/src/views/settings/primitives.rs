@@ -1,14 +1,18 @@
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::slider::{Slider, SliderState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::{
-    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, relative,
+    AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    relative,
 };
 
 use crate::theme::FluentTokens;
-use crate::views::main_window::ui_tooltip_text;
+use crate::views::main_window::{MainWindow, ui_tooltip_text};
 use crate::views::primitives::{
-    FONT_BODY_SM_PX, FONT_CAPTION_PX, RADIUS_LG_PX, RADIUS_MD_PX, SegmentButtonProps, rem_px,
-    segmented_button, segmented_container,
+    FONT_BODY_SM_PX, FONT_CAPTION_PX, RADIUS_LG_PX, RADIUS_MD_PX, numeric_text, rem_px,
 };
 
 use super::SettingsCategory;
@@ -81,6 +85,47 @@ fn icon_badge(icon_path: &'static str, tokens: FluentTokens) -> AnyElement {
         .into_any_element()
 }
 
+fn row_header(
+    icon_path: &'static str,
+    title: &'static str,
+    subtitle: SharedString,
+    truncate_subtitle: bool,
+    tokens: FluentTokens,
+) -> gpui_kit::Div {
+    let mut text_col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(rem_px(2.0))
+        .child(
+            div()
+                .text_size(rem_px(FONT_BODY_SM_PX))
+                .text_color(tokens.text)
+                .child(title),
+        );
+    if !subtitle.is_empty() {
+        let mut sub_el = div()
+            .text_size(rem_px(FONT_CAPTION_PX))
+            .text_color(tokens.muted);
+        if truncate_subtitle {
+            sub_el = sub_el.truncate();
+        } else {
+            sub_el = sub_el.line_height(relative(1.45));
+        }
+        text_col = text_col.child(sub_el.child(subtitle));
+    }
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .flex_1()
+        .min_w_0()
+        .child(icon_badge(icon_path, tokens))
+        .child(text_col)
+}
+
 pub(super) fn render_row_with_tooltip(
     id: impl Into<SharedString>,
     icon_path: &'static str,
@@ -101,37 +146,9 @@ pub(super) fn render_row_with_tooltip(
         .justify_between()
         .gap_4()
         .child(
-            div()
+            row_header(icon_path, title, subtitle, true, tokens)
                 .id(id.into())
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .flex_1()
-                .min_w_0()
-                .tooltip(ui_tooltip_text(tip))
-                .child(icon_badge(icon_path, tokens))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(rem_px(2.0))
-                        .child(
-                            div()
-                                .text_size(rem_px(FONT_BODY_SM_PX))
-                                .text_color(tokens.text)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(rem_px(FONT_CAPTION_PX))
-                                .text_color(tokens.muted)
-                                .truncate()
-                                .child(subtitle),
-                        ),
-                ),
+                .tooltip(ui_tooltip_text(tip)),
         )
         .child(div().flex_none().child(control))
         .into_any_element()
@@ -144,29 +161,6 @@ pub(super) fn render_row(
     control: AnyElement,
     tokens: FluentTokens,
 ) -> AnyElement {
-    let subtitle = subtitle.into();
-    let mut text_col = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap(rem_px(2.0))
-        .child(
-            div()
-                .text_size(rem_px(FONT_BODY_SM_PX))
-                .text_color(tokens.text)
-                .child(title),
-        );
-    if !subtitle.is_empty() {
-        text_col = text_col.child(
-            div()
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .line_height(relative(1.45))
-                .text_color(tokens.muted)
-                .child(subtitle),
-        );
-    }
-
     div()
         .w_full()
         .px_4()
@@ -176,17 +170,7 @@ pub(super) fn render_row(
         .items_center()
         .justify_between()
         .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .flex_1()
-                .min_w_0()
-                .child(icon_badge(icon_path, tokens))
-                .child(text_col),
-        )
+        .child(row_header(icon_path, title, subtitle.into(), false, tokens))
         .child(div().flex_none().child(control))
         .into_any_element()
 }
@@ -199,29 +183,6 @@ pub(super) fn render_stacked_row(
     body: AnyElement,
     tokens: FluentTokens,
 ) -> AnyElement {
-    let subtitle = subtitle.into();
-    let mut text_col = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap(rem_px(2.0))
-        .child(
-            div()
-                .text_size(rem_px(FONT_BODY_SM_PX))
-                .text_color(tokens.text)
-                .child(title),
-        );
-    if !subtitle.is_empty() {
-        text_col = text_col.child(
-            div()
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .line_height(relative(1.45))
-                .text_color(tokens.muted)
-                .child(subtitle),
-        );
-    }
-
     let mut header = div()
         .w_full()
         .flex()
@@ -229,17 +190,7 @@ pub(super) fn render_stacked_row(
         .items_center()
         .justify_between()
         .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .flex_1()
-                .min_w_0()
-                .child(icon_badge(icon_path, tokens))
-                .child(text_col),
-        );
+        .child(row_header(icon_path, title, subtitle.into(), false, tokens));
     if let Some(trailing) = trailing {
         header = header.child(div().flex_none().child(trailing));
     }
@@ -254,6 +205,118 @@ pub(super) fn render_stacked_row(
         .child(header)
         .child(div().pl(rem_px(40.0)).w_full().child(body))
         .into_any_element()
+}
+
+pub(super) fn render_switch_row(
+    id: &'static str,
+    icon_path: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    checked: bool,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+    on_toggle: fn(&mut MainWindow, bool, &mut Context<MainWindow>),
+) -> AnyElement {
+    render_row(
+        icon_path,
+        title,
+        subtitle,
+        Switch::new(id)
+            .accessibility_label(title)
+            .checked(checked)
+            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                on_toggle(this, *checked, cx);
+            }))
+            .into_any_element(),
+        tokens,
+    )
+}
+
+pub(super) fn render_slider_row(
+    icon_path: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    value_mb: u64,
+    slider: &Entity<SliderState>,
+    tokens: FluentTokens,
+    cx: &App,
+) -> AnyElement {
+    render_stacked_row(
+        icon_path,
+        title,
+        subtitle,
+        Some(
+            numeric_text(format!("{value_mb} MB"), cx)
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .text_color(tokens.muted)
+                .into_any_element(),
+        ),
+        Slider::new(slider)
+            .horizontal()
+            .accessibility_label(title)
+            .into_any_element(),
+        tokens,
+    )
+}
+
+pub(super) fn render_open_dir_row(
+    row_id: &'static str,
+    btn_id: &'static str,
+    icon_path: &'static str,
+    title: &'static str,
+    path_text: String,
+    tokens: FluentTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_row_with_tooltip(
+        row_id,
+        icon_path,
+        title,
+        path_text,
+        Button::new(btn_id)
+            .outline()
+            .small()
+            .label("打开目录")
+            .on_click(on_click)
+            .into_any_element(),
+        tokens,
+    )
+}
+
+pub(super) fn render_api_key_row(
+    title: &'static str,
+    subtitle: &'static str,
+    save_btn_id: &'static str,
+    input: &Entity<InputState>,
+    saved_value: &str,
+    aria_label: &'static str,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+    on_save: fn(&mut MainWindow, &mut Context<MainWindow>),
+) -> AnyElement {
+    let dirty = input.read(cx).value().trim() != saved_value.trim();
+    render_stacked_row(
+        "icons/eye-off.svg",
+        title,
+        subtitle,
+        Some(
+            Button::new(save_btn_id)
+                .primary()
+                .small()
+                .label("保存")
+                .disabled(!dirty)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_save(this, cx);
+                }))
+                .into_any_element(),
+        ),
+        Input::new(input)
+            .small()
+            .mask_toggle()
+            .aria_label(aria_label)
+            .into_any_element(),
+        tokens,
+    )
 }
 
 pub(super) fn render_section_card_with_action(
@@ -305,39 +368,4 @@ pub(super) fn render_section_card_with_action(
         .child(heading)
         .child(card)
         .into_any_element()
-}
-
-pub(super) type SegmentClickHandler =
-    Box<dyn Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static>;
-
-pub(super) struct SegmentOption {
-    pub(super) id: SharedString,
-    pub(super) label: &'static str,
-    pub(super) active: bool,
-    pub(super) on_click: SegmentClickHandler,
-}
-
-pub(super) fn render_segmented_group(
-    options: Vec<SegmentOption>,
-    tokens: FluentTokens,
-) -> AnyElement {
-    let total = options.len();
-    let mut track = segmented_container(tokens);
-    for (idx, opt) in options.into_iter().enumerate() {
-        let on_click = opt.on_click;
-        track = track.child(segmented_button(
-            SegmentButtonProps {
-                id: opt.id.into(),
-                label: opt.label,
-                active: opt.active,
-                idx,
-                total,
-                height_px: 26.0,
-                px_pad: 11.0,
-            },
-            tokens,
-            move |ev, win, cx| on_click(ev, win, cx),
-        ));
-    }
-    track.into_any_element()
 }

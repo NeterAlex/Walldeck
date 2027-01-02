@@ -1,19 +1,38 @@
 use app_domain::{AppConfig, ThemeMode, WindowBackdropMode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div};
+use gpui_kit::{Context, Entity, IntoElement as _, ParentElement as _, Styled as _, div};
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::{FONT_CAPTION_PX, rem_px};
+use crate::views::primitives::{FONT_CAPTION_PX, rem_px, render_segmented_control};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SegmentOption, SettingSection, SettingsQuery, push_section_if_non_empty, render_row,
-    render_segmented_group, render_stacked_row,
+    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_stacked_row,
+    render_switch_row,
 };
+
+fn keyword_input_column(
+    label: &'static str,
+    input: &Entity<InputState>,
+    aria_label: &'static str,
+    tokens: FluentTokens,
+) -> gpui_kit::Div {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .text_color(tokens.muted)
+                .child(label),
+        )
+        .child(Input::new(input).small().aria_label(aria_label))
+}
 
 pub(super) fn append(
     view: &MainWindow,
@@ -26,26 +45,26 @@ pub(super) fn append(
     let mut theme_rows = Vec::new();
     if query.matches("外观 主题 外观模式 浅色 深色 跟随系统 theme light dark system")
     {
-        let theme_items = [
-            (ThemeMode::Light, "浅色"),
-            (ThemeMode::Dark, "深色"),
-            (ThemeMode::System, "跟随系统"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| SegmentOption {
-            id: SharedString::from(format!("theme-mode-{mode:?}")),
-            label,
-            active: cfg.theme_mode == mode,
-            on_click: Box::new(cx.listener(move |this, _, window, cx| {
-                this.set_theme_mode(mode, window, cx);
-            })),
-        })
-        .collect();
+        let active_theme = cfg.theme_mode;
         theme_rows.push(render_row(
             "icons/eye.svg",
             "外观模式",
             "浅色、深色，或跟随系统设置",
-            render_segmented_group(theme_items, tokens),
+            render_segmented_control(
+                [
+                    (ThemeMode::Light, "浅色"),
+                    (ThemeMode::Dark, "深色"),
+                    (ThemeMode::System, "跟随系统"),
+                ],
+                |mode| active_theme == mode,
+                "theme-mode",
+                26.0,
+                11.0,
+                tokens,
+                cx,
+                |this, mode, window, cx| this.set_theme_mode(mode, window, cx),
+            )
+            .into_any_element(),
             tokens,
         ));
     }
@@ -60,49 +79,51 @@ pub(super) fn append(
     let mut window_rows = Vec::new();
     if query.matches("外观 窗口 窗口材质 纯色 mica mica alt acrylic 模糊 透明 backdrop")
     {
-        let backdrop_items = [
-            (WindowBackdropMode::None, "纯色"),
-            (WindowBackdropMode::Mica, "Mica"),
-            (WindowBackdropMode::MicaAlt, "Mica Alt"),
-            (WindowBackdropMode::Acrylic, "Acrylic"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| SegmentOption {
-            id: SharedString::from(format!("backdrop-mode-{mode:?}")),
-            label,
-            active: cfg.backdrop_mode == mode,
-            on_click: Box::new(cx.listener(move |this, _, window, cx| {
-                this.set_backdrop_mode(mode, window, cx);
-            })),
-        })
-        .collect();
+        let active_backdrop = cfg.backdrop_mode;
         window_rows.push(render_stacked_row(
             "icons/monitor.svg",
             "窗口材质",
             "纯色最省资源，其余为系统半透明材质",
             None,
-            render_segmented_group(backdrop_items, tokens),
+            render_segmented_control(
+                [
+                    (WindowBackdropMode::None, "纯色"),
+                    (WindowBackdropMode::Mica, "Mica"),
+                    (WindowBackdropMode::MicaAlt, "Mica Alt"),
+                    (WindowBackdropMode::Acrylic, "Acrylic"),
+                ],
+                |mode| active_backdrop == mode,
+                "backdrop-mode",
+                26.0,
+                11.0,
+                tokens,
+                cx,
+                |this, mode, window, cx| this.set_backdrop_mode(mode, window, cx),
+            )
+            .into_any_element(),
             tokens,
         ));
     }
     if query.matches("外观 动画 动态效果 减弱动态 motion reduced") {
-        let motion_items = app_domain::MotionMode::ALL
-            .iter()
-            .copied()
-            .map(|mode| SegmentOption {
-                id: SharedString::from(format!("motion-mode-{mode:?}")),
-                label: mode.label(),
-                active: cfg.motion_mode == mode,
-                on_click: Box::new(cx.listener(move |this, _, _, cx| {
-                    this.set_motion_mode(mode, cx);
-                })),
-            })
-            .collect();
+        let active_motion = cfg.motion_mode;
         window_rows.push(render_row(
             "icons/sparkles.svg",
             "动态效果",
             "跟随系统「动画效果」设置，或手动开启/减弱",
-            render_segmented_group(motion_items, tokens),
+            render_segmented_control(
+                app_domain::MotionMode::ALL
+                    .iter()
+                    .copied()
+                    .map(|mode| (mode, mode.label())),
+                |mode| active_motion == mode,
+                "motion-mode",
+                26.0,
+                11.0,
+                tokens,
+                cx,
+                |this, mode, _, cx| this.set_motion_mode(mode, cx),
+            )
+            .into_any_element(),
             tokens,
         ));
     }
@@ -116,18 +137,15 @@ pub(super) fn append(
 
     let mut sync_rows = Vec::new();
     if query.matches("外观 主题联动 随系统深浅色切换壁纸 亮度 自动") {
-        sync_rows.push(render_row(
+        sync_rows.push(render_switch_row(
+            "switch-sync-wallpaper-theme",
             "icons/image.svg",
             "随系统深浅色换壁纸",
             "深浅色切换时匹配对应亮度的壁纸",
-            Switch::new("switch-sync-wallpaper-theme")
-                .accessibility_label("随系统深浅色换壁纸")
-                .checked(cfg.sync_wallpaper_with_theme)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_sync_wallpaper_with_theme(*checked, cx);
-                }))
-                .into_any_element(),
+            cfg.sync_wallpaper_with_theme,
             tokens,
+            cx,
+            MainWindow::set_sync_wallpaper_with_theme,
         ));
     }
     if (cfg.sync_wallpaper_with_theme || query.is_searching())
@@ -158,42 +176,18 @@ pub(super) fn append(
                 .flex()
                 .flex_row()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(rem_px(FONT_CAPTION_PX))
-                                .text_color(tokens.muted)
-                                .child("浅色"),
-                        )
-                        .child(
-                            Input::new(&view.light_kw_input)
-                                .small()
-                                .aria_label("浅色壁纸搜索关键词"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(rem_px(FONT_CAPTION_PX))
-                                .text_color(tokens.muted)
-                                .child("深色"),
-                        )
-                        .child(
-                            Input::new(&view.dark_kw_input)
-                                .small()
-                                .aria_label("深色壁纸搜索关键词"),
-                        ),
-                )
+                .child(keyword_input_column(
+                    "浅色",
+                    &view.light_kw_input,
+                    "浅色壁纸搜索关键词",
+                    tokens,
+                ))
+                .child(keyword_input_column(
+                    "深色",
+                    &view.dark_kw_input,
+                    "深色壁纸搜索关键词",
+                    tokens,
+                ))
                 .into_any_element(),
             tokens,
         ));

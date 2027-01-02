@@ -48,105 +48,51 @@ impl MainWindow {
             ArchivePickerKind::Month => "选择月份",
         };
 
-        let mut grid = div().flex().flex_col().gap(rem_px(4.0));
-        match kind {
+        let grid = match kind {
             ArchivePickerKind::Year => {
                 let years: Vec<i32> = (BING_ARCHIVE_MIN_YM.0..=max_ym.0).rev().collect();
-                for row in years.chunks(4) {
-                    let mut row_div = div().flex().flex_row().gap(rem_px(4.0));
-                    for &year in row {
+                render_archive_grid(
+                    years.into_iter().map(|year| {
                         let active = year == self.archive_year;
-                        row_div = row_div.child(focus_ring_visible(
-                            BaseButton::new(SharedString::from(format!(
-                                "archive-pick-year-{year}"
-                            )))
-                            .accessibility_label(format!("{year}年"))
-                            .selected(active)
-                            .w(rem_px(58.0))
-                            .h(rem_px(30.0))
-                            .rounded(rem_px(RADIUS_MD_PX))
-                            .bg(if active {
-                                tokens.primary_bg
-                            } else {
-                                transparent_black()
-                            })
-                            .border_1()
-                            .border_color(transparent_black())
-                            .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-                            .text_size(rem_px(FONT_CAPTION_PX))
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active {
-                                tokens.primary_fg
-                            } else {
-                                tokens.text
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_archive_year_month(year, this.archive_month, cx);
-                                this.main_focus.focus(window, cx);
-                            }))
-                            .child(format!("{year}")),
-                            tokens.ring,
-                        ));
-                    }
-                    grid = grid.child(row_div);
-                }
+                        ArchiveCell {
+                            id: format!("archive-pick-year-{year}"),
+                            aria_label: format!("{year}年"),
+                            text: format!("{year}"),
+                            active,
+                            enabled: true,
+                            width_px: 58.0,
+                            year: Some(year),
+                            month: None,
+                        }
+                    }),
+                    tokens,
+                    cx,
+                )
             }
             ArchivePickerKind::Month => {
-                let months: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-                for row in months.chunks(4) {
-                    let mut row_div = div().flex().flex_row().gap(rem_px(4.0));
-                    for &month in row {
-                        let ym = (self.archive_year, month);
+                let cur_year = self.archive_year;
+                let cur_month = self.archive_month;
+                render_archive_grid(
+                    (1u32..=12).map(|month| {
+                        let ym = (cur_year, month);
                         let enabled = ym >= BING_ARCHIVE_MIN_YM && ym <= max_ym;
-                        let active = month == self.archive_month;
-                        row_div = row_div.child(focus_ring_visible(
-                            BaseButton::new(SharedString::from(format!(
-                                "archive-pick-month-{month}"
-                            )))
-                            .accessibility_label(format!("{month}月"))
-                            .selected(active && enabled)
-                            .disabled(!enabled)
-                            .w(rem_px(52.0))
-                            .h(rem_px(30.0))
-                            .rounded(rem_px(RADIUS_MD_PX))
-                            .opacity(if enabled { 1.0 } else { 0.35 })
-                            .bg(if active && enabled {
-                                tokens.primary_bg
-                            } else {
-                                transparent_black()
-                            })
-                            .border_1()
-                            .border_color(transparent_black())
-                            .when(enabled && !active, |d| {
-                                d.hover(|style| style.bg(tokens.hover))
-                            })
-                            .text_size(rem_px(FONT_CAPTION_PX))
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active && enabled {
-                                tokens.primary_fg
-                            } else {
-                                tokens.text
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_archive_year_month(this.archive_year, month, cx);
-                                this.main_focus.focus(window, cx);
-                            }))
-                            .child(format!("{month}月")),
-                            tokens.ring,
-                        ));
-                    }
-                    grid = grid.child(row_div);
-                }
+                        let active = month == cur_month;
+                        ArchiveCell {
+                            id: format!("archive-pick-month-{month}"),
+                            aria_label: format!("{month}月"),
+                            text: format!("{month}月"),
+                            active,
+                            enabled,
+                            width_px: 52.0,
+                            year: None,
+                            month: Some(month),
+                        }
+                    }),
+                    tokens,
+                    cx,
+                )
             }
-        }
+        };
 
         div()
             .id("archive-picker-layer")
@@ -182,4 +128,79 @@ impl MainWindow {
                     ),
             )
     }
+}
+
+struct ArchiveCell {
+    id: String,
+    aria_label: String,
+    text: String,
+    active: bool,
+    enabled: bool,
+    width_px: f32,
+    year: Option<i32>,
+    month: Option<u32>,
+}
+
+fn render_archive_grid(
+    cells: impl IntoIterator<Item = ArchiveCell>,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::Div {
+    let mut grid = div().flex().flex_col().gap(rem_px(4.0));
+    let mut row_div = div().flex().flex_row().gap(rem_px(4.0));
+    let mut col = 0usize;
+    for cell in cells {
+        let selected = cell.active && cell.enabled;
+        let pick_year = cell.year;
+        let pick_month = cell.month;
+        row_div = row_div.child(focus_ring_visible(
+            BaseButton::new(SharedString::from(cell.id))
+                .accessibility_label(cell.aria_label)
+                .selected(selected)
+                .disabled(!cell.enabled)
+                .w(rem_px(cell.width_px))
+                .h(rem_px(30.0))
+                .rounded(rem_px(RADIUS_MD_PX))
+                .opacity(if cell.enabled { 1.0 } else { 0.35 })
+                .bg(if selected {
+                    tokens.primary_bg
+                } else {
+                    transparent_black()
+                })
+                .border_1()
+                .border_color(transparent_black())
+                .when(cell.enabled && !cell.active, |d| {
+                    d.hover(|style| style.bg(tokens.hover))
+                })
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .font_weight(if cell.active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if selected {
+                    tokens.primary_fg
+                } else {
+                    tokens.text
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let year = pick_year.unwrap_or(this.archive_year);
+                    let month = pick_month.unwrap_or(this.archive_month);
+                    this.set_archive_year_month(year, month, cx);
+                    this.main_focus.focus(window, cx);
+                }))
+                .child(cell.text),
+            tokens.ring,
+        ));
+        col += 1;
+        if col == 4 {
+            grid = grid.child(row_div);
+            row_div = div().flex().flex_row().gap(rem_px(4.0));
+            col = 0;
+        }
+    }
+    if col > 0 {
+        grid = grid.child(row_div);
+    }
+    grid
 }

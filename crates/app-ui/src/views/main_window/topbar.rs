@@ -8,7 +8,6 @@ use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
 use gpui_kit::ParentElement as _;
 use gpui_kit::Role;
-use gpui_kit::SharedString;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::Styled as _;
 use gpui_kit::TestSupportExt as _;
@@ -27,8 +26,8 @@ use gpui_kit::transparent_black;
 use crate::theme::FluentTokens;
 use crate::views::primitives::{
     FONT_BODY_PX, FONT_CAPTION_PX, FONT_TITLE_PX, RADIUS_FULL_PX, RADIUS_MD_PX, RADIUS_SM_PX,
-    SegmentButtonProps, TOPBAR_HEIGHT_PX, focus_ring_visible, rem_px, rem_scale, segmented_button,
-    segmented_container, shortcut_hint_badge,
+    TOPBAR_HEIGHT_PX, focus_ring_visible, rem_px, rem_scale, render_segmented_control,
+    shortcut_hint_badge,
 };
 
 use super::ArchivePickerKind;
@@ -103,26 +102,33 @@ impl MainWindow {
         }
 
         if show_sorting {
-            left = left.child(render_sort_segments(
-                WallhavenSorting::ALL,
-                self.cached_config.wallhaven_sorting,
+            let active = self.cached_config.wallhaven_sorting;
+            left = left.child(render_segmented_control(
+                WallhavenSorting::ALL
+                    .iter()
+                    .copied()
+                    .map(|s| (s, s.label())),
+                |s| active == s,
                 "toolbar-sort",
-                WallhavenSorting::label,
+                24.0,
+                8.0,
                 tokens,
                 cx,
-                |this, sorting, cx| this.set_wallhaven_sorting(sorting, cx),
+                |this, sorting, _, cx| this.set_wallhaven_sorting(sorting, cx),
             ));
         }
 
         if show_konachan_sorting {
-            left = left.child(render_sort_segments(
-                KonachanSorting::ALL,
-                self.cached_config.konachan_sorting,
+            let active = self.cached_config.konachan_sorting;
+            left = left.child(render_segmented_control(
+                KonachanSorting::ALL.iter().copied().map(|s| (s, s.label())),
+                |s| active == s,
                 "toolbar-kc-sort",
-                KonachanSorting::label,
+                24.0,
+                8.0,
                 tokens,
                 cx,
-                |this, sorting, cx| this.set_konachan_sorting(sorting, cx),
+                |this, sorting, _, cx| this.set_konachan_sorting(sorting, cx),
             ));
         }
 
@@ -147,137 +153,39 @@ impl MainWindow {
                 .flex_row()
                 .items_center()
                 .gap(px(1.0))
-                .child(focus_ring_visible(
-                    BaseButton::new("archive-prev-month")
-                        .accessibility_label("上一月")
-                        .disabled(!can_prev)
-                        .size(rem_px(24.0))
-                        .rounded(rem_px(RADIUS_SM_PX))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .opacity(if can_prev { 1.0 } else { 0.35 })
-                        .when(can_prev, |d| d.hover(|style| style.bg(tokens.hover)))
-                        .tooltip(ui_tooltip("上一月"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.step_archive_month(-1, cx);
-                        }))
-                        .child(
-                            Icon::default()
-                                .path("icons/chevron-left.svg")
-                                .xsmall()
-                                .text_color(tokens.text),
-                        ),
-                    tokens.ring,
+                .child(archive_step_btn(
+                    "archive-prev-month",
+                    "上一月",
+                    "icons/chevron-left.svg",
+                    can_prev,
+                    -1,
+                    tokens,
+                    cx,
                 ))
-                .child(focus_ring_visible(
-                    BaseButton::new("archive-year-btn")
-                        .accessibility_label(format!("{}年", self.archive_year))
-                        .selected(year_open)
-                        .h(rem_px(24.0))
-                        .px(rem_px(8.0))
-                        .rounded(rem_px(RADIUS_SM_PX))
-                        .bg(if year_open {
-                            tokens.segment_active
-                        } else {
-                            transparent_black()
-                        })
-                        .border_1()
-                        .border_color(if year_open {
-                            tokens.control_border
-                        } else {
-                            transparent_black()
-                        })
-                        .when(!year_open, |d| d.hover(|style| style.bg(tokens.hover)))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(rem_px(2.0))
-                        .text_size(rem_px(FONT_CAPTION_PX))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens.text)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.archive_picker =
-                                if this.archive_picker == Some(ArchivePickerKind::Year) {
-                                    None
-                                } else {
-                                    Some(ArchivePickerKind::Year)
-                                };
-                            cx.notify();
-                        }))
-                        .child(format!("{}年", self.archive_year))
-                        .child(
-                            Icon::default()
-                                .path("icons/chevron-down.svg")
-                                .xsmall()
-                                .text_color(tokens.muted),
-                        ),
-                    tokens.ring,
+                .child(archive_dropdown_btn(
+                    "archive-year-btn",
+                    ArchivePickerKind::Year,
+                    format!("{}年", self.archive_year),
+                    year_open,
+                    tokens,
+                    cx,
                 ))
-                .child(focus_ring_visible(
-                    BaseButton::new("archive-month-btn")
-                        .accessibility_label(format!("{}月", self.archive_month))
-                        .selected(month_open)
-                        .h(rem_px(24.0))
-                        .px(rem_px(8.0))
-                        .rounded(rem_px(RADIUS_SM_PX))
-                        .bg(if month_open {
-                            tokens.segment_active
-                        } else {
-                            transparent_black()
-                        })
-                        .border_1()
-                        .border_color(if month_open {
-                            tokens.control_border
-                        } else {
-                            transparent_black()
-                        })
-                        .when(!month_open, |d| d.hover(|style| style.bg(tokens.hover)))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(rem_px(2.0))
-                        .text_size(rem_px(FONT_CAPTION_PX))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens.text)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.archive_picker =
-                                if this.archive_picker == Some(ArchivePickerKind::Month) {
-                                    None
-                                } else {
-                                    Some(ArchivePickerKind::Month)
-                                };
-                            cx.notify();
-                        }))
-                        .child(format!("{}月", self.archive_month))
-                        .child(
-                            Icon::default()
-                                .path("icons/chevron-down.svg")
-                                .xsmall()
-                                .text_color(tokens.muted),
-                        ),
-                    tokens.ring,
+                .child(archive_dropdown_btn(
+                    "archive-month-btn",
+                    ArchivePickerKind::Month,
+                    format!("{}月", self.archive_month),
+                    month_open,
+                    tokens,
+                    cx,
                 ))
-                .child(focus_ring_visible(
-                    BaseButton::new("archive-next-month")
-                        .accessibility_label("下一月")
-                        .disabled(!can_next)
-                        .size(rem_px(24.0))
-                        .rounded(rem_px(RADIUS_SM_PX))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .opacity(if can_next { 1.0 } else { 0.35 })
-                        .when(can_next, |d| d.hover(|style| style.bg(tokens.hover)))
-                        .tooltip(ui_tooltip("下一月"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.step_archive_month(1, cx);
-                        }))
-                        .child(
-                            Icon::default()
-                                .path("icons/chevron-right.svg")
-                                .xsmall()
-                                .text_color(tokens.text),
-                        ),
-                    tokens.ring,
+                .child(archive_step_btn(
+                    "archive-next-month",
+                    "下一月",
+                    "icons/chevron-right.svg",
+                    can_next,
+                    1,
+                    tokens,
+                    cx,
                 ));
             left = left.child(pager);
         }
@@ -494,71 +402,36 @@ impl MainWindow {
             .items_center()
             .gap(rem_px(2.0))
             .pl(rem_px(6.0))
-            .child(focus_ring_visible(
-                BaseButton::new("win-minimize")
-                    .accessibility_label("最小化")
-                    .w(rem_px(32.0))
-                    .h(rem_px(28.0))
-                    .rounded(rem_px(RADIUS_SM_PX))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .text_color(tokens.muted)
-                    .hover(|style| style.bg(tokens.hover).text_color(tokens.text))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(WindowControlArea::Min)
-                    .on_click(|_, window, _| window.minimize_window())
-                    .child(Icon::default().path("icons/window-minimize.svg").xsmall()),
-                tokens.ring,
+            .child(window_control_btn(
+                "win-minimize",
+                "最小化",
+                "icons/window-minimize.svg",
+                WindowControlArea::Min,
+                false,
+                tokens,
+                |_, window, _| window.minimize_window(),
             ))
-            .child(focus_ring_visible(
-                BaseButton::new("win-maximize")
-                    .accessibility_label(if is_maximized { "还原" } else { "最大化" })
-                    .w(rem_px(32.0))
-                    .h(rem_px(28.0))
-                    .rounded(rem_px(RADIUS_SM_PX))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .text_color(tokens.muted)
-                    .hover(|style| style.bg(tokens.hover).text_color(tokens.text))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(WindowControlArea::Max)
-                    .on_click(|_, window, _| window.zoom_window())
-                    .child(
-                        Icon::default()
-                            .path(if is_maximized {
-                                "icons/window-restore.svg"
-                            } else {
-                                "icons/window-maximize.svg"
-                            })
-                            .xsmall(),
-                    ),
-                tokens.ring,
+            .child(window_control_btn(
+                "win-maximize",
+                if is_maximized { "还原" } else { "最大化" },
+                if is_maximized {
+                    "icons/window-restore.svg"
+                } else {
+                    "icons/window-maximize.svg"
+                },
+                WindowControlArea::Max,
+                false,
+                tokens,
+                |_, window, _| window.zoom_window(),
             ))
-            .child(focus_ring_visible(
-                BaseButton::new("win-close")
-                    .accessibility_label("关闭")
-                    .w(rem_px(32.0))
-                    .h(rem_px(28.0))
-                    .rounded(rem_px(RADIUS_SM_PX))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .text_color(tokens.muted)
-                    .hover(|style| {
-                        style
-                            .bg(tokens.window_close_hover_bg)
-                            .text_color(tokens.window_close_hover_fg)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(WindowControlArea::Close)
-                    .on_click(|_, window, _| window.remove_window())
-                    .child(Icon::default().path("icons/window-close.svg").xsmall()),
-                tokens.ring,
+            .child(window_control_btn(
+                "win-close",
+                "关闭",
+                "icons/window-close.svg",
+                WindowControlArea::Close,
+                true,
+                tokens,
+                |_, window, _| window.remove_window(),
             ));
 
         let mut bar = div()
@@ -582,36 +455,125 @@ impl MainWindow {
     }
 }
 
-fn render_sort_segments<T: Copy + std::fmt::Debug + PartialEq + 'static>(
-    items: &'static [T],
-    active_item: T,
-    id_prefix: &'static str,
-    label_of: impl Fn(T) -> &'static str,
+fn archive_step_btn(
+    id: &'static str,
+    label: &'static str,
+    icon_path: &'static str,
+    enabled: bool,
+    delta: i32,
     tokens: FluentTokens,
     cx: &mut Context<MainWindow>,
-    on_select: impl Fn(&mut MainWindow, T, &mut Context<MainWindow>) + Copy + 'static,
-) -> gpui_kit::Div {
-    let total = items.len();
-    let mut segments = segmented_container(tokens);
-    for (idx, item) in items.iter().enumerate() {
-        let value = *item;
-        let active = active_item == value;
-        let label = label_of(value);
-        segments = segments.child(segmented_button(
-            SegmentButtonProps {
-                id: SharedString::from(format!("{id_prefix}-{value:?}")).into(),
-                label,
-                active,
-                idx,
-                total,
-                height_px: 24.0,
-                px_pad: 8.0,
-            },
-            tokens,
-            cx.listener(move |this, _, _, cx| {
-                on_select(this, value, cx);
-            }),
-        ));
-    }
-    segments
+) -> BaseButton {
+    focus_ring_visible(
+        BaseButton::new(id)
+            .accessibility_label(label)
+            .disabled(!enabled)
+            .size(rem_px(24.0))
+            .rounded(rem_px(RADIUS_SM_PX))
+            .border_1()
+            .border_color(transparent_black())
+            .opacity(if enabled { 1.0 } else { 0.35 })
+            .when(enabled, |d| d.hover(|style| style.bg(tokens.hover)))
+            .tooltip(ui_tooltip(label))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.step_archive_month(delta, cx);
+            }))
+            .child(
+                Icon::default()
+                    .path(icon_path)
+                    .xsmall()
+                    .text_color(tokens.text),
+            ),
+        tokens.ring,
+    )
+}
+
+fn archive_dropdown_btn(
+    id: &'static str,
+    kind: ArchivePickerKind,
+    label: String,
+    open: bool,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> BaseButton {
+    focus_ring_visible(
+        BaseButton::new(id)
+            .accessibility_label(label.clone())
+            .selected(open)
+            .h(rem_px(24.0))
+            .px(rem_px(8.0))
+            .rounded(rem_px(RADIUS_SM_PX))
+            .bg(if open {
+                tokens.segment_active
+            } else {
+                transparent_black()
+            })
+            .border_1()
+            .border_color(if open {
+                tokens.control_border
+            } else {
+                transparent_black()
+            })
+            .when(!open, |d| d.hover(|style| style.bg(tokens.hover)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(2.0))
+            .text_size(rem_px(FONT_CAPTION_PX))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(tokens.text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.archive_picker = if this.archive_picker == Some(kind) {
+                    None
+                } else {
+                    Some(kind)
+                };
+                cx.notify();
+            }))
+            .child(label)
+            .child(
+                Icon::default()
+                    .path("icons/chevron-down.svg")
+                    .xsmall()
+                    .text_color(tokens.muted),
+            ),
+        tokens.ring,
+    )
+}
+
+fn window_control_btn(
+    id: &'static str,
+    label: &'static str,
+    icon_path: &'static str,
+    area: WindowControlArea,
+    is_close: bool,
+    tokens: FluentTokens,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> BaseButton {
+    focus_ring_visible(
+        BaseButton::new(id)
+            .accessibility_label(label)
+            .w(rem_px(32.0))
+            .h(rem_px(28.0))
+            .rounded(rem_px(RADIUS_SM_PX))
+            .border_1()
+            .border_color(transparent_black())
+            .text_color(tokens.muted)
+            .hover(move |style| {
+                if is_close {
+                    style
+                        .bg(tokens.window_close_hover_bg)
+                        .text_color(tokens.window_close_hover_fg)
+                } else {
+                    style.bg(tokens.hover).text_color(tokens.text)
+                }
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(area)
+            .on_click(on_click)
+            .child(Icon::default().path(icon_path).xsmall()),
+        tokens.ring,
+    )
 }

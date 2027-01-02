@@ -68,6 +68,18 @@ pub(crate) fn provider_label_or<'a>(provider_id: &'a str, fallback: &'a str) -> 
     }
 }
 
+/// Returns the preferred external attribution URL (page URL when non-empty, else author URL).
+pub(crate) fn wallpaper_source_url<'a>(
+    page_url: &'a str,
+    author_url: Option<&'a str>,
+) -> Option<&'a str> {
+    if !page_url.is_empty() {
+        Some(page_url)
+    } else {
+        author_url
+    }
+}
+
 /// Applies a zero-layout-shift keyboard focus ring (caller must already reserve `border_1()`).
 pub(crate) fn focus_ring_visible<E: InteractiveElement>(el: E, ring: Hsla) -> E {
     el.focus_visible(move |style| style.border_color(ring))
@@ -205,6 +217,130 @@ pub(crate) fn segmented_button(
     slot.child(btn)
 }
 
+/// Shared segmented-control group with zero heap allocations for options or handlers.
+pub(crate) fn render_segmented_control<V: 'static, T: Copy + std::fmt::Debug + 'static>(
+    items: impl IntoIterator<Item = (T, &'static str), IntoIter: ExactSizeIterator>,
+    is_active: impl Fn(T) -> bool,
+    id_prefix: &'static str,
+    height_px: f32,
+    px_pad: f32,
+    tokens: FluentTokens,
+    cx: &mut gpui_kit::Context<V>,
+    on_select: impl Fn(&mut V, T, &mut Window, &mut gpui_kit::Context<V>) + Copy + 'static,
+) -> Div {
+    let iter = items.into_iter();
+    let total = iter.len();
+    let mut track = segmented_container(tokens);
+    for (idx, (value, label)) in iter.enumerate() {
+        let active = is_active(value);
+        track = track.child(segmented_button(
+            SegmentButtonProps {
+                id: SharedString::from(format!("{id_prefix}-{value:?}")).into(),
+                label,
+                active,
+                idx,
+                total,
+                height_px,
+                px_pad,
+            },
+            tokens,
+            cx.listener(move |this, _, window, cx| {
+                on_select(this, value, window, cx);
+            }),
+        ));
+    }
+    track
+}
+
+pub(crate) struct NavTabButtonProps {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) aria_label: SharedString,
+    pub(crate) icon_path: &'static str,
+    pub(crate) active: bool,
+    pub(crate) active_medium: bool,
+    pub(crate) badge_count: Option<usize>,
+}
+
+/// Shared sidebar/settings navigation tab button with consistent active pill and focus ring.
+pub(crate) fn nav_tab_button(
+    props: NavTabButtonProps,
+    tokens: FluentTokens,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> BaseButton {
+    use gpui_kit::component::{Icon, Sizable as _};
+
+    let active = props.active;
+    let icon_color = if active { tokens.text } else { tokens.muted };
+    let mut row = focus_ring_visible(
+        BaseButton::new(props.id)
+            .role(Role::Tab)
+            .accessibility_label(props.aria_label)
+            .selected(active)
+            .w_full()
+            .h(rem_px(34.0))
+            .px(rem_px(10.0))
+            .rounded(rem_px(RADIUS_MD_PX))
+            .bg(if active {
+                tokens.segment_active
+            } else {
+                transparent_black()
+            })
+            .border_1()
+            .border_color(if active {
+                tokens.control_border
+            } else {
+                transparent_black()
+            })
+            .when(!active, |b| b.hover(|style| style.bg(tokens.hover)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(rem_px(8.0))
+            .on_click(on_click)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(9.0))
+                    .min_w_0()
+                    .child(
+                        Icon::default()
+                            .path(props.icon_path)
+                            .small()
+                            .text_color(icon_color),
+                    )
+                    .child(
+                        div()
+                            .text_size(rem_px(FONT_BODY_SM_PX))
+                            .when(props.active_medium, |d| {
+                                d.font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                            })
+                            .text_color(icon_color)
+                            .truncate()
+                            .child(props.label),
+                    ),
+            ),
+        tokens.ring,
+    );
+    if let Some(count) = props.badge_count {
+        row = row.child(
+            numeric_text(count.to_string(), cx)
+                .text_size(rem_px(FONT_CAPTION_PX))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.muted),
+        );
+    }
+    row
+}
+
 pub(crate) type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 
 pub(crate) struct OverlayButtonProps {
@@ -212,24 +348,16 @@ pub(crate) struct OverlayButtonProps {
     pub(crate) aria_label: SharedString,
     pub(crate) size_px: f32,
     pub(crate) radius_px: f32,
-    pub(crate) disabled: bool,
-    pub(crate) danger: bool,
     pub(crate) tooltip: Option<TooltipBuilder>,
-    pub(crate) stop_mouse_down: bool,
 }
 
-/// Shared circular/square dark-scrim icon button backed by `gpui_kit::base::Button`.
+/// Shared dark-scrim icon button backed by `gpui_kit::base::Button`.
 pub(crate) fn overlay_icon_button(
     props: OverlayButtonProps,
     icon: AnyElement,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> BaseButton {
     let overlay = overlay_palette();
-    let hover_bg = if props.danger {
-        overlay.action_danger_hover
-    } else {
-        overlay.action_hover
-    };
     let radius: gpui_kit::AbsoluteLength = if props.radius_px >= RADIUS_FULL_PX {
         px(props.radius_px).into()
     } else {
@@ -238,18 +366,14 @@ pub(crate) fn overlay_icon_button(
     focus_ring_visible(
         BaseButton::new(props.id)
             .accessibility_label(props.aria_label)
-            .disabled(props.disabled)
             .size(rem_px(props.size_px))
             .rounded(radius)
             .bg(overlay.action_bg)
             .border_1()
             .border_color(transparent_black())
-            .when(!props.disabled, |b| b.hover(move |s| s.bg(hover_bg)))
-            .when(props.disabled, |b| b.opacity(0.55))
+            .hover(move |s| s.bg(overlay.action_hover))
             .when_some(props.tooltip, |b, tip| b.tooltip(tip))
-            .when(props.stop_mouse_down, |b| {
-                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(on_click)
             .child(icon),
         overlay.text_bright,

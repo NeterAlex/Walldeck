@@ -76,7 +76,7 @@ pub fn render_gallery(
     let row_count = items_rc.len().div_ceil(cols);
     let has_more = view.has_more_for(tab);
     let is_loading_more = view.is_loading_more(tab);
-    let load_more_error = view.load_more_error(tab).map(str::to_string);
+    let load_more_error_rc: Option<Rc<str>> = view.load_more_error(tab).map(Rc::from);
     let show_footer = tab.is_feed() && tab != NavTab::Local;
     let total_rows = row_count + usize::from(show_footer);
     let total_item_count = items_rc.len();
@@ -124,7 +124,6 @@ pub fn render_gallery(
 
     let scroll_handle = view.scroll_handle(tab);
     let scroll_handle_for_closure = scroll_handle.clone();
-    let load_more_error_rc: Option<Rc<str>> = load_more_error.map(Rc::from);
 
     let list_el = v_virtual_list(
         cx.entity(),
@@ -154,7 +153,7 @@ pub fn render_gallery(
                 }
             }
 
-            let stride = cols.max(1);
+            let stride = cols;
             let mut rows = Vec::with_capacity(range.len());
             for row_ix in range {
                 if row_ix >= row_count {

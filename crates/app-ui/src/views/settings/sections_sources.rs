@@ -10,12 +10,12 @@ use gpui_kit::{
 
 use crate::theme::FluentTokens;
 use crate::views::main_window::MainWindow;
-use crate::views::primitives::{FONT_CAPTION_PX, rem_px};
+use crate::views::primitives::{FONT_CAPTION_PX, rem_px, render_segmented_control};
 
 use super::SettingsCategory;
 use super::primitives::{
-    SegmentOption, SettingSection, SettingsQuery, push_section_if_non_empty, render_row,
-    render_row_with_tooltip, render_segmented_group, render_stacked_row,
+    SettingSection, SettingsQuery, push_section_if_non_empty, render_api_key_row, render_row,
+    render_row_with_tooltip, render_stacked_row,
 };
 
 pub(super) fn append_sources(
@@ -28,76 +28,61 @@ pub(super) fn append_sources(
 ) {
     let mut wh_rows = Vec::new();
     if query.matches("图源 wallhaven 默认排序 榜单 热门 最新 随机") {
-        let wh_sort_items = WallhavenSorting::ALL
-            .iter()
-            .map(|sorting| {
-                let s = *sorting;
-                SegmentOption {
-                    id: SharedString::from(format!("wh-default-sort-{s:?}")),
-                    label: s.label(),
-                    active: cfg.wallhaven_sorting == s,
-                    on_click: Box::new(cx.listener(move |this, _, _, cx| {
-                        this.set_wallhaven_sorting(s, cx);
-                    })),
-                }
-            })
-            .collect();
+        let active_sorting = cfg.wallhaven_sorting;
         wh_rows.push(render_row(
             "icons/images.svg",
             "默认排序",
             "打开 Wallhaven 时的初始列表顺序",
-            render_segmented_group(wh_sort_items, tokens),
+            render_segmented_control(
+                WallhavenSorting::ALL
+                    .iter()
+                    .copied()
+                    .map(|s| (s, s.label())),
+                |s| active_sorting == s,
+                "wh-default-sort",
+                26.0,
+                11.0,
+                tokens,
+                cx,
+                |this, sorting, _, cx| this.set_wallhaven_sorting(sorting, cx),
+            )
+            .into_any_element(),
             tokens,
         ));
     }
     if query.matches("图源 wallhaven api key 密钥") {
-        let wh_dirty =
-            view.wallhaven_key_input.read(cx).value().trim() != cfg.wallhaven_api_key.trim();
-        wh_rows.push(render_stacked_row(
-            "icons/eye-off.svg",
+        wh_rows.push(render_api_key_row(
             "API Key（可选）",
             "留空仅浏览常规内容",
-            Some(
-                Button::new("save-wh-key-btn")
-                    .primary()
-                    .small()
-                    .label("保存")
-                    .disabled(!wh_dirty)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.save_wallhaven_key(cx);
-                    }))
-                    .into_any_element(),
-            ),
-            Input::new(&view.wallhaven_key_input)
-                .small()
-                .mask_toggle()
-                .aria_label("Wallhaven API Key")
-                .into_any_element(),
+            "save-wh-key-btn",
+            &view.wallhaven_key_input,
+            &cfg.wallhaven_api_key,
+            "Wallhaven API Key",
             tokens,
+            cx,
+            MainWindow::save_wallhaven_key,
         ));
     }
     if query.matches("图源 wallhaven 分级 purity sfw sketchy nsfw 内容过滤") {
         if !cfg.wallhaven_api_key.is_empty() {
             let purity_bytes = cfg.wallhaven_purity.as_bytes();
-            let purity_items = [(0usize, "SFW"), (1usize, "Sketchy"), (2usize, "NSFW")]
-                .into_iter()
-                .map(|(bit, label)| {
-                    let active = purity_bytes.get(bit).copied() == Some(b'1');
-                    SegmentOption {
-                        id: SharedString::from(format!("wh-purity-{bit}")),
-                        label,
-                        active,
-                        on_click: Box::new(cx.listener(move |this, _, _, cx| {
-                            this.toggle_wallhaven_purity_bit(bit, cx);
-                        })),
-                    }
-                })
-                .collect();
+            let purity_bits: [bool; 3] =
+                [0, 1, 2].map(|i| purity_bytes.get(i).copied() == Some(b'1'));
             wh_rows.push(render_row(
                 "icons/eye.svg",
                 "内容分级",
                 "至少保留 1 项；留空 Key 时仅 SFW",
-                render_segmented_group(purity_items, tokens),
+                render_segmented_control(
+                    [(0usize, "SFW"), (1usize, "Sketchy"), (2usize, "NSFW")],
+                    move |bit| purity_bits[bit],
+                    "wh-purity",
+                    26.0,
+                    11.0,
+                    tokens,
+                    cx,
+                    |this, bit, _, cx| this.toggle_wallhaven_purity_bit(bit, cx),
+                )
+                .into_any_element(),
                 tokens,
             ));
         } else {
@@ -129,66 +114,41 @@ pub(super) fn append_sources(
     );
 
     if query.matches("图源 pexels api key 密钥 摄影师") {
-        let px_dirty = view.pexels_key_input.read(cx).value().trim() != cfg.pexels_api_key.trim();
         push_section_if_non_empty(
             sections,
             SettingsCategory::Sources,
             "Pexels",
             None,
-            vec![render_stacked_row(
-                "icons/eye-off.svg",
+            vec![render_api_key_row(
                 "API Key",
                 "使用个人 Key，界面保留摄影师署名",
-                Some(
-                    Button::new("save-pexels-key-btn")
-                        .primary()
-                        .small()
-                        .label("保存")
-                        .disabled(!px_dirty)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.save_pexels_key(cx);
-                        }))
-                        .into_any_element(),
-                ),
-                Input::new(&view.pexels_key_input)
-                    .small()
-                    .mask_toggle()
-                    .aria_label("Pexels API Key")
-                    .into_any_element(),
+                "save-pexels-key-btn",
+                &view.pexels_key_input,
+                &cfg.pexels_api_key,
+                "Pexels API Key",
                 tokens,
+                cx,
+                MainWindow::save_pexels_key,
             )],
         );
     }
 
     if query.matches("图源 unsplash access key 密钥 署名 下载上报") {
-        let us_dirty =
-            view.unsplash_key_input.read(cx).value().trim() != cfg.unsplash_access_key.trim();
         push_section_if_non_empty(
             sections,
             SettingsCategory::Sources,
             "Unsplash",
             None,
-            vec![render_stacked_row(
-                "icons/eye-off.svg",
+            vec![render_api_key_row(
                 "Access Key",
                 "需保留署名，应用壁纸时自动上报下载",
-                Some(
-                    Button::new("save-unsplash-key-btn")
-                        .primary()
-                        .small()
-                        .label("保存")
-                        .disabled(!us_dirty)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.save_unsplash_key(cx);
-                        }))
-                        .into_any_element(),
-                ),
-                Input::new(&view.unsplash_key_input)
-                    .small()
-                    .mask_toggle()
-                    .aria_label("Unsplash Access Key")
-                    .into_any_element(),
+                "save-unsplash-key-btn",
+                &view.unsplash_key_input,
+                &cfg.unsplash_access_key,
+                "Unsplash Access Key",
                 tokens,
+                cx,
+                MainWindow::save_unsplash_key,
             )],
         );
     }
@@ -216,7 +176,8 @@ pub(super) fn append_local(
     } else {
         for folder in &cfg.local_folder_paths {
             let path_text = folder.display().to_string();
-            if !query.matches(&format!("本地 壁纸目录 文件夹 {path_text}")) {
+            if query.is_searching() && !query.matches(&format!("本地 壁纸目录 文件夹 {path_text}"))
+            {
                 continue;
             }
             let folder_hash = app_core::stable_hash_hex(&path_text);
@@ -326,27 +287,26 @@ pub(super) fn append_network(
 ) {
     let mut net_rows = Vec::new();
     if query.matches("网络 代理 代理模式 跟随系统 直连 自定义 proxy") {
-        let proxy_items = [
-            (ProxyMode::System, "跟随系统"),
-            (ProxyMode::Direct, "直连"),
-            (ProxyMode::Custom, "自定义"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| SegmentOption {
-            id: SharedString::from(format!("proxy-mode-{mode:?}")),
-            label,
-            active: view.proxy_mode_selection == mode,
-            on_click: Box::new(cx.listener(move |this, _, _, cx| {
-                this.set_proxy_mode(mode, cx);
-            })),
-        })
-        .collect();
-
+        let active_proxy = view.proxy_mode_selection;
         net_rows.push(render_row(
             "icons/globe.svg",
             "代理模式",
             "访问在线图源时使用的网络方式",
-            render_segmented_group(proxy_items, tokens),
+            render_segmented_control(
+                [
+                    (ProxyMode::System, "跟随系统"),
+                    (ProxyMode::Direct, "直连"),
+                    (ProxyMode::Custom, "自定义"),
+                ],
+                |mode| active_proxy == mode,
+                "proxy-mode",
+                26.0,
+                11.0,
+                tokens,
+                cx,
+                |this, mode, _, cx| this.set_proxy_mode(mode, cx),
+            )
+            .into_any_element(),
             tokens,
         ));
     }
