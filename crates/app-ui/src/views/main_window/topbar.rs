@@ -197,7 +197,7 @@ impl MainWindow {
         if !self.active_tab.supports_search() {
             return None;
         }
-        let has_search = !self.search_input.read(cx).value().is_empty();
+        let has_search = !self.controls.search_input.read(cx).value().is_empty();
         let mut search = div()
             .h(rem_px(32.0))
             .flex_1()
@@ -215,7 +215,7 @@ impl MainWindow {
             .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.search_input)
+                    Input::new(&self.controls.search_input)
                         .appearance(false)
                         .xsmall()
                         .aria_label("搜索壁纸"),
@@ -232,7 +232,7 @@ impl MainWindow {
                     .hover(|style| style.bg(tokens.hover))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.search_terms.remove(&this.active_tab);
-                        this.search_input.update(cx, |input, cx| {
+                        this.controls.search_input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                         this.reload_active_tab(cx);
@@ -305,9 +305,9 @@ impl MainWindow {
                         this.archive_picker = None;
                         this.filter_popover_open = !this.filter_popover_open;
                         if this.filter_popover_open {
-                            this.filter_focus.focus(window, cx);
+                            this.focus.filter.focus(window, cx);
                         } else {
-                            this.main_focus.focus(window, cx);
+                            this.focus.main.focus(window, cx);
                         }
                         cx.notify();
                     }))

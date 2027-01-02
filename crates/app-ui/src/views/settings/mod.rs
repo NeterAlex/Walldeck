@@ -97,7 +97,12 @@ pub(crate) fn render_settings(
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     let active_category = view.settings_category;
-    let search_query = view.settings_search_input.read(cx).value().to_string();
+    let search_query = view
+        .controls
+        .settings_search_input
+        .read(cx)
+        .value()
+        .to_string();
     let query = SettingsQuery::new(&search_query);
     let is_searching = query.is_searching();
 
@@ -143,7 +148,7 @@ pub(crate) fn render_settings(
         .child(Icon::new(IconName::Search).small().text_color(tokens.muted))
         .child(
             div().flex_1().min_w_0().child(
-                Input::new(&view.settings_search_input)
+                Input::new(&view.controls.settings_search_input)
                     .appearance(false)
                     .xsmall()
                     .aria_label("搜索设置"),
@@ -160,7 +165,7 @@ pub(crate) fn render_settings(
                 .hover(|style| style.bg(tokens.hover))
                 .tooltip(ui_tooltip("清空搜索"))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.settings_search_input.update(cx, |input, cx| {
+                    this.controls.settings_search_input.update(cx, |input, cx| {
                         input.set_value("", window, cx);
                     });
                     cx.notify();

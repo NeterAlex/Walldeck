@@ -531,7 +531,7 @@ pub(crate) fn render_filter_popover(
         .bottom_0()
         .on_click(cx.listener(|this, _, window, cx| {
             this.filter_popover_open = false;
-            this.main_focus.focus(window, cx);
+            this.focus.main.focus(window, cx);
             cx.notify();
         }))
         .child(
@@ -540,7 +540,7 @@ pub(crate) fn render_filter_popover(
                 .role(Role::Dialog)
                 .test_support()
                 .aria_label("筛选条件")
-                .track_focus(&view.filter_focus)
+                .track_focus(&view.focus.filter)
                 .absolute()
                 .top(px(0.0))
                 .right(rem_px(14.0))

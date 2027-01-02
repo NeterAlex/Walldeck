@@ -161,10 +161,10 @@ pub(super) fn append(
     if (cfg.sync_wallpaper_with_theme || query.is_searching())
         && query.matches("外观 主题联动 浅色关键词 深色关键词 搜索偏好")
     {
-        let light_dirty =
-            view.light_kw_input.read(cx).value().trim() != cfg.light_wallpaper_keyword.trim();
-        let dark_dirty =
-            view.dark_kw_input.read(cx).value().trim() != cfg.dark_wallpaper_keyword.trim();
+        let light_dirty = view.controls.light_kw_input.read(cx).value().trim()
+            != cfg.light_wallpaper_keyword.trim();
+        let dark_dirty = view.controls.dark_kw_input.read(cx).value().trim()
+            != cfg.dark_wallpaper_keyword.trim();
         let kw_dirty = light_dirty || dark_dirty;
         sync_rows.push(render_stacked_row(
             "icons/search.svg",
@@ -188,13 +188,13 @@ pub(super) fn append(
                 .gap_2()
                 .child(keyword_input_column(
                     "浅色",
-                    &view.light_kw_input,
+                    &view.controls.light_kw_input,
                     "浅色壁纸搜索关键词",
                     tokens,
                 ))
                 .child(keyword_input_column(
                     "深色",
-                    &view.dark_kw_input,
+                    &view.controls.dark_kw_input,
                     "深色壁纸搜索关键词",
                     tokens,
                 ))

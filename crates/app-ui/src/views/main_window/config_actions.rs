@@ -111,7 +111,7 @@ impl MainWindow {
     }
 
     pub(crate) fn save_wallhaven_key(&mut self, cx: &mut Context<Self>) {
-        let input = self.wallhaven_key_input.clone();
+        let input = self.controls.wallhaven_key_input.clone();
         self.save_api_key(
             &input,
             NavTab::Wallhaven,
@@ -122,7 +122,7 @@ impl MainWindow {
     }
 
     pub(crate) fn save_pexels_key(&mut self, cx: &mut Context<Self>) {
-        let input = self.pexels_key_input.clone();
+        let input = self.controls.pexels_key_input.clone();
         self.save_api_key(
             &input,
             NavTab::Pexels,
@@ -133,7 +133,7 @@ impl MainWindow {
     }
 
     pub(crate) fn save_unsplash_key(&mut self, cx: &mut Context<Self>) {
-        let input = self.unsplash_key_input.clone();
+        let input = self.controls.unsplash_key_input.clone();
         self.save_api_key(
             &input,
             NavTab::Unsplash,
@@ -270,8 +270,20 @@ impl MainWindow {
     }
 
     pub(crate) fn save_theme_keywords(&mut self, cx: &mut Context<Self>) {
-        let light_kw = self.light_kw_input.read(cx).value().trim().to_string();
-        let dark_kw = self.dark_kw_input.read(cx).value().trim().to_string();
+        let light_kw = self
+            .controls
+            .light_kw_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let dark_kw = self
+            .controls
+            .dark_kw_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         if !self.update_config(
             |c| {
                 c.light_wallpaper_keyword = light_kw;
@@ -297,7 +309,13 @@ impl MainWindow {
     }
 
     pub(crate) fn add_local_folder_from_input(&mut self, cx: &mut Context<Self>) {
-        let raw = self.local_folder_input.read(cx).value().trim().to_string();
+        let raw = self
+            .controls
+            .local_folder_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         if raw.is_empty() {
             return;
         }
@@ -491,7 +509,13 @@ impl MainWindow {
     }
 
     pub(crate) fn save_proxy_settings(&mut self, cx: &mut Context<Self>) {
-        let url = self.proxy_url_input.read(cx).value().trim().to_string();
+        let url = self
+            .controls
+            .proxy_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         match self
             .service
             .apply_proxy_settings(ProxyMode::Custom, Some(url))

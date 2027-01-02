@@ -88,8 +88,8 @@ impl MainWindow {
         action: Option<ToastUndo>,
         cx: &mut Context<Self>,
     ) {
-        let seq = self.toast_seq.wrapping_add(1);
-        self.toast_seq = seq;
+        let seq = self.toast.seq.wrapping_add(1);
+        self.toast.seq = seq;
         let id = match key {
             Some(k) => SharedString::from(k.to_string()),
             None => SharedString::from(format!("auto-{seq}")),
@@ -109,7 +109,7 @@ impl MainWindow {
             timeout: autohide.then_some(delay),
         };
         let now = cx.background_executor().now();
-        self.toasts.push(
+        self.toast.items.push(
             id,
             ToastItem {
                 kind,
@@ -130,14 +130,18 @@ impl MainWindow {
 
     pub(super) fn dismiss_toast(&mut self, key: &str, cx: &mut Context<Self>) {
         let id = SharedString::from(key.to_string());
-        if self.toasts.dismiss(&id, cx.background_executor().now()) {
+        if self
+            .toast
+            .items
+            .dismiss(&id, cx.background_executor().now())
+        {
             self.ensure_toast_clock(cx);
         }
     }
 
     fn next_toast_tick(&self) -> Option<Duration> {
         let mut has_countdown = false;
-        for (_, item, status) in self.toasts.iter() {
+        for (_, item, status) in self.toast.items.iter() {
             match status {
                 ToastTransitionStatus::Starting | ToastTransitionStatus::Ending => {
                     return Some(TOAST_TRANSITION_INTERVAL);
@@ -153,20 +157,20 @@ impl MainWindow {
 
     fn advance_toasts(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
         let now = cx.background_executor().now();
-        let paused = self.toast_stack_state.is_expanded();
-        let changes = self.toasts.advance(now, paused);
-        if self.toasts.is_empty() {
+        let paused = self.toast.stack_state.is_expanded();
+        let changes = self.toast.items.advance(now, paused);
+        if self.toast.items.is_empty() {
             // Reset transient hover/focus state once ToastStack unmounts so the next
             // toast never spawns expanded with its auto-hide countdown stuck paused.
-            self.toast_stack_state = ToastStackState::default();
+            self.toast.stack_state = ToastStackState::default();
         }
         if changes.changed {
             cx.notify();
         }
         let next_tick = self.next_toast_tick();
-        self.toast_clock_interval = next_tick;
+        self.toast.clock_interval = next_tick;
         if next_tick.is_none() {
-            self.toast_clock_task = None;
+            self.toast.clock_task = None;
         }
         next_tick
     }
@@ -176,15 +180,16 @@ impl MainWindow {
             return;
         };
         if self
-            .toast_clock_interval
+            .toast
+            .clock_interval
             .is_some_and(|cur| cur <= initial_tick)
         {
             return;
         }
-        self.toast_clock_interval = Some(initial_tick);
+        self.toast.clock_interval = Some(initial_tick);
         let mut sleep_dur = initial_tick;
         // Uses 50ms ticks only during enter/exit transitions and backs off to 250ms while idle.
-        self.toast_clock_task = Some(cx.spawn(async move |this, cx| {
+        self.toast.clock_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(sleep_dur).await;
                 let next = this.update(cx, |view, cx| view.advance_toasts(cx));
@@ -202,23 +207,23 @@ impl MainWindow {
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.toasts.is_empty() {
+        if self.toast.items.is_empty() {
             return None;
         }
         let scale = rem_scale(window);
         let success_color = cx.theme().success;
         let info_color = cx.theme().info;
 
-        let mut stack = ToastStack::new("toast-stack", self.toast_stack_state.clone())
+        let mut stack = ToastStack::new("toast-stack", self.toast.stack_state.clone())
             .placement(Anchor::BottomRight)
             .motion(toast_motion(scale))
-            .focus_handle(self.toast_focus.clone())
+            .focus_handle(self.toast.focus.clone())
             .absolute()
             .bottom(rem_px(16.0))
             .right(rem_px(16.0))
             .w(rem_px(320.0));
 
-        for (id, item, status) in self.toasts.visible(TOAST_MAX_VISIBLE) {
+        for (id, item, status) in self.toast.items.visible(TOAST_MAX_VISIBLE) {
             let icon = match item.kind {
                 ToastKind::Success => Icon::default()
                     .path("icons/check.svg")

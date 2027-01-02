@@ -49,8 +49,8 @@ impl MainWindow {
         let monitors = self.monitors_snapshot();
         if monitors.len() > 1 {
             self.monitor_picker_item = Some(Rc::new(item));
-            self.pending_picker_focus = true;
-            self.pending_restore_picker_focus = false;
+            self.focus.pending_picker = true;
+            self.focus.pending_restore_picker = false;
             cx.notify();
         } else {
             self.apply_item_to_target(item, WallpaperTarget::All, cx);
@@ -64,15 +64,15 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.monitor_picker_item = None;
-        self.pending_picker_focus = false;
-        self.pending_restore_picker_focus = true;
+        self.focus.pending_picker = false;
+        self.focus.pending_restore_picker = true;
         self.apply_item_to_target(item, target, cx);
     }
 
     pub fn cancel_monitor_picker(&mut self, cx: &mut Context<Self>) {
         self.monitor_picker_item = None;
-        self.pending_picker_focus = false;
-        self.pending_restore_picker_focus = true;
+        self.focus.pending_picker = false;
+        self.focus.pending_restore_picker = true;
         cx.notify();
     }
 
@@ -155,7 +155,7 @@ impl MainWindow {
             .as_ref()
             .is_some_and(|preview| preview.item.key == item.key && preview.row_index == row_index)
         {
-            self.preview_focus.focus(window, cx);
+            self.focus.preview.focus(window, cx);
             return;
         }
 
@@ -171,8 +171,8 @@ impl MainWindow {
         let existing = self.service.existing_original_path(&item);
         let loading_original = existing.is_none();
         if self.preview.is_none() {
-            self.preview_previous_focus = window.focused(cx);
-            self.pending_restore_preview_focus = false;
+            self.focus.preview_previous = window.focused(cx);
+            self.focus.pending_restore_preview = false;
         }
         let item_rc = Rc::new(item);
         let provider = crate::views::primitives::provider_label(&item_rc.provider_id);
@@ -208,7 +208,7 @@ impl MainWindow {
             fade_orig_id,
             source_url,
         });
-        self.preview_focus.focus(window, cx);
+        self.focus.preview.focus(window, cx);
         cx.notify();
 
         if !loading_original {
@@ -271,7 +271,7 @@ impl MainWindow {
         self.preview_task = None;
         let had_preview = self.preview.take().is_some();
         if had_preview {
-            let restore = self.preview_previous_focus.take();
+            let restore = self.focus.preview_previous.take();
             if let Some(window) = window {
                 self.preview_cache.update(cx, |cache, cx| {
                     let _ = cache.clear_all(Some(window), cx);
@@ -283,8 +283,8 @@ impl MainWindow {
                 self.preview_cache.update(cx, |cache, cx| {
                     let _ = cache.clear_all(None, cx);
                 });
-                self.preview_previous_focus = restore;
-                self.pending_restore_preview_focus = true;
+                self.focus.preview_previous = restore;
+                self.focus.pending_restore_preview = true;
             }
             cx.notify();
         }
@@ -362,17 +362,17 @@ impl MainWindow {
             cx.stop_propagation();
         } else if self.filter_popover_open {
             self.filter_popover_open = false;
-            self.main_focus.focus(window, cx);
+            self.focus.main.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if self.search_suggest_open {
             self.search_suggest_open = false;
-            self.main_focus.focus(window, cx);
+            self.focus.main.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if self.archive_picker.is_some() {
             self.archive_picker = None;
-            self.main_focus.focus(window, cx);
+            self.focus.main.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else {
@@ -422,7 +422,7 @@ impl MainWindow {
             self.filter_popover_open = false;
             self.search_suggest_open =
                 self.active_tab.is_online_tag_feed() || self.service.has_recent_searches();
-            let focus = self.search_input.read(cx).focus_handle(cx);
+            let focus = self.controls.search_input.read(cx).focus_handle(cx);
             focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
@@ -441,7 +441,11 @@ impl MainWindow {
             && self.preview.is_none()
             && self.monitor_picker_item.is_none()
         {
-            let focus = self.settings_search_input.read(cx).focus_handle(cx);
+            let focus = self
+                .controls
+                .settings_search_input
+                .read(cx)
+                .focus_handle(cx);
             focus.focus(window, cx);
             cx.stop_propagation();
         } else {

@@ -665,7 +665,7 @@ pub(crate) fn render_preview_overlay(
         .p_4()
         .bg(overlay.preview_backdrop)
         .occlude()
-        .track_focus(&view.preview_focus)
+        .track_focus(&view.focus.preview)
         .flex()
         .flex_col()
         .items_center()
@@ -676,6 +676,6 @@ pub(crate) fn render_preview_overlay(
         .child(header)
         .child(stage)
         .child(action_bar)
-        .focus_trap("preview-overlay", &view.preview_focus)
+        .focus_trap("preview-overlay", &view.focus.preview)
         .into_any_element()
 }

@@ -60,7 +60,7 @@ pub(super) fn append_sources(
                 title: "API Key（可选）",
                 subtitle: "留空仅浏览常规内容",
                 save_btn_id: "save-wh-key-btn",
-                input: &view.wallhaven_key_input,
+                input: &view.controls.wallhaven_key_input,
                 saved_value: &cfg.wallhaven_api_key,
                 aria_label: "Wallhaven API Key",
             },
@@ -103,7 +103,8 @@ pub(super) fn append_sources(
                     .small()
                     .label("填写 API Key")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.wallhaven_key_input
+                        this.controls
+                            .wallhaven_key_input
                             .read(cx)
                             .focus_handle(cx)
                             .focus(window, cx);
@@ -132,7 +133,7 @@ pub(super) fn append_sources(
                     title: "API Key",
                     subtitle: "使用个人 Key，界面保留摄影师署名",
                     save_btn_id: "save-pexels-key-btn",
-                    input: &view.pexels_key_input,
+                    input: &view.controls.pexels_key_input,
                     saved_value: &cfg.pexels_api_key,
                     aria_label: "Pexels API Key",
                 },
@@ -154,7 +155,7 @@ pub(super) fn append_sources(
                     title: "Access Key",
                     subtitle: "需保留署名，应用壁纸时自动上报下载",
                     save_btn_id: "save-unsplash-key-btn",
-                    input: &view.unsplash_key_input,
+                    input: &view.controls.unsplash_key_input,
                     saved_value: &cfg.unsplash_access_key,
                     aria_label: "Unsplash Access Key",
                 },
@@ -232,7 +233,13 @@ pub(super) fn append_local(
     }
 
     if query.matches("本地 添加目录 浏览 文件夹 路径") {
-        let local_input_empty = view.local_folder_input.read(cx).value().trim().is_empty();
+        let local_input_empty = view
+            .controls
+            .local_folder_input
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
         local_rows.push(render_stacked_row(
             "icons/plus.svg",
             "添加目录",
@@ -246,7 +253,7 @@ pub(super) fn append_local(
                 .gap_2()
                 .child(
                     div().flex_1().min_w_0().child(
-                        Input::new(&view.local_folder_input)
+                        Input::new(&view.controls.local_folder_input)
                             .small()
                             .aria_label("本地壁纸目录路径"),
                     ),
@@ -327,11 +334,11 @@ pub(super) fn append_network(
     if (view.proxy_mode_selection == ProxyMode::Custom || query.is_searching())
         && query.matches("网络 代理 自定义地址 http socks5 proxy")
     {
-        let proxy_val = view.proxy_url_input.read(cx).value();
+        let proxy_val = view.controls.proxy_url_input.read(cx).value();
         let proxy_dirty =
             proxy_val.trim() != cfg.custom_proxy_url.trim() || cfg.proxy_mode != ProxyMode::Custom;
         let mut field = div().w_full().flex().flex_col().gap_1().child(
-            Input::new(&view.proxy_url_input)
+            Input::new(&view.controls.proxy_url_input)
                 .small()
                 .aria_label("自定义代理地址"),
         );

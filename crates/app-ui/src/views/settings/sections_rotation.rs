@@ -51,7 +51,7 @@ pub(super) fn append(
                 "icons/refresh-cw.svg",
                 "轮换间隔",
                 "每次自动切换的等待时间",
-                Select::new(&view.rotation_interval_select)
+                Select::new(&view.controls.rotation_interval_select)
                     .id("rot-interval-select")
                     .small()
                     .menu_width(rem_px(180.0))
@@ -68,7 +68,7 @@ pub(super) fn append(
                 "icons/images.svg",
                 "轮换来源",
                 "选择自动切换时的壁纸来源",
-                Select::new(&view.rotation_source_select)
+                Select::new(&view.controls.rotation_source_select)
                     .id("rot-source-select")
                     .small()
                     .menu_width(rem_px(200.0))

@@ -434,7 +434,7 @@ impl MainWindow {
     ) -> String {
         let prev = self.active_tab;
         if prev != NavTab::Settings && self.pending_search_sync.is_none() {
-            let cur = self.search_input.read(cx).value().to_string();
+            let cur = self.controls.search_input.read(cx).value().to_string();
             self.search_terms.insert(prev, cur);
         }
         self.active_tab = tab;
@@ -442,15 +442,15 @@ impl MainWindow {
         self.open_card_menu = None;
         self.card_menu_sub = None;
         self.monitor_picker_item = None;
-        self.picker_previous_focus = None;
-        self.pending_picker_focus = false;
-        self.pending_restore_picker_focus = false;
+        self.focus.picker_previous = None;
+        self.focus.pending_picker = false;
+        self.focus.pending_restore_picker = false;
         self.archive_picker = None;
         self.filter_popover_open = false;
         self.search_suggest_open = false;
-        self.preview_previous_focus = None;
+        self.focus.preview_previous = None;
         self.close_preview(window, cx);
-        self.pending_restore_preview_focus = false;
+        self.focus.pending_restore_preview = false;
         self.search_terms.get(&tab).cloned().unwrap_or_default()
     }
 
@@ -459,7 +459,7 @@ impl MainWindow {
             Some(win) => {
                 let term = self.prepare_tab_activation(tab, Some(win), cx);
                 self.pending_search_sync = None;
-                self.search_input.update(cx, |input, cx| {
+                self.controls.search_input.update(cx, |input, cx| {
                     input.set_placeholder(tab.search_placeholder(), win, cx);
                     if input.value().as_ref() != term.as_str() {
                         input.set_value(term, win, cx);
@@ -550,7 +550,7 @@ impl MainWindow {
         if trimmed.is_empty() {
             return;
         }
-        self.set_input_value(&self.search_input, trimmed.clone(), window, cx);
+        self.set_input_value(&self.controls.search_input, trimmed.clone(), window, cx);
         self.submit_search_term(trimmed, cx);
     }
 
@@ -580,7 +580,7 @@ impl MainWindow {
         self.search_terms.remove(&tab);
         self.tab_filters.reset_tab(tab);
         self.filter_rev = self.filter_rev.wrapping_add(1);
-        self.set_input_value(&self.search_input, "", window, cx);
+        self.set_input_value(&self.controls.search_input, "", window, cx);
         self.reload_active_tab(cx);
     }
 
@@ -738,7 +738,7 @@ impl MainWindow {
     ) {
         let _ = self.prepare_tab_activation(NavTab::Settings, Some(window), cx);
         self.settings_category = category;
-        self.set_input_value(&self.settings_search_input, "", window, cx);
+        self.set_input_value(&self.controls.settings_search_input, "", window, cx);
         if category == SettingsCategory::Storage {
             self.refresh_cache_stats(cx);
         }
@@ -751,7 +751,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_input_value(&self.settings_search_input, query.to_string(), window, cx);
+        self.set_input_value(
+            &self.controls.settings_search_input,
+            query.to_string(),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -761,7 +766,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_input_value(&self.wallhaven_key_input, value.to_string(), window, cx);
+        self.set_input_value(
+            &self.controls.wallhaven_key_input,
+            value.to_string(),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -771,7 +781,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_input_value(&self.proxy_url_input, value.to_string(), window, cx);
+        self.set_input_value(
+            &self.controls.proxy_url_input,
+            value.to_string(),
+            window,
+            cx,
+        );
         // InputState::set_value suppresses InputEvent::Change, so clear stale validation here.
         self.proxy_url_error = None;
         cx.notify();
