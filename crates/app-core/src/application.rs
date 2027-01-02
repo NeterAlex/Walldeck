@@ -7,8 +7,8 @@ use std::time::Instant;
 use app_domain::{
     AppConfig, AppError, AppPaths, AppState, ConfigRepository, FeedSource, HistoryRecord,
     LockScreenOutcome, MonitorInfo, RotationSource, StateRepository, SystemActions, ThemeTone,
-    WallpaperEntry, WallpaperFit, WallpaperFitMode, WallpaperPlatform, WallpaperTarget,
-    current_year_month, now_epoch_secs,
+    WallpaperEntry, WallpaperFitMode, WallpaperPlatform, WallpaperTarget, current_year_month,
+    now_epoch_secs,
 };
 
 use crate::cache::{
@@ -50,6 +50,17 @@ pub struct ServiceSnapshot {
     pub rotation_cursor: usize,
 }
 
+/// Lightweight snapshot containing only the fields rendered by the system tray menu.
+#[derive(Debug, Clone)]
+pub struct TraySummary {
+    pub paused: bool,
+    pub current_title: Option<String>,
+    pub current_favorited: bool,
+    pub has_prev: bool,
+    pub has_current: bool,
+    pub hotkeys_enabled: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct RotationRequest {
     pub source: RotationSource,
@@ -59,6 +70,7 @@ pub struct RotationRequest {
     pub current_key: Option<String>,
     pub cursor: usize,
     pub skip_fullscreen: bool,
+    pub sync_lock_screen_with_rotation: bool,
     pub fit: WallpaperFitMode,
     pub original_limit: u64,
     pub thumb_limit: u64,
@@ -129,12 +141,12 @@ impl FeedGateway for ProviderGateway {
                 official_q.page = 1;
                 official_q.archive_year = None;
                 official_q.archive_month = None;
-                let archive_q = query.clone();
-                let (official_res, archive_res) = self.net.block_on(async move {
-                    tokio::join!(
+                let (official_res, archive_res, query) = self.net.block_on(async move {
+                    let (off, arch) = tokio::join!(
                         official_for_join.fetch_featured(&official_q),
-                        archive.fetch_featured(&archive_q)
-                    )
+                        archive.fetch_featured(&query)
+                    );
+                    (off, arch, query)
                 })?;
                 match (official_res, archive_res) {
                     (Ok(off_page), Ok(arch_page)) => {
@@ -158,14 +170,13 @@ impl FeedGateway for ProviderGateway {
                             error = %arch_err,
                             "Bing archive unavailable for current month; falling back to official feed"
                         );
-                        let mut p2_q = query.clone();
+                        let mut p2_q = query;
                         p2_q.page = 2;
                         p2_q.archive_year = None;
                         p2_q.archive_month = None;
-                        let official_p2 = official.clone();
                         let (items, p2_from_cache) = if let Ok(Ok(p2)) = self
                             .net
-                            .block_on(async move { official_p2.fetch_featured(&p2_q).await })
+                            .block_on(async move { official.fetch_featured(&p2_q).await })
                         {
                             let merged = merge_unique_items(
                                 off_page.items.into_iter().chain(p2.items),
@@ -194,25 +205,21 @@ impl FeedGateway for ProviderGateway {
             }
             FeedSource::Wallhaven => {
                 let provider = self.wallhaven.clone();
-                let query = query.clone();
                 self.net
                     .block_on(async move { provider.search(&query).await })?
             }
             FeedSource::Pexels => {
                 let provider = self.pexels.clone();
-                let query = query.clone();
                 self.net
                     .block_on(async move { provider.fetch_featured(&query).await })?
             }
             FeedSource::Unsplash => {
                 let provider = self.unsplash.clone();
-                let query = query.clone();
                 self.net
                     .block_on(async move { provider.fetch_featured(&query).await })?
             }
             FeedSource::Konachan => {
                 let provider = self.konachan.clone();
-                let query = query.clone();
                 self.net
                     .block_on(async move { provider.fetch_featured(&query).await })?
             }
@@ -522,6 +529,35 @@ impl ApplicationService {
         }
     }
 
+    /// Lightweight snapshot containing only the fields rendered by the system tray menu.
+    pub fn tray_summary(&self) -> TraySummary {
+        let guard = lock_unpoisoned(&self.state);
+        let state = &guard.snapshot.state;
+        let current_favorited = state
+            .current
+            .as_ref()
+            .is_some_and(|record| state.is_favorite(&record.entry.key));
+        TraySummary {
+            paused: guard.snapshot.scheduler.paused,
+            current_title: state.current.as_ref().map(|r| r.entry.title.clone()),
+            current_favorited,
+            has_prev: state.can_step_prev(),
+            has_current: state.current.is_some(),
+            hotkeys_enabled: guard.snapshot.config.global_hotkeys_enabled,
+        }
+    }
+
+    /// Clones only favorite entries or history entries without cloning config/scheduler/blacklist.
+    pub fn collection_entries(&self, favorites: bool) -> Vec<WallpaperEntry> {
+        let guard = lock_unpoisoned(&self.state);
+        let state = &guard.snapshot.state;
+        if favorites {
+            state.favorites.clone()
+        } else {
+            state.history.iter().map(|r| r.entry.clone()).collect()
+        }
+    }
+
     pub fn is_lock_screen_applying(&self) -> bool {
         self.lock_screen_busy.load(Ordering::Acquire)
     }
@@ -540,16 +576,15 @@ impl ApplicationService {
         lock_unpoisoned(&self.state).snapshot.scheduler.paused
     }
 
-    pub fn sorted_blacklist(&self) -> Vec<String> {
-        let mut keys: Vec<String> = lock_unpoisoned(&self.state)
-            .snapshot
-            .state
-            .blacklist
-            .iter()
-            .cloned()
-            .collect();
+    fn sorted_blacklist_from(state: &AppState) -> Vec<String> {
+        let mut keys: Vec<String> = state.blacklist.iter().cloned().collect();
         keys.sort();
         keys
+    }
+
+    pub fn sorted_blacklist(&self) -> Vec<String> {
+        let guard = lock_unpoisoned(&self.state);
+        Self::sorted_blacklist_from(&guard.snapshot.state)
     }
 
     /// Returns a freshly sorted blacklist only when `state_rev` differs from `known_state_rev`.
@@ -558,9 +593,10 @@ impl ApplicationService {
         if guard.state_rev == known_state_rev {
             return None;
         }
-        let mut keys: Vec<String> = guard.snapshot.state.blacklist.iter().cloned().collect();
-        keys.sort();
-        Some((guard.state_rev, keys))
+        Some((
+            guard.state_rev,
+            Self::sorted_blacklist_from(&guard.snapshot.state),
+        ))
     }
 
     fn protected_paths(&self) -> HashSet<PathBuf> {
@@ -610,26 +646,18 @@ impl ApplicationService {
         reschedule: bool,
     ) -> Result<AppConfig, AppError> {
         let _persistence = lock_unpoisoned(&self.persistence);
-        let (prev_keys, prev_folders, mut candidate) = {
-            let guard = lock_unpoisoned(&self.state);
-            let cfg = guard.snapshot.config.clone();
-            let keys = (
-                cfg.wallhaven_api_key.clone(),
-                cfg.pexels_api_key.clone(),
-                cfg.unsplash_access_key.clone(),
-            );
-            let folders = cfg.local_folder_paths.clone();
-            (keys, folders, cfg)
-        };
+        let mut candidate = lock_unpoisoned(&self.state).snapshot.config.clone();
         update(&mut candidate);
         candidate.sanitize();
         self.config_repository.save(&candidate)?;
-        let keys_changed = prev_keys.0 != candidate.wallhaven_api_key
-            || prev_keys.1 != candidate.pexels_api_key
-            || prev_keys.2 != candidate.unsplash_access_key;
-        let folders_changed = prev_folders != candidate.local_folder_paths;
-        {
+        let (keys_changed, folders_to_sync) = {
             let mut guard = lock_unpoisoned(&self.state);
+            let prev = &guard.snapshot.config;
+            let keys_changed = prev.wallhaven_api_key != candidate.wallhaven_api_key
+                || prev.pexels_api_key != candidate.pexels_api_key
+                || prev.unsplash_access_key != candidate.unsplash_access_key;
+            let folders_to_sync = (prev.local_folder_paths != candidate.local_folder_paths)
+                .then(|| candidate.local_folder_paths.clone());
             let enabled = candidate.rotation_enabled;
             let interval = candidate.rotation_interval.as_duration();
             guard.snapshot.config = candidate.clone();
@@ -640,10 +668,10 @@ impl ApplicationService {
                     .scheduler
                     .update_schedule(enabled, interval, Instant::now());
             }
-        }
-        if folders_changed {
-            self.feeds
-                .set_local_folders(candidate.local_folder_paths.clone());
+            (keys_changed, folders_to_sync)
+        };
+        if let Some(folders) = folders_to_sync {
+            self.feeds.set_local_folders(folders);
         }
         if keys_changed {
             self.clear_feed_caches();
@@ -711,15 +739,42 @@ impl ApplicationService {
 
     pub fn blacklist_key(&self, key: impl Into<String>) -> Result<(), AppError> {
         let key = key.into();
-        self.mutate_state(true, |state| state.blacklist_key(key))
+        self.mutate_state_with(
+            true,
+            |changed| *changed,
+            |state| {
+                let prev_favs = state.favorites.len();
+                let had_key = state.blacklist.contains(&key);
+                state.blacklist_key(key);
+                !had_key || state.favorites.len() != prev_favs
+            },
+            |_| {},
+        )?;
+        Ok(())
     }
 
     pub fn remove_blacklist(&self, key: &str) -> Result<(), AppError> {
-        self.mutate_state(true, |state| state.remove_blacklist(key))
+        self.mutate_state_with(
+            true,
+            |changed| *changed,
+            |state| state.blacklist.remove(key),
+            |_| {},
+        )?;
+        Ok(())
     }
 
     pub fn clear_blacklist(&self) -> Result<(), AppError> {
-        self.mutate_state(true, |state| state.clear_blacklist())
+        self.mutate_state_with(
+            true,
+            |changed| *changed,
+            |state| {
+                let changed = !state.blacklist.is_empty();
+                state.clear_blacklist();
+                changed
+            },
+            |_| {},
+        )?;
+        Ok(())
     }
 
     /// Atomically restores previously cleared blacklist keys without overriding current favorites.
@@ -727,13 +782,23 @@ impl ApplicationService {
         if keys.is_empty() {
             return Ok(());
         }
-        self.mutate_state(true, |state| {
-            for key in keys {
-                if !state.favorites.iter().any(|fav| fav.key == key) {
-                    state.blacklist.insert(key);
+        self.mutate_state_with(
+            true,
+            |changed| *changed,
+            |state| {
+                let mut changed = false;
+                for key in keys {
+                    if !state.favorites.iter().any(|fav| fav.key == key)
+                        && state.blacklist.insert(key)
+                    {
+                        changed = true;
+                    }
                 }
-            }
-        })
+                changed
+            },
+            |_| {},
+        )?;
+        Ok(())
     }
 
     pub fn push_recent_search(&self, query: &str) -> Result<(), AppError> {
@@ -744,11 +809,31 @@ impl ApplicationService {
     }
 
     pub fn remove_recent_search(&self, query: &str) -> Result<(), AppError> {
-        self.mutate_state(false, |state| state.remove_recent_search(query))
+        self.mutate_state_with(
+            false,
+            |changed| *changed,
+            |state| {
+                let prev_len = state.recent_searches.len();
+                state.remove_recent_search(query);
+                state.recent_searches.len() != prev_len
+            },
+            |_| {},
+        )?;
+        Ok(())
     }
 
     pub fn clear_recent_searches(&self) -> Result<(), AppError> {
-        self.mutate_state(false, |state| state.clear_recent_searches())
+        self.mutate_state_with(
+            false,
+            |changed| *changed,
+            |state| {
+                let changed = !state.recent_searches.is_empty();
+                state.clear_recent_searches();
+                changed
+            },
+            |_| {},
+        )?;
+        Ok(())
     }
 
     pub fn record_applied(
@@ -881,21 +966,16 @@ impl ApplicationService {
         path: &Path,
         fit: WallpaperFitMode,
     ) -> Result<(), AppError> {
-        self.platform.apply_wallpaper(
-            target,
-            path,
-            match fit {
-                WallpaperFitMode::Fill => WallpaperFit::Fill,
-                WallpaperFitMode::Fit => WallpaperFit::Fit,
-                WallpaperFitMode::Center => WallpaperFit::Center,
-                WallpaperFitMode::Span => WallpaperFit::Span,
-            },
-        )
+        self.platform.apply_wallpaper(target, path, fit)
     }
 
     pub fn apply_lock_screen(&self, src: &Path) -> Result<LockScreenOutcome, AppError> {
         let _guard = lock_unpoisoned(&self.lock_screen_mu);
-        let staging_dir = self.paths().lockscreen_dir;
+        let staging_dir = lock_unpoisoned(&self.state)
+            .snapshot
+            .paths
+            .lockscreen_dir
+            .clone();
         let staged = stage_lock_screen_image(src, &staging_dir)?;
         match self.platform.apply_lock_screen(&staged) {
             Ok(outcome) => {
@@ -977,7 +1057,8 @@ impl ApplicationService {
     }
 
     pub fn open_logs_dir(&self) -> Result<(), AppError> {
-        self.system_actions.open_logs_dir(&self.paths().logs_dir)
+        let logs_dir = lock_unpoisoned(&self.state).snapshot.paths.logs_dir.clone();
+        self.system_actions.open_logs_dir(&logs_dir)
     }
 
     pub fn open_dir(&self, dir: &Path) -> Result<(), AppError> {
@@ -1024,17 +1105,19 @@ impl ApplicationService {
     }
 
     pub fn rotation_query(&self, tone: Option<ThemeTone>) -> RotationRequest {
-        let snapshot = self.snapshot();
-        let source = snapshot.config.rotation_source;
-        let primary = snapshot
+        let guard = lock_unpoisoned(&self.state);
+        let snap = &guard.snapshot;
+        let cfg = &snap.config;
+        let source = cfg.rotation_source;
+        let primary = snap
             .monitors
             .iter()
             .find(|monitor| monitor.is_primary)
-            .or(snapshot.monitors.first());
+            .or(snap.monitors.first());
         let mut query = primary.map(FeedQuery::for_monitor).unwrap_or_default();
-        query.sorting = snapshot.config.wallhaven_sorting;
-        query.konachan_sorting = snapshot.config.konachan_sorting;
-        query.purity = snapshot.config.wallhaven_purity.clone();
+        query.sorting = cfg.wallhaven_sorting;
+        query.konachan_sorting = cfg.konachan_sorting;
+        query.purity = cfg.wallhaven_purity.clone();
         query.theme_tone = tone;
         if let Some(tone) = tone
             && !matches!(
@@ -1047,26 +1130,23 @@ impl ApplicationService {
         {
             query.keyword = crate::theme_sync::effective_theme_keyword(
                 tone,
-                &snapshot.config.light_wallpaper_keyword,
-                &snapshot.config.dark_wallpaper_keyword,
+                &cfg.light_wallpaper_keyword,
+                &cfg.dark_wallpaper_keyword,
             )
             .to_string();
         }
+        let non_empty_clone = |s: &String| (!s.is_empty()).then(|| s.clone());
         query.api_key = match source {
-            RotationSource::Wallhaven => (!snapshot.config.wallhaven_api_key.is_empty())
-                .then(|| snapshot.config.wallhaven_api_key.clone()),
-            RotationSource::Pexels => (!snapshot.config.pexels_api_key.is_empty())
-                .then(|| snapshot.config.pexels_api_key.clone()),
-            RotationSource::Unsplash => (!snapshot.config.unsplash_access_key.is_empty())
-                .then(|| snapshot.config.unsplash_access_key.clone()),
+            RotationSource::Wallhaven => non_empty_clone(&cfg.wallhaven_api_key),
+            RotationSource::Pexels => non_empty_clone(&cfg.pexels_api_key),
+            RotationSource::Unsplash => non_empty_clone(&cfg.unsplash_access_key),
             RotationSource::Bing
             | RotationSource::Konachan
             | RotationSource::Favorites
             | RotationSource::Local => None,
         };
         let favorites = if source == RotationSource::Favorites {
-            snapshot
-                .state
+            snap.state
                 .favorites
                 .iter()
                 .map(CoreWallpaperItem::from_entry)
@@ -1078,13 +1158,14 @@ impl ApplicationService {
             source,
             query,
             favorites,
-            blacklist: snapshot.state.blacklist,
-            current_key: snapshot.state.current.map(|record| record.entry.key),
-            cursor: snapshot.rotation_cursor,
-            skip_fullscreen: snapshot.config.skip_fullscreen,
-            fit: snapshot.config.default_fit,
-            original_limit: snapshot.config.original_cache_limit_bytes(),
-            thumb_limit: snapshot.config.thumb_cache_limit_bytes(),
+            blacklist: snap.state.blacklist.clone(),
+            current_key: snap.state.current.as_ref().map(|r| r.entry.key.clone()),
+            cursor: snap.rotation_cursor,
+            skip_fullscreen: cfg.skip_fullscreen,
+            sync_lock_screen_with_rotation: cfg.sync_lock_screen_with_rotation,
+            fit: cfg.default_fit,
+            original_limit: cfg.original_cache_limit_bytes(),
+            thumb_limit: cfg.thumb_cache_limit_bytes(),
         }
     }
 
@@ -1100,14 +1181,18 @@ impl ApplicationService {
             return Err(AppError::FullscreenBusy);
         }
 
-        let candidates = match request.source {
-            RotationSource::Bing => self.fetch(FeedSource::Bing, &request.query)?.items,
-            RotationSource::Wallhaven => self.fetch(FeedSource::Wallhaven, &request.query)?.items,
-            RotationSource::Pexels => self.fetch(FeedSource::Pexels, &request.query)?.items,
-            RotationSource::Unsplash => self.fetch(FeedSource::Unsplash, &request.query)?.items,
-            RotationSource::Konachan => self.fetch(FeedSource::Konachan, &request.query)?.items,
-            RotationSource::Local => self.fetch(FeedSource::Local, &request.query)?.items,
-            RotationSource::Favorites => request.favorites,
+        let feed_source = match request.source {
+            RotationSource::Bing => Some(FeedSource::Bing),
+            RotationSource::Wallhaven => Some(FeedSource::Wallhaven),
+            RotationSource::Pexels => Some(FeedSource::Pexels),
+            RotationSource::Unsplash => Some(FeedSource::Unsplash),
+            RotationSource::Konachan => Some(FeedSource::Konachan),
+            RotationSource::Local => Some(FeedSource::Local),
+            RotationSource::Favorites => None,
+        };
+        let candidates = match feed_source {
+            Some(source) => self.fetch(source, &request.query)?.items,
+            None => request.favorites,
         };
 
         let picked = if let Some(tone) = tone
@@ -1147,11 +1232,7 @@ impl ApplicationService {
             now_epoch_secs(),
             scheduled,
         )?;
-        let sync_lock = lock_unpoisoned(&self.state)
-            .snapshot
-            .config
-            .sync_lock_screen_with_rotation;
-        if sync_lock {
+        if request.sync_lock_screen_with_rotation {
             match self.apply_lock_screen(&path) {
                 Ok(_) => {
                     if let Err(error) =
@@ -1235,7 +1316,7 @@ mod tests {
     struct FakePlatform {
         fullscreen: Mutex<bool>,
         fail_apply: Mutex<bool>,
-        applied: Mutex<Vec<(WallpaperTarget, PathBuf, WallpaperFit)>>,
+        applied: Mutex<Vec<(WallpaperTarget, PathBuf, WallpaperFitMode)>>,
     }
 
     impl Default for FakePlatform {
@@ -1269,7 +1350,7 @@ mod tests {
             &self,
             target: WallpaperTarget,
             path: &Path,
-            fit: WallpaperFit,
+            fit: WallpaperFitMode,
         ) -> Result<(), AppError> {
             if *self.fail_apply.lock().unwrap() {
                 return Err(AppError::Platform("apply failed".into()));

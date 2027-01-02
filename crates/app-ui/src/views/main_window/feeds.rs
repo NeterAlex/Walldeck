@@ -3,8 +3,6 @@ use std::collections::HashSet;
 use app_core::FeedQuery;
 use app_core::WallpaperItem;
 use app_core::extract_ohr_id;
-use app_domain::FeedSource;
-use gpui_kit::App;
 use gpui_kit::Context;
 
 use crate::download::save_download_copy;
@@ -16,13 +14,20 @@ use super::toast::ToastKind;
 
 const MAX_CONCURRENT_THUMBS: usize = 6;
 
+fn feed_dedup_key(tab: NavTab, item: &WallpaperItem) -> &str {
+    if tab == NavTab::Bing {
+        extract_ohr_id(&item.full_url).unwrap_or(&item.key)
+    } else {
+        &item.key
+    }
+}
+
 impl MainWindow {
     pub(super) fn build_query(
         &self,
         tab: NavTab,
         page: u32,
         ym_override: Option<(i32, u32)>,
-        _cx: &App,
     ) -> FeedQuery {
         let cfg = self.config_snapshot();
         let monitors = self.monitors_snapshot();
@@ -31,8 +36,8 @@ impl MainWindow {
         let mut query = FeedQuery {
             keyword: self.search_terms.get(&tab).cloned().unwrap_or_default(),
             page: page.max(1),
-            sorting: self.wallhaven_sorting,
-            konachan_sorting: self.konachan_sorting,
+            sorting: cfg.wallhaven_sorting,
+            konachan_sorting: cfg.konachan_sorting,
             purity: if cfg.wallhaven_api_key.trim().is_empty() {
                 "100".to_string()
             } else {
@@ -57,7 +62,7 @@ impl MainWindow {
                 query.min_width = req_w;
                 query.min_height = req_h;
                 query.ratio = ratio.map(str::to_string);
-                query.categories = f.wh_categories.clone();
+                query.categories = f.wh_categories_str().to_string();
                 query.top_range = f.wh_top_range;
                 query.color = f.wh_color;
             }
@@ -117,15 +122,15 @@ impl MainWindow {
         ym_override: Option<(i32, u32)>,
         cx: &mut Context<Self>,
     ) {
-        if !tab.is_feed() {
+        let Some(feed_source) = tab.feed_source() else {
             return;
-        }
+        };
         if tab == self.active_tab {
             self.local_filter_seq = self.local_filter_seq.wrapping_add(1);
         }
         let requested_ym = (tab == NavTab::Bing)
             .then(|| ym_override.unwrap_or((self.archive_year, self.archive_month)));
-        let query = self.build_query(tab, page, ym_override, cx);
+        let query = self.build_query(tab, page, ym_override);
         let req_seq = self
             .tab_load_seq
             .entry(tab)
@@ -162,20 +167,7 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    service.fetch(
-                        match tab {
-                            NavTab::Bing => FeedSource::Bing,
-                            NavTab::Wallhaven => FeedSource::Wallhaven,
-                            NavTab::Pexels => FeedSource::Pexels,
-                            NavTab::Unsplash => FeedSource::Unsplash,
-                            NavTab::Konachan => FeedSource::Konachan,
-                            NavTab::Local => FeedSource::Local,
-                            _ => return Err(app_core::CoreError::EmptyFeed),
-                        },
-                        &query,
-                    )
-                })
+                .spawn(async move { service.fetch(feed_source, &query) })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
@@ -189,26 +181,15 @@ impl MainWindow {
                         let mut added_count = feed.items.len();
                         if append && let Some(page_state) = view.pages.get_mut(&tab) {
                             let existing = &mut page_state.items;
-                            let mut seen: HashSet<String> = if tab == NavTab::Bing {
-                                existing
-                                    .iter()
-                                    .map(|i| {
-                                        extract_ohr_id(&i.full_url).unwrap_or(&i.key).to_string()
-                                    })
-                                    .collect()
-                            } else {
-                                existing.iter().map(|i| i.key.clone()).collect()
-                            };
+                            let mut seen: HashSet<String> = existing
+                                .iter()
+                                .map(|i| feed_dedup_key(tab, i).to_string())
+                                .collect();
                             added_count = 0;
                             for item in feed.items {
-                                let dedup = if tab == NavTab::Bing {
-                                    extract_ohr_id(&item.full_url)
-                                        .unwrap_or(&item.key)
-                                        .to_string()
-                                } else {
-                                    item.key.clone()
-                                };
-                                if seen.insert(dedup) {
+                                let dedup = feed_dedup_key(tab, &item);
+                                if !seen.contains(dedup) {
+                                    seen.insert(dedup.to_string());
                                     existing.push(item);
                                     added_count += 1;
                                 }

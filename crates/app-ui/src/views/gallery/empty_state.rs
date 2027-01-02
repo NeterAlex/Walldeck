@@ -34,7 +34,7 @@ pub(super) fn render_empty_state(
     let has_search = !view.active_search_term().trim().is_empty();
     let filter_count = view.tab_filters.active_count(
         view.active_tab,
-        view.wallhaven_sorting == app_domain::WallhavenSorting::Toplist,
+        view.cached_config.wallhaven_sorting == app_domain::WallhavenSorting::Toplist,
     );
     let missing_api_key = (view.active_tab == NavTab::Pexels
         && cfg.pexels_api_key.trim().is_empty())

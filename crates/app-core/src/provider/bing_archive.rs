@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, matches_all_terms};
+use crate::model::{FeedPage, FeedQuery, WallpaperItem, matches_prepared_terms};
 use crate::provider::{BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
 
@@ -110,13 +110,8 @@ impl BingArchiveProvider {
         let has_uhd =
             !safe_base.is_empty() && valid_enddate && img.enddate.as_str() >= UHD_START_ENDDATE;
         let (width, height, thumb_url, full_url, fallback_full_url) = if has_uhd {
-            (
-                3840,
-                2160,
-                format!("{BING_ORIGIN}{safe_base}_UHD.jpg&pid=hp&w=640&h=360"),
-                format!("{BING_ORIGIN}{safe_base}_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160"),
-                Some(raw_url),
-            )
+            let (thumb, full) = crate::provider::bing::bing_uhd_urls(BING_ORIGIN, safe_base);
+            (3840, 2160, thumb, full, Some(raw_url))
         } else {
             (1920, 1080, raw_url.clone(), raw_url, None)
         };
@@ -207,9 +202,11 @@ impl BingArchiveProvider {
             _ => max_ym,
         };
         let (entries, from_cache) = self.fetch_month(requested.0, requested.1).await?;
+        let q_lower = query.keyword.trim().to_lowercase();
+        let terms: Vec<&str> = q_lower.split_whitespace().collect();
         let items: Vec<WallpaperItem> = entries
             .into_iter()
-            .filter(|entry| matches_all_terms(&entry.search_text, &query.keyword))
+            .filter(|entry| terms.is_empty() || matches_prepared_terms(&entry.search_text, &terms))
             .map(|entry| entry.item)
             .collect();
         Ok(FeedPage {
@@ -222,7 +219,7 @@ impl BingArchiveProvider {
 }
 
 pub fn extract_ohr_id(url: &str) -> Option<&str> {
-    let after = url.split("OHR.").nth(1)?;
+    let (_, after) = url.split_once("OHR.")?;
     let end = ["_UHD", "_1920x1080", "_1366x768", ".jpg", "&"]
         .into_iter()
         .filter_map(|delim| after.find(delim))
@@ -269,26 +266,6 @@ impl WallpaperProvider for BingArchiveProvider {
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
         let q = query.clone();
         Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
-        let q = query.clone();
-        Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn resolve_download_url(
-        &self,
-        item: &WallpaperItem,
-    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>> {
-        let item = item.clone();
-        Box::pin(async move {
-            Ok(DownloadSource {
-                primary_url: item.full_url,
-                fallback_url: item.fallback_full_url,
-                local_path: None,
-                ext: "jpg".to_string(),
-            })
-        })
     }
 }
 

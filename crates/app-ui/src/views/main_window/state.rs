@@ -5,7 +5,6 @@ use std::time::Duration;
 use app_core::BING_ARCHIVE_MIN_YM;
 use app_core::WallpaperItem;
 use app_core::clamp_year_month;
-use app_core::matches_all_terms;
 use app_core::shift_year_month;
 use app_domain::AppConfig;
 use app_domain::AppPaths;
@@ -261,67 +260,50 @@ impl MainWindow {
     pub(super) fn compute_visible_items(&self, tab: NavTab, query: &str) -> Vec<DisplayWallpaper> {
         let items: Vec<WallpaperItem> = match tab {
             NavTab::Favorites | NavTab::History => {
-                let state = self.service.snapshot().state;
-                let (source_filter, res_tier, sort_mode) = if tab == NavTab::Favorites {
-                    (
-                        self.tab_filters.fav_source,
-                        self.tab_filters.fav_resolution,
-                        self.tab_filters.fav_sort,
-                    )
-                } else {
-                    (
-                        self.tab_filters.hist_source,
-                        self.tab_filters.hist_resolution,
-                        self.tab_filters.hist_sort,
-                    )
+                let Some(col) = self.tab_filters.collection(tab) else {
+                    return Vec::new();
                 };
-                let (min_w, min_h) = res_tier.min_dims(None);
-                let mut items: Vec<WallpaperItem> = if tab == NavTab::Favorites {
-                    state
-                        .favorites
-                        .iter()
-                        .map(WallpaperItem::from_entry)
-                        .collect()
-                } else {
-                    state
-                        .history
-                        .iter()
-                        .map(|r| WallpaperItem::from_entry(&r.entry))
-                        .collect()
-                };
-                items.retain(|item| {
-                    if !source_filter.matches(&item.provider_id) {
+                let (min_w, min_h) = col.resolution.min_dims(None);
+                let query_lower = query.trim().to_lowercase();
+                let terms: Vec<&str> = query_lower.split_whitespace().collect();
+                let mut entries = self.service.collection_entries(tab == NavTab::Favorites);
+                entries.retain(|entry| {
+                    if !col.source.matches(&entry.provider_id) {
                         return false;
                     }
                     if !OrientationFilter::Any.matches_min_dims(
-                        item.width,
-                        item.height,
+                        entry.width,
+                        entry.height,
                         min_w,
                         min_h,
                     ) {
                         return false;
                     }
-                    if !query.trim().is_empty() {
-                        let hay = format!(
-                            "{} {} {}",
-                            item.title,
-                            item.author_name.as_deref().unwrap_or(""),
-                            item.provider_id
-                        );
-                        if !matches_all_terms(&hay, query) {
+                    if !terms.is_empty() {
+                        let title_lower = entry.title.to_lowercase();
+                        let author_lower = entry.author_name.as_deref().map(str::to_lowercase);
+                        let provider = entry.provider_id.as_str();
+                        let matched = terms.iter().all(|term| {
+                            title_lower.contains(term)
+                                || author_lower
+                                    .as_deref()
+                                    .is_some_and(|author| author.contains(term))
+                                || provider.contains(term)
+                        });
+                        if !matched {
                             return false;
                         }
                     }
                     true
                 });
-                if sort_mode == CollectionSortMode::Resolution {
-                    items.sort_by(|a, b| {
+                if col.sort == CollectionSortMode::Resolution {
+                    entries.sort_by(|a, b| {
                         let area_a = u64::from(a.width) * u64::from(a.height);
                         let area_b = u64::from(b.width) * u64::from(b.height);
                         area_b.cmp(&area_a)
                     });
                 }
-                items
+                entries.iter().map(WallpaperItem::from_entry).collect()
             }
             NavTab::Settings => Vec::new(),
             feed_tab => self
@@ -411,6 +393,19 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn set_input_value(
+        &self,
+        input: &Entity<gpui_kit::component::input::InputState>,
+        value: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = value.into();
+        input.update(cx, |state, cx| {
+            state.set_value(value, window, cx);
+        });
+    }
+
     pub(super) fn prepare_tab_activation(
         &mut self,
         tab: NavTab,
@@ -439,9 +434,23 @@ impl MainWindow {
         self.search_terms.get(&tab).cloned().unwrap_or_default()
     }
 
-    pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
-        let next_term = self.prepare_tab_activation(tab, None, cx);
-        self.pending_search_sync = Some(next_term);
+    fn activate_tab(&mut self, tab: NavTab, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        match window {
+            Some(win) => {
+                let term = self.prepare_tab_activation(tab, Some(win), cx);
+                self.pending_search_sync = None;
+                self.search_input.update(cx, |input, cx| {
+                    input.set_placeholder(tab.search_placeholder(), win, cx);
+                    if input.value().as_ref() != term.as_str() {
+                        input.set_value(term, win, cx);
+                    }
+                });
+            }
+            None => {
+                let term = self.prepare_tab_activation(tab, None, cx);
+                self.pending_search_sync = Some(term);
+            }
+        }
         if tab == NavTab::Settings {
             self.refresh_cache_stats(cx);
         } else if tab.is_feed() && !self.pages.contains_key(&tab) {
@@ -451,27 +460,17 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.activate_tab(tab, None, cx);
+    }
+
     pub(crate) fn switch_tab_with_window(
         &mut self,
         tab: NavTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let next_term = self.prepare_tab_activation(tab, Some(window), cx);
-        self.pending_search_sync = None;
-        self.search_input.update(cx, |input, cx| {
-            input.set_placeholder(tab.search_placeholder(), window, cx);
-            if input.value().as_ref() != next_term.as_str() {
-                input.set_value(next_term, window, cx);
-            }
-        });
-        if tab == NavTab::Settings {
-            self.refresh_cache_stats(cx);
-        } else if tab.is_feed() && !self.pages.contains_key(&tab) {
-            self.load_tab(tab, 1, false, cx);
-            return;
-        }
-        cx.notify();
+        self.activate_tab(tab, Some(window), cx);
     }
 
     pub(crate) fn refresh_cache_stats(&mut self, cx: &mut Context<Self>) {
@@ -509,6 +508,18 @@ impl MainWindow {
         }));
     }
 
+    pub(super) fn submit_search_term(&mut self, trimmed: String, cx: &mut Context<Self>) {
+        self.search_suggest_open = false;
+        self.search_terms.insert(self.active_tab, trimmed.clone());
+        if self.active_tab.is_feed()
+            && !trimmed.is_empty()
+            && let Err(error) = self.service.push_recent_search(&trimmed)
+        {
+            tracing::warn!(%error, "failed to persist recent search");
+        }
+        self.reload_active_tab(cx);
+    }
+
     pub(crate) fn apply_search_suggestion(
         &mut self,
         term: &str,
@@ -519,17 +530,8 @@ impl MainWindow {
         if trimmed.is_empty() {
             return;
         }
-        self.search_suggest_open = false;
-        self.search_terms.insert(self.active_tab, trimmed.clone());
-        self.search_input.update(cx, |input, cx| {
-            input.set_value(trimmed.clone(), window, cx);
-        });
-        if self.active_tab.is_feed()
-            && let Err(error) = self.service.push_recent_search(&trimmed)
-        {
-            tracing::warn!(%error, "failed to persist recent search");
-        }
-        self.reload_active_tab(cx);
+        self.set_input_value(&self.search_input, trimmed.clone(), window, cx);
+        self.submit_search_term(trimmed, cx);
     }
 
     pub(crate) fn remove_recent_search(&mut self, term: &str, cx: &mut Context<Self>) {
@@ -558,9 +560,7 @@ impl MainWindow {
         self.search_terms.remove(&tab);
         self.tab_filters.reset_tab(tab);
         self.filter_rev = self.filter_rev.wrapping_add(1);
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
+        self.set_input_value(&self.search_input, "", window, cx);
         self.reload_active_tab(cx);
     }
 
@@ -576,8 +576,11 @@ impl MainWindow {
             NavTab::Unsplash => self.tab_filters.us_resolution = tier,
             NavTab::Konachan => self.tab_filters.kc_resolution = tier,
             NavTab::Local => self.tab_filters.local_resolution = tier,
-            NavTab::Favorites => self.tab_filters.fav_resolution = tier,
-            NavTab::History => self.tab_filters.hist_resolution = tier,
+            NavTab::Favorites | NavTab::History => {
+                if let Some(col) = self.tab_filters.collection_mut(tab) {
+                    col.resolution = tier;
+                }
+            }
             _ => return,
         }
         self.filter_rev = self.filter_rev.wrapping_add(1);
@@ -593,12 +596,8 @@ impl MainWindow {
         if bit >= 3 {
             return;
         }
-        let mut bytes = self.tab_filters.wh_categories.clone().into_bytes();
-        if bytes.len() != 3 {
-            bytes = b"111".to_vec();
-        }
-        bytes[bit] = if bytes[bit] == b'1' { b'0' } else { b'1' };
-        if bytes == b"000" {
+        let next = self.tab_filters.wh_categories ^ (1u8 << bit);
+        if next == 0 {
             self.set_banner(
                 BannerKind::Warning,
                 "Wallhaven 分类至少需要保留 1 项",
@@ -607,7 +606,7 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        self.tab_filters.wh_categories = String::from_utf8(bytes).unwrap_or_else(|_| "111".into());
+        self.tab_filters.wh_categories = next;
         self.reload_active_tab(cx);
     }
 
@@ -672,11 +671,10 @@ impl MainWindow {
         source: CollectionSourceFilter,
         cx: &mut Context<Self>,
     ) {
-        match tab {
-            NavTab::Favorites => self.tab_filters.fav_source = source,
-            NavTab::History => self.tab_filters.hist_source = source,
-            _ => return,
-        }
+        let Some(col) = self.tab_filters.collection_mut(tab) else {
+            return;
+        };
+        col.source = source;
         self.filter_rev = self.filter_rev.wrapping_add(1);
         cx.notify();
     }
@@ -687,11 +685,10 @@ impl MainWindow {
         sort: CollectionSortMode,
         cx: &mut Context<Self>,
     ) {
-        match tab {
-            NavTab::Favorites => self.tab_filters.fav_sort = sort,
-            NavTab::History => self.tab_filters.hist_sort = sort,
-            _ => return,
-        }
+        let Some(col) = self.tab_filters.collection_mut(tab) else {
+            return;
+        };
+        col.sort = sort;
         self.filter_rev = self.filter_rev.wrapping_add(1);
         cx.notify();
     }
@@ -721,9 +718,7 @@ impl MainWindow {
     ) {
         let _ = self.prepare_tab_activation(NavTab::Settings, Some(window), cx);
         self.settings_category = category;
-        self.settings_search_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
+        self.set_input_value(&self.settings_search_input, "", window, cx);
         if category == SettingsCategory::Storage {
             self.refresh_cache_stats(cx);
         }
@@ -736,9 +731,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings_search_input.update(cx, |input, cx| {
-            input.set_value(query.to_string(), window, cx);
-        });
+        self.set_input_value(&self.settings_search_input, query.to_string(), window, cx);
         cx.notify();
     }
 
@@ -748,9 +741,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.wallhaven_key_input.update(cx, |input, cx| {
-            input.set_value(value.to_string(), window, cx);
-        });
+        self.set_input_value(&self.wallhaven_key_input, value.to_string(), window, cx);
         cx.notify();
     }
 
@@ -760,9 +751,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.proxy_url_input.update(cx, |input, cx| {
-            input.set_value(value.to_string(), window, cx);
-        });
+        self.set_input_value(&self.proxy_url_input, value.to_string(), window, cx);
         // InputState::set_value suppresses InputEvent::Change, so clear stale validation here.
         self.proxy_url_error = None;
         cx.notify();
@@ -775,10 +764,6 @@ impl MainWindow {
         } else {
             cx.notify();
         }
-    }
-
-    pub fn load_next_page(&mut self, cx: &mut Context<Self>) {
-        self.load_next_page_for(self.active_tab, cx);
     }
 
     pub(crate) fn load_next_page_for(&mut self, tab: NavTab, cx: &mut Context<Self>) {

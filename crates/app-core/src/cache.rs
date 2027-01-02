@@ -63,6 +63,10 @@ pub struct EvictionReport {
     pub freed_bytes: u64,
 }
 
+fn existing_local_path(item: &WallpaperItem) -> Option<&Path> {
+    item.local_path.as_deref().filter(|path| path.is_file())
+}
+
 /// Manages L2 disk thumbnails (`cache/thumbs/`) and L3 downloaded originals (`wallpapers/`).
 #[derive(Debug, Clone)]
 pub struct DiskCache {
@@ -84,11 +88,7 @@ impl DiskCache {
     }
 
     pub fn original_path_for(&self, key: &str, ext: &str) -> PathBuf {
-        let safe_ext = match ext.to_ascii_lowercase().as_str() {
-            "png" => "png",
-            "webp" => "webp",
-            _ => "jpg",
-        };
+        let safe_ext = crate::model::normalize_image_ext(ext).unwrap_or("jpg");
         let sanitized: String = key
             .chars()
             .take(MAX_SANITIZED_KEY_LEN)
@@ -117,51 +117,33 @@ impl DiskCache {
             return Ok(dest);
         }
 
-        if let Some(local_src) = &item.local_path
-            && local_src.is_file()
-        {
+        if let Some(local_src) = existing_local_path(item) {
             generate_local_thumbnail(local_src, &dest)?;
         } else if !item.thumb_url.is_empty() {
-            let pid = std::process::id();
-            let seq = THUMB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let hash = stable_hash_hex(&item.key);
-            let tmp_src = self.thumbs_dir.join(format!(".{hash}.dl.{pid}.{seq}.tmp"));
             let url = item.thumb_url.clone();
             let fallback = item.fallback_full_url.clone();
-            let tmp_dl = tmp_src.clone();
             let net_clone = net.clone();
-            let res =
-                net.block_on(async move { net_clone.download_to_file(&url, &tmp_dl).await })?;
-            match res {
-                Ok(_) => {
-                    let finalize = finalize_remote_thumbnail(&tmp_src, &dest);
-                    if finalize.is_err() {
-                        let _ = fs::remove_file(&tmp_src);
-                    }
-                    finalize?;
+            // Fetch into bounded memory in a single runtime round-trip so sniffing,
+            // optional downscaling, and atomic write only touch disk once.
+            let (bytes, is_fallback) = net.block_on(async move {
+                let max_bytes = crate::http::MAX_JSON_BYTES * 2;
+                let primary_err = match net_clone.get_raw_limited(&url, None, max_bytes).await {
+                    Ok(raw) if raw.status.is_success() => return Ok((raw.body, false)),
+                    Ok(raw) => CoreError::HttpStatus {
+                        status: raw.status.as_u16(),
+                        message: "缩略图下载失败".to_string(),
+                    },
+                    Err(err) => err,
+                };
+                if let Some(fb) = fallback
+                    && let Ok(fb_raw) = net_clone.get_raw_limited(&fb, None, max_bytes).await
+                    && fb_raw.status.is_success()
+                {
+                    return Ok((fb_raw.body, true));
                 }
-                Err(primary_err) => {
-                    let _ = fs::remove_file(&tmp_src);
-                    if let Some(fb) = fallback {
-                        let tmp_fb = self.thumbs_dir.join(format!(".{hash}.fb.{pid}.{seq}.tmp"));
-                        let tmp_clone = tmp_fb.clone();
-                        let net_clone = net.clone();
-                        let fb_res = net.block_on(async move {
-                            net_clone.download_to_file(&fb, &tmp_clone).await
-                        })?;
-                        if fb_res.is_ok() {
-                            let gen_res = generate_local_thumbnail(&tmp_fb, &dest);
-                            let _ = fs::remove_file(&tmp_fb);
-                            gen_res?;
-                        } else {
-                            let _ = fs::remove_file(&tmp_fb);
-                            return Err(primary_err);
-                        }
-                    } else {
-                        return Err(primary_err);
-                    }
-                }
-            }
+                Err(primary_err)
+            })??;
+            finalize_remote_thumbnail_bytes(&bytes, &dest, is_fallback)?;
         } else {
             return Err(CoreError::Decode(
                 "wallpaper has no thumbnail source".into(),
@@ -174,10 +156,8 @@ impl DiskCache {
 
     /// Returns the existing local or L3 cached original path without downloading.
     pub fn existing_original_path(&self, item: &WallpaperItem) -> Option<PathBuf> {
-        if let Some(local_src) = &item.local_path
-            && local_src.is_file()
-        {
-            return Some(local_src.clone());
+        if let Some(local_src) = existing_local_path(item) {
+            return Some(local_src.to_path_buf());
         }
         let dest = self.original_path_for(&item.key, &item.file_ext);
         dest.is_file().then_some(dest)
@@ -191,10 +171,8 @@ impl DiskCache {
         original_limit_bytes: u64,
         protected: &HashSet<PathBuf>,
     ) -> Result<PathBuf, CoreError> {
-        if let Some(local_src) = &item.local_path
-            && local_src.is_file()
-        {
-            return Ok(local_src.clone());
+        if let Some(local_src) = existing_local_path(item) {
+            return Ok(local_src.to_path_buf());
         }
 
         let dest = self.original_path_for(&item.key, &item.file_ext);
@@ -209,7 +187,10 @@ impl DiskCache {
         let net_clone = net.clone();
 
         let res = net.block_on(async move {
-            match net_clone.download_to_file(&primary, &dest_clone).await {
+            match net_clone
+                .download_to_file_checked(&primary, &dest_clone, true)
+                .await
+            {
                 Ok(n) => Ok(n),
                 Err(first_err) => {
                     if let Some(fb) = fallback {
@@ -217,7 +198,9 @@ impl DiskCache {
                             error = %first_err,
                             "primary wallpaper download failed; trying fallback"
                         );
-                        net_clone.download_to_file(&fb, &dest_clone).await
+                        net_clone
+                            .download_to_file_checked(&fb, &dest_clone, true)
+                            .await
                     } else {
                         Err(first_err)
                     }
@@ -225,13 +208,6 @@ impl DiskCache {
             }
         })?;
         res?;
-
-        if sniff_image_kind(&dest).is_none() {
-            let _ = fs::remove_file(&dest);
-            return Err(CoreError::Decode(
-                "downloaded wallpaper is not a supported image".into(),
-            ));
-        }
 
         let _ = evict_dir_lru(
             &self.wallpapers_dir,
@@ -276,29 +252,42 @@ impl DiskCache {
     }
 }
 
+#[cfg(test)]
 fn finalize_remote_thumbnail(tmp_src: &Path, dest: &Path) -> Result<(), CoreError> {
-    let Some(kind) = sniff_image_kind(tmp_src) else {
+    let bytes = fs::read(tmp_src)?;
+    let res = finalize_remote_thumbnail_bytes(&bytes, dest, false);
+    if res.is_ok() {
+        let _ = fs::remove_file(tmp_src);
+    }
+    res
+}
+
+fn finalize_remote_thumbnail_bytes(
+    bytes: &[u8],
+    dest: &Path,
+    force_transcode: bool,
+) -> Result<(), CoreError> {
+    let Some(kind) = sniff_image_kind_bytes(bytes) else {
         return Err(CoreError::Decode(
             "downloaded thumbnail is not a supported image".into(),
         ));
     };
-    let size = fs::metadata(tmp_src).map(|m| m.len()).unwrap_or(0);
-    // Re-encode if oversized or non-JPEG so `.jpg` thumbnails are always valid JPEGs
-    // and `theme_sync` / decoders never fail on mislabeled PNG/WebP bytes.
-    if size > REMOTE_THUMB_DOWNSCALE_THRESHOLD_BYTES || kind != "jpg" {
-        generate_local_thumbnail(tmp_src, dest)?;
-        let _ = fs::remove_file(tmp_src);
+    // Re-encode if oversized, from full-size fallback, or non-JPEG so `.jpg` thumbnails
+    // are always valid JPEGs and `theme_sync` / decoders never fail on mislabeled bytes.
+    if force_transcode
+        || bytes.len() as u64 > REMOTE_THUMB_DOWNSCALE_THRESHOLD_BYTES
+        || kind != "jpg"
+    {
+        let img = decode_image_from_memory_with_limits(bytes)?;
+        write_thumbnail_image(img, dest)
     } else {
-        fs::rename(tmp_src, dest)?;
+        write_bytes_atomic(bytes, dest)
     }
-    Ok(())
 }
 
-pub(crate) fn decode_image_with_limits(src: &Path) -> Result<image::DynamicImage, CoreError> {
-    let mut reader = image::ImageReader::open(src)
-        .map_err(|e| CoreError::Decode(e.to_string()))?
-        .with_guessed_format()
-        .map_err(|e| CoreError::Decode(e.to_string()))?;
+fn apply_decode_limits<R: std::io::BufRead + std::io::Seek>(
+    mut reader: image::ImageReader<R>,
+) -> Result<image::DynamicImage, CoreError> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DECODE_DIM);
     limits.max_image_height = Some(MAX_DECODE_DIM);
@@ -309,7 +298,25 @@ pub(crate) fn decode_image_with_limits(src: &Path) -> Result<image::DynamicImage
         .map_err(|e| CoreError::Decode(e.to_string()))
 }
 
-fn write_rgb_jpeg_atomic(rgb: &image::RgbImage, dest: &Path, quality: u8) -> Result<(), CoreError> {
+fn decode_image_from_memory_with_limits(bytes: &[u8]) -> Result<image::DynamicImage, CoreError> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| CoreError::Decode(e.to_string()))?;
+    apply_decode_limits(reader)
+}
+
+pub(crate) fn decode_image_with_limits(src: &Path) -> Result<image::DynamicImage, CoreError> {
+    let reader = image::ImageReader::open(src)
+        .map_err(|e| CoreError::Decode(e.to_string()))?
+        .with_guessed_format()
+        .map_err(|e| CoreError::Decode(e.to_string()))?;
+    apply_decode_limits(reader)
+}
+
+fn write_atomic_with(
+    dest: &Path,
+    write_fn: impl FnOnce(&mut BufWriter<File>) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
     let parent = dest
         .parent()
         .ok_or_else(|| CoreError::Decode("image path has no parent".into()))?;
@@ -322,14 +329,7 @@ fn write_rgb_jpeg_atomic(rgb: &image::RgbImage, dest: &Path, quality: u8) -> Res
             .create_new(true)
             .open(&tmp)?;
         let mut writer = BufWriter::new(file);
-        let mut enc = JpegEncoder::new_with_quality(&mut writer, quality);
-        enc.encode(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| CoreError::Decode(e.to_string()))?;
+        write_fn(&mut writer)?;
         writer.flush()?;
         writer
             .into_inner()
@@ -349,6 +349,25 @@ fn write_rgb_jpeg_atomic(rgb: &image::RgbImage, dest: &Path, quality: u8) -> Res
     Ok(())
 }
 
+fn write_bytes_atomic(bytes: &[u8], dest: &Path) -> Result<(), CoreError> {
+    write_atomic_with(dest, |writer| {
+        writer.write_all(bytes).map_err(CoreError::Io)
+    })
+}
+
+fn write_rgb_jpeg_atomic(rgb: &image::RgbImage, dest: &Path, quality: u8) -> Result<(), CoreError> {
+    write_atomic_with(dest, |writer| {
+        let mut enc = JpegEncoder::new_with_quality(writer, quality);
+        enc.encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| CoreError::Decode(e.to_string()))
+    })
+}
+
 fn clear_readonly_if_set(path: &Path) {
     #[cfg(windows)]
     if let Ok(meta) = fs::metadata(path) {
@@ -364,11 +383,7 @@ fn clear_readonly_if_set(path: &Path) {
     let _ = path;
 }
 
-fn sniff_image_kind(src: &Path) -> Option<&'static str> {
-    let mut buf = [0u8; 12];
-    let mut file = File::open(src).ok()?;
-    let n = file.read(&mut buf).ok()?;
-    let head = &buf[..n];
+pub(crate) fn sniff_image_kind_bytes(head: &[u8]) -> Option<&'static str> {
     if head.len() >= 3 && head[..3] == [0xFF, 0xD8, 0xFF] {
         Some("jpg")
     } else if head.len() >= 8 && head[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
@@ -378,6 +393,13 @@ fn sniff_image_kind(src: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn sniff_image_kind(src: &Path) -> Option<&'static str> {
+    let mut buf = [0u8; 12];
+    let mut file = File::open(src).ok()?;
+    let n = file.read(&mut buf).ok()?;
+    sniff_image_kind_bytes(&buf[..n])
 }
 
 fn is_temp_file_name(name: &std::ffi::OsStr) -> bool {
@@ -394,13 +416,23 @@ fn is_temp_file_name(name: &std::ffi::OsStr) -> bool {
 /// `webp` (including WebP bytes mislabeled as `.jpg`) or unknown formats to RGB
 /// JPEG for universal WIC compatibility.
 pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf, CoreError> {
-    if !src.is_file() {
-        return Err(CoreError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("lock screen source file not found: {}", src.display()),
-        )));
-    }
-    if fs::metadata(src)?.len() == 0 {
+    let meta = match fs::metadata(src) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("lock screen source file not found: {}", src.display()),
+            )));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("lock screen source file not found: {}", src.display()),
+            )));
+        }
+        Err(err) => return Err(CoreError::Io(err)),
+    };
+    if meta.len() == 0 {
         return Err(CoreError::Decode(
             "lock screen source image is empty".into(),
         ));
@@ -437,7 +469,7 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
         }
     } else {
         let img = decode_image_with_limits(src)?;
-        write_rgb_jpeg_atomic(&img.to_rgb8(), &dest, LOCK_SCREEN_JPEG_QUALITY)?;
+        write_rgb_jpeg_atomic(&img.into_rgb8(), &dest, LOCK_SCREEN_JPEG_QUALITY)?;
     }
 
     Ok(dest)
@@ -451,28 +483,26 @@ pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
     };
     let keep_name = keep.file_name();
     for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name();
-        if name == keep_name {
+        let file_name = entry.file_name();
+        if Some(file_name.as_os_str()) == keep_name {
             continue;
         }
-        let is_staged_or_tmp = name.and_then(|n| n.to_str()).is_some_and(|n| {
+        let is_staged_or_tmp = file_name.to_str().is_some_and(|n| {
             n.starts_with(LOCK_SCREEN_FILE_PREFIX)
                 || (n.starts_with(".lockscreen_") && n.contains(".tmp."))
                 || (n.starts_with(".lock.") && n.ends_with(".tmp"))
         });
-        if is_staged_or_tmp
-            && entry.metadata().is_ok_and(|m| m.is_file())
-            && fs::remove_file(&path).is_err()
-        {
-            clear_readonly_if_set(&path);
-            let _ = fs::remove_file(&path);
+        if is_staged_or_tmp && entry.metadata().is_ok_and(|m| m.is_file()) {
+            let path = entry.path();
+            if fs::remove_file(&path).is_err() {
+                clear_readonly_if_set(&path);
+                let _ = fs::remove_file(&path);
+            }
         }
     }
 }
 
-fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
-    let img = decode_image_with_limits(src)?;
+fn write_thumbnail_image(img: image::DynamicImage, dest: &Path) -> Result<(), CoreError> {
     let thumb = if img.width() > MAX_THUMB_WIDTH {
         let new_h = ((f64::from(img.height()))
             * (f64::from(MAX_THUMB_WIDTH) / f64::from(img.width())))
@@ -482,7 +512,12 @@ fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
     } else {
         img
     };
-    write_rgb_jpeg_atomic(&thumb.to_rgb8(), dest, THUMB_JPEG_QUALITY)
+    write_rgb_jpeg_atomic(&thumb.into_rgb8(), dest, THUMB_JPEG_QUALITY)
+}
+
+fn generate_local_thumbnail(src: &Path, dest: &Path) -> Result<(), CoreError> {
+    let img = decode_image_with_limits(src)?;
+    write_thumbnail_image(img, dest)
 }
 
 fn touch_file(path: &Path) {
@@ -499,8 +534,8 @@ fn dir_usage(dir: &Path, protected: Option<&HashSet<PathBuf>>) -> (u64, usize, u
     let mut count = 0usize;
     let mut prot_bytes = 0u64;
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.file_name().is_some_and(is_temp_file_name) {
+        let file_name = entry.file_name();
+        if is_temp_file_name(&file_name) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -513,7 +548,7 @@ fn dir_usage(dir: &Path, protected: Option<&HashSet<PathBuf>>) -> (u64, usize, u
         total = total.saturating_add(len);
         count += 1;
         if let Some(p) = protected
-            && p.contains(&path)
+            && p.contains(&entry.path())
         {
             prot_bytes = prot_bytes.saturating_add(len);
         }
@@ -531,19 +566,22 @@ fn evict_dir_lru(
         return EvictionReport::default();
     };
     let now = SystemTime::now();
-    let mut files: Vec<(PathBuf, u64, SystemTime, bool)> = Vec::new();
+    let clear_all = limit_bytes == 0;
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut total = 0u64;
+    let mut report = EvictionReport::default();
 
     for entry in entries.flatten() {
-        let path = entry.path();
+        let file_name = entry.file_name();
         let Ok(meta) = entry.metadata() else {
             continue;
         };
         if !meta.is_file() {
             continue;
         }
-        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        if path.file_name().is_some_and(is_temp_file_name) {
+        let path = entry.path();
+        if is_temp_file_name(&file_name) {
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             // Only reap orphaned temp files older than STALE_TEMP_AGE so active writers are untouched.
             if now
                 .duration_since(mtime)
@@ -557,22 +595,30 @@ fn evict_dir_lru(
         let is_prot = protected.is_some_and(|set| set.contains(&path))
             || extra_protected.is_some_and(|p| p == path);
         total = total.saturating_add(len);
-        files.push((path, len, mtime, is_prot));
-    }
-
-    if total <= limit_bytes {
-        return EvictionReport::default();
-    }
-
-    files.sort_by_key(|(_, _, mtime, _)| *mtime);
-    let mut report = EvictionReport::default();
-
-    for (path, len, _, is_prot) in files {
-        if total <= limit_bytes {
-            break;
-        }
         if is_prot {
             continue;
+        }
+        if clear_all {
+            if fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+                report.removed_files += 1;
+                report.freed_bytes = report.freed_bytes.saturating_add(len);
+            }
+        } else {
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            files.push((path, len, mtime));
+        }
+    }
+
+    if clear_all || total <= limit_bytes {
+        return report;
+    }
+
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+
+    for (path, len, _) in files {
+        if total <= limit_bytes {
+            break;
         }
         if fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(len);

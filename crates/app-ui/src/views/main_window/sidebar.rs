@@ -26,17 +26,14 @@ use crate::app_shell::AppCommand;
 use crate::theme::FluentTokens;
 use crate::theme::sidebar_bg_with_backdrop;
 use crate::views::primitives::FONT_BODY_PX;
-use crate::views::primitives::FONT_BODY_SM_PX;
 use crate::views::primitives::FONT_CAPTION_PX;
 use crate::views::primitives::RADIUS_FULL_PX;
 use crate::views::primitives::RADIUS_LG_PX;
-use crate::views::primitives::RADIUS_MD_PX;
 use crate::views::primitives::RADIUS_SM_PX;
 use crate::views::primitives::SIDEBAR_WIDTH_PX;
 use crate::views::primitives::TOPBAR_HEIGHT_PX;
 use crate::views::primitives::external_link_button;
 use crate::views::primitives::focus_ring_visible;
-use crate::views::primitives::numeric_text;
 use crate::views::primitives::provider_label_or;
 use crate::views::primitives::rem_px;
 
@@ -189,88 +186,27 @@ impl MainWindow {
         tokens: FluentTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active = self.active_tab == tab;
-        let icon_color = if active { tokens.text } else { tokens.muted };
-        let tab_for_click = tab;
-
         let nav_aria = match badge_count {
-            Some(count) => format!("{}，{count} 项", tab.label()),
-            None => tab.label().to_string(),
+            Some(count) => format!("{}，{count} 项", tab.label()).into(),
+            None => gpui_kit::SharedString::from(tab.label()),
         };
-        let mut row = focus_ring_visible(
-            BaseButton::new(tab.id_str())
-                .role(Role::Tab)
-                .accessibility_label(nav_aria)
-                .selected(active)
-                .w_full()
-                .h(rem_px(34.0))
-                .px(rem_px(10.0))
-                .rounded(rem_px(RADIUS_MD_PX))
-                .bg(if active {
-                    tokens.segment_active
-                } else {
-                    transparent_black()
-                })
-                .border_1()
-                .border_color(if active {
-                    tokens.control_border
-                } else {
-                    transparent_black()
-                })
-                .hover(|style| {
-                    if active {
-                        style
-                    } else {
-                        style.bg(tokens.hover)
-                    }
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(rem_px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(rem_px(9.0))
-                        .min_w_0()
-                        .child(
-                            Icon::default()
-                                .path(tab.icon_path())
-                                .small()
-                                .text_color(icon_color),
-                        )
-                        .child(
-                            div()
-                                .text_size(rem_px(FONT_BODY_SM_PX))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if active { tokens.text } else { tokens.muted })
-                                .truncate()
-                                .child(tab.label()),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.switch_tab_with_window(tab_for_click, window, cx);
-                })),
-            tokens.ring,
-        );
-
-        if let Some(count) = badge_count {
-            row = row.child(
-                numeric_text(count.to_string(), cx)
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tokens.muted),
-            );
-        }
-
-        row
+        let on_click = cx.listener(move |this, _, window, cx| {
+            this.switch_tab_with_window(tab, window, cx);
+        });
+        crate::views::primitives::nav_tab_button(
+            crate::views::primitives::NavTabButtonProps {
+                id: tab.id_str(),
+                label: tab.label(),
+                aria_label: nav_aria,
+                icon_path: tab.icon_path(),
+                active: self.active_tab == tab,
+                active_medium: true,
+                badge_count,
+            },
+            tokens,
+            cx,
+            on_click,
+        )
     }
 
     fn render_current_card(

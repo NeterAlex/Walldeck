@@ -12,14 +12,9 @@ pub(crate) fn save_download_copy(
     fs::create_dir_all(downloads_dir)?;
 
     let stem = safe_file_stem(title);
-    let extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    let extension = match extension.as_deref() {
-        Some("jpg" | "jpeg") => "jpg",
-        Some("png") => "png",
-        Some("webp") => "webp",
+    let extension = match source.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("png") => "png",
+        Some(ext) if ext.eq_ignore_ascii_case("webp") => "webp",
         _ => "jpg",
     };
     let mut source_file = File::open(source)?;
@@ -110,15 +105,14 @@ fn safe_file_stem(title: &str) -> String {
         return "Wallpaper".to_string();
     }
 
-    let base_name = stem
-        .split('.')
-        .next()
-        .unwrap_or(stem)
-        .trim()
-        .to_ascii_uppercase();
-    let is_reserved = matches!(base_name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+    let base_name = stem.split('.').next().unwrap_or(stem).trim();
+    let is_reserved = ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|name| base_name.eq_ignore_ascii_case(name))
         || (base_name.len() == 4
-            && (base_name.starts_with("COM") || base_name.starts_with("LPT"))
+            && base_name
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
             && base_name.as_bytes()[3].is_ascii_digit());
     if is_reserved {
         format!("_{stem}")

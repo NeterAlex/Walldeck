@@ -7,8 +7,10 @@ use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
-use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
+use crate::model::{FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url, normalize_image_ext};
+use crate::provider::{
+    BoxFuture, WallpaperProvider, encode_query_component, get_cached_feed, put_cached_feed,
+};
 use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache};
 
 const DEFAULT_KONACHAN_BASE_URL: &str = "https://konachan.net";
@@ -52,24 +54,28 @@ fn normalize_url(raw: &str) -> String {
     }
 }
 
+fn has_prefix_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 fn sanitize_user_tags(keyword: &str) -> Vec<String> {
     keyword
         .split_whitespace()
-        .map(|t| t.trim().to_ascii_lowercase())
         .filter(|t| {
             let core = t.trim_start_matches(['-', '~']);
             !core.is_empty()
                 && t.bytes().all(|b| b.is_ascii_graphic())
-                && !core.starts_with("rating:")
-                && !core.starts_with("order:")
-                && !core.starts_with("width:")
-                && !core.starts_with("height:")
-                && !core.starts_with("status:")
-                && !core.starts_with("is:")
-                && !core.starts_with("held:")
-                && !core.starts_with("deleted:")
+                && !has_prefix_ignore_ascii_case(core, "rating:")
+                && !has_prefix_ignore_ascii_case(core, "order:")
+                && !has_prefix_ignore_ascii_case(core, "width:")
+                && !has_prefix_ignore_ascii_case(core, "height:")
+                && !has_prefix_ignore_ascii_case(core, "status:")
+                && !has_prefix_ignore_ascii_case(core, "is:")
+                && !has_prefix_ignore_ascii_case(core, "held:")
+                && !has_prefix_ignore_ascii_case(core, "deleted:")
         })
         .take(MAX_USER_TAGS)
+        .map(str::to_ascii_lowercase)
         .collect()
 }
 
@@ -173,11 +179,7 @@ impl KonachanProvider {
     async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
         let use_cache = query.konachan_sorting != KonachanSorting::Random;
         let cache_key = query.cache_key("konachan");
-        if use_cache
-            && let Some(mut cached) =
-                crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now())
-        {
-            cached.from_cache = true;
+        if use_cache && let Some(cached) = get_cached_feed(&self.cache, &cache_key) {
             return Ok(cached);
         }
 
@@ -197,45 +199,36 @@ impl KonachanProvider {
                     && p.height > 0
             })
             .filter(|p| crate::provider::matches_query_dims(query, p.width, p.height))
+            .filter(|p| seen.insert(p.id))
             .filter_map(|p| {
-                let full_url = normalize_url(p.file_url.as_deref().unwrap_or(""));
-                if full_url.is_empty() {
+                let raw_full = p.file_url.as_deref().unwrap_or("").trim();
+                if raw_full.is_empty() {
                     return None;
                 }
-                let jpeg_url = normalize_url(p.jpeg_url.as_deref().unwrap_or(""));
-                let sample_url = normalize_url(p.sample_url.as_deref().unwrap_or(""));
-                let preview_url = normalize_url(p.preview_url.as_deref().unwrap_or(""));
-                let thumb_url = if !sample_url.is_empty() {
-                    sample_url
-                } else if !jpeg_url.is_empty() {
-                    jpeg_url.clone()
+                let full_url = normalize_url(raw_full);
+                let raw_sample = p.sample_url.as_deref().unwrap_or("").trim();
+                let raw_jpeg = p.jpeg_url.as_deref().unwrap_or("").trim();
+                let raw_preview = p.preview_url.as_deref().unwrap_or("").trim();
+                let jpeg_url = (!raw_jpeg.is_empty()).then(|| normalize_url(raw_jpeg));
+                let thumb_url = if !raw_sample.is_empty() {
+                    normalize_url(raw_sample)
+                } else if let Some(ref jpeg) = jpeg_url {
+                    jpeg.clone()
+                } else if !raw_preview.is_empty() {
+                    normalize_url(raw_preview)
                 } else {
-                    preview_url
-                };
-                if thumb_url.is_empty() {
                     return None;
-                }
-                let fallback_full_url =
-                    (!jpeg_url.is_empty() && jpeg_url != full_url).then_some(jpeg_url);
-                let ext = match p
+                };
+                let fallback_full_url = jpeg_url.filter(|u| u != &full_url);
+                let ext = p
                     .file_ext
                     .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "png" => "png",
-                    "webp" => "webp",
-                    "jpg" | "jpeg" => "jpg",
-                    _ => infer_ext_from_url(&full_url).unwrap_or("jpg"),
-                }
-                .to_string();
-                let key = format!("konachan:{}", p.id);
-                if !seen.insert(key.clone()) {
-                    return None;
-                }
+                    .and_then(normalize_image_ext)
+                    .or_else(|| infer_ext_from_url(&full_url))
+                    .unwrap_or("jpg")
+                    .to_string();
                 Some(WallpaperItem {
-                    key,
+                    key: format!("konachan:{}", p.id),
                     provider_id: "konachan".to_string(),
                     id: p.id.to_string(),
                     title: format_title(p.id, p.tags.as_deref().unwrap_or("")),
@@ -262,11 +255,7 @@ impl KonachanProvider {
             from_cache: false,
         };
         if use_cache {
-            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                cache_key,
-                feed.clone(),
-                Instant::now(),
-            );
+            put_cached_feed(&self.cache, cache_key, &feed);
         }
         Ok(feed)
     }
@@ -284,25 +273,5 @@ impl WallpaperProvider for KonachanProvider {
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
         let q = query.clone();
         Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
-        let q = query.clone();
-        Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn resolve_download_url(
-        &self,
-        item: &WallpaperItem,
-    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>> {
-        let item = item.clone();
-        Box::pin(async move {
-            Ok(DownloadSource {
-                primary_url: item.full_url,
-                fallback_url: item.fallback_full_url,
-                local_path: None,
-                ext: item.file_ext,
-            })
-        })
     }
 }

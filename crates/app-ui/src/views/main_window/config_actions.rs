@@ -75,7 +75,6 @@ impl MainWindow {
         if !self.update_config(|c| c.wallhaven_sorting = sorting, cx) {
             return;
         }
-        self.wallhaven_sorting = sorting;
         if self.active_tab == NavTab::Wallhaven {
             self.load_tab(NavTab::Wallhaven, 1, false, cx);
         }
@@ -89,61 +88,59 @@ impl MainWindow {
         if !self.update_config(|c| c.konachan_sorting = sorting, cx) {
             return;
         }
-        self.konachan_sorting = sorting;
         if self.active_tab == NavTab::Konachan {
             self.load_tab(NavTab::Konachan, 1, false, cx);
         }
     }
 
-    pub(crate) fn save_wallhaven_key(&mut self, cx: &mut Context<Self>) {
-        let key = self.wallhaven_key_input.read(cx).value().trim().to_string();
-        if !self.update_config(|c| c.wallhaven_api_key = key, cx) {
+    fn save_api_key(
+        &mut self,
+        input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+        tab: NavTab,
+        toast_text: &'static str,
+        assign: impl FnOnce(&mut AppConfig, String),
+        cx: &mut Context<Self>,
+    ) {
+        let key = input.read(cx).value().trim().to_string();
+        if !self.update_config(|c| assign(c, key), cx) {
             return;
         }
-        self.service.clear_feed_caches();
-        self.invalidate_tab_pages(NavTab::Wallhaven);
+        self.invalidate_tab_pages(tab);
         self.clear_banner();
-        self.push_toast(
-            ToastKind::Success,
+        self.push_toast(ToastKind::Success, toast_text, Some("settings"), cx);
+    }
+
+    pub(crate) fn save_wallhaven_key(&mut self, cx: &mut Context<Self>) {
+        let input = self.wallhaven_key_input.clone();
+        self.save_api_key(
+            &input,
+            NavTab::Wallhaven,
             "Wallhaven API Key 已保存",
-            Some("settings"),
+            |c, key| c.wallhaven_api_key = key,
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn save_pexels_key(&mut self, cx: &mut Context<Self>) {
-        let key = self.pexels_key_input.read(cx).value().trim().to_string();
-        if !self.update_config(|c| c.pexels_api_key = key, cx) {
-            return;
-        }
-        self.service.clear_feed_caches();
-        self.invalidate_tab_pages(NavTab::Pexels);
-        self.clear_banner();
-        self.push_toast(
-            ToastKind::Success,
+        let input = self.pexels_key_input.clone();
+        self.save_api_key(
+            &input,
+            NavTab::Pexels,
             "Pexels API Key 已保存",
-            Some("settings"),
+            |c, key| c.pexels_api_key = key,
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn save_unsplash_key(&mut self, cx: &mut Context<Self>) {
-        let key = self.unsplash_key_input.read(cx).value().trim().to_string();
-        if !self.update_config(|c| c.unsplash_access_key = key, cx) {
-            return;
-        }
-        self.service.clear_feed_caches();
-        self.invalidate_tab_pages(NavTab::Unsplash);
-        self.clear_banner();
-        self.push_toast(
-            ToastKind::Success,
+        let input = self.unsplash_key_input.clone();
+        self.save_api_key(
+            &input,
+            NavTab::Unsplash,
             "Unsplash Access Key 已保存",
-            Some("settings"),
+            |c, key| c.unsplash_access_key = key,
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn set_backdrop_mode(
@@ -155,9 +152,8 @@ impl MainWindow {
         if !self.update_config(|c| c.backdrop_mode = mode, cx) {
             return;
         }
-        let is_dark = resolve_is_dark(self.config_snapshot().theme_mode);
+        let is_dark = resolve_is_dark(self.cached_config.theme_mode);
         apply_window_backdrop(mode, is_dark, window, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_sync_wallpaper_with_theme(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -254,18 +250,21 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(crate) fn open_dir(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        if let Err(error) = self.service.open_dir(path) {
+    fn report_if_err(&mut self, res: Result<(), app_core::CoreError>, cx: &mut Context<Self>) {
+        if let Err(error) = res {
             self.set_banner(BannerKind::Error, error.user_message(), false);
             cx.notify();
         }
     }
 
+    pub(crate) fn open_dir(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let res = self.service.open_dir(path);
+        self.report_if_err(res, cx);
+    }
+
     pub(crate) fn reveal_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        if let Err(error) = self.service.reveal_file(path) {
-            self.set_banner(BannerKind::Error, error.user_message(), false);
-            cx.notify();
-        }
+        let res = self.service.reveal_file(path);
+        self.report_if_err(res, cx);
     }
 
     pub(crate) fn save_theme_keywords(&mut self, cx: &mut Context<Self>) {
@@ -286,7 +285,6 @@ impl MainWindow {
             Some("settings"),
             cx,
         );
-        cx.notify();
     }
 
     pub(crate) fn open_attribution_url(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -395,19 +393,31 @@ impl MainWindow {
         .detach();
     }
 
-    pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
-        if let Err(error) = self.service.update_config(|config| {
-            config.local_folder_paths.retain(|folder| folder != path);
-        }) {
+    fn update_local_folders(
+        &mut self,
+        mutate: impl FnOnce(&mut Vec<PathBuf>),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Err(error) = self
+            .service
+            .update_config(|config| mutate(&mut config.local_folder_paths))
+        {
             self.set_banner(BannerKind::Error, error.user_message(), false);
             cx.notify();
-            return;
+            return false;
         }
         self.refresh_cached_config();
+        self.invalidate_tab_pages(NavTab::Local);
+        true
+    }
+
+    pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        if !self.update_local_folders(|folders| folders.retain(|folder| folder != path), cx) {
+            return;
+        }
         if self.tab_filters.local_folder.as_ref() == Some(path) {
             self.tab_filters.local_folder = None;
         }
-        self.invalidate_tab_pages(NavTab::Local);
         self.push_toast_with_action(
             ToastKind::Info,
             format!("已移除本地目录：{}", path.display()),
@@ -419,17 +429,16 @@ impl MainWindow {
     }
 
     pub(crate) fn undo_remove_local_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if let Err(error) = self.service.update_config(|config| {
-            if !config.local_folder_paths.contains(&path) {
-                config.local_folder_paths.push(path.clone());
-            }
-        }) {
-            self.set_banner(BannerKind::Error, error.user_message(), false);
-            cx.notify();
+        if !self.update_local_folders(
+            |folders| {
+                if !folders.contains(&path) {
+                    folders.push(path.clone());
+                }
+            },
+            cx,
+        ) {
             return;
         }
-        self.refresh_cached_config();
-        self.invalidate_tab_pages(NavTab::Local);
         self.push_toast(
             ToastKind::Success,
             format!("已恢复本地目录：{}", path.display()),
@@ -439,17 +448,22 @@ impl MainWindow {
         cx.notify();
     }
 
+    fn finish_proxy_apply(&mut self, mode: ProxyMode) {
+        self.proxy_mode_selection = mode;
+        self.proxy_url_error = None;
+        self.refresh_cached_config();
+        self.notify_controller(AppCommand::ConfigChanged);
+    }
+
     pub(crate) fn set_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
         self.proxy_url_error = None;
         if mode == ProxyMode::Custom {
             self.proxy_mode_selection = ProxyMode::Custom;
             let has_saved_url = !self.config_snapshot().custom_proxy_url.trim().is_empty();
             if has_saved_url {
-                if let Err(error) = self.service.apply_proxy_settings(ProxyMode::Custom, None) {
-                    self.proxy_url_error = Some(error.user_message().into());
-                } else {
-                    self.refresh_cached_config();
-                    self.notify_controller(AppCommand::ConfigChanged);
+                match self.service.apply_proxy_settings(ProxyMode::Custom, None) {
+                    Ok(_) => self.finish_proxy_apply(ProxyMode::Custom),
+                    Err(error) => self.proxy_url_error = Some(error.user_message().into()),
                 }
             }
             cx.notify();
@@ -457,14 +471,8 @@ impl MainWindow {
         }
 
         match self.service.apply_proxy_settings(mode, None) {
-            Ok(_) => {
-                self.proxy_mode_selection = mode;
-                self.refresh_cached_config();
-                self.notify_controller(AppCommand::ConfigChanged);
-            }
-            Err(error) => {
-                self.set_banner(BannerKind::Error, error.user_message(), false);
-            }
+            Ok(_) => self.finish_proxy_apply(mode),
+            Err(error) => self.set_banner(BannerKind::Error, error.user_message(), false),
         }
         cx.notify();
     }
@@ -476,10 +484,7 @@ impl MainWindow {
             .apply_proxy_settings(ProxyMode::Custom, Some(url))
         {
             Ok(_) => {
-                self.proxy_mode_selection = ProxyMode::Custom;
-                self.proxy_url_error = None;
-                self.refresh_cached_config();
-                self.notify_controller(AppCommand::ConfigChanged);
+                self.finish_proxy_apply(ProxyMode::Custom);
                 self.clear_banner();
                 self.push_toast(
                     ToastKind::Success,
@@ -505,9 +510,8 @@ impl MainWindow {
             return;
         }
         apply_theme(mode, cx);
-        let backdrop = self.config_snapshot().backdrop_mode;
+        let backdrop = self.cached_config.backdrop_mode;
         apply_window_backdrop(backdrop, resolve_is_dark(mode), window, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_motion_mode(&mut self, mode: app_domain::MotionMode, cx: &mut Context<Self>) {
@@ -515,7 +519,6 @@ impl MainWindow {
             return;
         }
         crate::theme::apply_motion_preference(mode, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -538,9 +541,9 @@ impl MainWindow {
             }
             Err(err) => {
                 self.set_banner(BannerKind::Error, err.user_message(), false);
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn schedule_cache_limit_save(&mut self, cx: &mut Context<Self>) {
@@ -622,10 +625,8 @@ impl MainWindow {
     }
 
     pub(crate) fn open_logs_dir(&mut self, cx: &mut Context<Self>) {
-        if let Err(err) = self.service.open_logs_dir() {
-            self.set_banner(BannerKind::Error, err.user_message(), false);
-            cx.notify();
-        }
+        let res = self.service.open_logs_dir();
+        self.report_if_err(res, cx);
     }
 
     pub(crate) fn notify_controller(&self, cmd: AppCommand) {

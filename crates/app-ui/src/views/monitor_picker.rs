@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use app_core::WallpaperItem;
 use app_platform::{MonitorInfo, WallpaperTarget};
 use gpui_kit::base::FocusTrapElement as _;
@@ -12,7 +14,7 @@ use crate::views::main_window::MainWindow;
 use crate::views::primitives::{FONT_BODY_SM_PX, FONT_TITLE_PX, RADIUS_LG_PX, rem_px, rem_scale};
 
 pub fn render_monitor_picker(
-    item: &WallpaperItem,
+    item: &Rc<WallpaperItem>,
     monitors: &[MonitorInfo],
     focus: &FocusHandle,
     window: &gpui_kit::Window,
@@ -27,19 +29,19 @@ pub fn render_monitor_picker(
 
     let mut target_buttons = div().flex().flex_col().gap_2();
 
-    let item_all = item.clone();
+    let item_all = Rc::clone(item);
     target_buttons = target_buttons.child(
         Button::new("picker-target-all")
             .primary()
             .w_full()
             .label("设为全部屏幕")
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.confirm_monitor_target(item_all.clone(), WallpaperTarget::All, cx);
+                this.confirm_monitor_target(item_all.as_ref().clone(), WallpaperTarget::All, cx);
             })),
     );
 
     for m in monitors {
-        let item_mon = item.clone();
+        let item_mon = Rc::clone(item);
         let mon_id = m.id.clone();
         let label = format!(
             "设为显示器 {}（{} × {}{}）",
@@ -56,7 +58,7 @@ pub fn render_monitor_picker(
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.confirm_monitor_target(
-                        item_mon.clone(),
+                        item_mon.as_ref().clone(),
                         WallpaperTarget::Monitor(mon_id.clone()),
                         cx,
                     );
@@ -64,14 +66,14 @@ pub fn render_monitor_picker(
         );
     }
 
-    let item_span = item.clone();
+    let item_span = Rc::clone(item);
     target_buttons = target_buttons.child(
         Button::new("picker-target-span")
             .outline()
             .w_full()
             .label("跨屏拼接")
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.confirm_monitor_target(item_span.clone(), WallpaperTarget::Span, cx);
+                this.confirm_monitor_target(item_span.as_ref().clone(), WallpaperTarget::Span, cx);
             })),
     );
 

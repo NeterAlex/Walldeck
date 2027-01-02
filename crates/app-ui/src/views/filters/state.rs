@@ -70,11 +70,49 @@ pub(crate) enum FilterChipKind {
     CollectionSort,
 }
 
+pub(crate) const WH_CAT_ALL: u8 = 0b111;
+const WH_CAT_STRINGS: [&str; 8] = ["000", "100", "010", "110", "001", "101", "011", "111"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CollectionFilters {
+    pub source: CollectionSourceFilter,
+    pub resolution: ResolutionTier,
+    pub sort: CollectionSortMode,
+}
+
+impl Default for CollectionFilters {
+    fn default() -> Self {
+        Self {
+            source: CollectionSourceFilter::All,
+            resolution: ResolutionTier::Any,
+            sort: CollectionSortMode::Recent,
+        }
+    }
+}
+
+impl CollectionFilters {
+    fn active_count(self) -> usize {
+        usize::from(self.source != CollectionSourceFilter::All)
+            + usize::from(self.resolution != ResolutionTier::Any)
+            + usize::from(self.sort != CollectionSortMode::Recent)
+    }
+
+    fn remove_chip(&mut self, kind: FilterChipKind) {
+        match kind {
+            FilterChipKind::CollectionSource => self.source = CollectionSourceFilter::All,
+            FilterChipKind::Resolution => self.resolution = ResolutionTier::Any,
+            FilterChipKind::CollectionSort => self.sort = CollectionSortMode::Recent,
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TabFilterState {
     pub wh_resolution: ResolutionTier,
     pub wh_aspect: AspectFilter,
-    pub wh_categories: String,
+    /// Bit 0 = General, bit 1 = Anime, bit 2 = People.
+    pub wh_categories: u8,
     pub wh_top_range: WallhavenTopRange,
     pub wh_color: Option<ColorSwatch>,
 
@@ -95,13 +133,8 @@ pub(crate) struct TabFilterState {
     pub local_folder: Option<PathBuf>,
     pub local_sort: LocalSortMode,
 
-    pub fav_source: CollectionSourceFilter,
-    pub fav_resolution: ResolutionTier,
-    pub fav_sort: CollectionSortMode,
-
-    pub hist_source: CollectionSourceFilter,
-    pub hist_resolution: ResolutionTier,
-    pub hist_sort: CollectionSortMode,
+    pub fav: CollectionFilters,
+    pub hist: CollectionFilters,
 }
 
 impl Default for TabFilterState {
@@ -109,7 +142,7 @@ impl Default for TabFilterState {
         Self {
             wh_resolution: ResolutionTier::MatchPrimary,
             wh_aspect: AspectFilter::Primary,
-            wh_categories: "111".to_string(),
+            wh_categories: WH_CAT_ALL,
             wh_top_range: WallhavenTopRange::Month1,
             wh_color: None,
             px_resolution: ResolutionTier::MatchPrimary,
@@ -125,23 +158,39 @@ impl Default for TabFilterState {
             local_orientation: OrientationFilter::Landscape,
             local_folder: None,
             local_sort: LocalSortMode::Newest,
-            fav_source: CollectionSourceFilter::All,
-            fav_resolution: ResolutionTier::Any,
-            fav_sort: CollectionSortMode::Recent,
-            hist_source: CollectionSourceFilter::All,
-            hist_resolution: ResolutionTier::Any,
-            hist_sort: CollectionSortMode::Recent,
+            fav: CollectionFilters::default(),
+            hist: CollectionFilters::default(),
         }
     }
 }
 
 impl TabFilterState {
+    pub(crate) fn wh_categories_str(&self) -> &'static str {
+        WH_CAT_STRINGS[(self.wh_categories & WH_CAT_ALL) as usize]
+    }
+
+    pub(crate) fn collection(&self, tab: NavTab) -> Option<CollectionFilters> {
+        match tab {
+            NavTab::Favorites => Some(self.fav),
+            NavTab::History => Some(self.hist),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn collection_mut(&mut self, tab: NavTab) -> Option<&mut CollectionFilters> {
+        match tab {
+            NavTab::Favorites => Some(&mut self.fav),
+            NavTab::History => Some(&mut self.hist),
+            _ => None,
+        }
+    }
+
     pub fn active_count(&self, tab: NavTab, wh_is_toplist: bool) -> usize {
         match tab {
             NavTab::Wallhaven => {
                 usize::from(self.wh_resolution != ResolutionTier::MatchPrimary)
                     + usize::from(self.wh_aspect != AspectFilter::Primary)
-                    + usize::from(self.wh_categories != "111")
+                    + usize::from(self.wh_categories != WH_CAT_ALL)
                     + usize::from(wh_is_toplist && self.wh_top_range != WallhavenTopRange::Month1)
                     + usize::from(self.wh_color.is_some())
             }
@@ -166,61 +215,44 @@ impl TabFilterState {
                     + usize::from(self.local_folder.is_some())
                     + usize::from(self.local_sort != LocalSortMode::Newest)
             }
-            NavTab::Favorites => {
-                usize::from(self.fav_source != CollectionSourceFilter::All)
-                    + usize::from(self.fav_resolution != ResolutionTier::Any)
-                    + usize::from(self.fav_sort != CollectionSortMode::Recent)
-            }
-            NavTab::History => {
-                usize::from(self.hist_source != CollectionSourceFilter::All)
-                    + usize::from(self.hist_resolution != ResolutionTier::Any)
-                    + usize::from(self.hist_sort != CollectionSortMode::Recent)
-            }
+            NavTab::Favorites => self.fav.active_count(),
+            NavTab::History => self.hist.active_count(),
             NavTab::Bing | NavTab::Settings => 0,
         }
     }
 
     pub fn reset_tab(&mut self, tab: NavTab) {
-        let def = Self::default();
         match tab {
             NavTab::Wallhaven => {
-                self.wh_resolution = def.wh_resolution;
-                self.wh_aspect = def.wh_aspect;
-                self.wh_categories = def.wh_categories;
-                self.wh_top_range = def.wh_top_range;
+                self.wh_resolution = ResolutionTier::MatchPrimary;
+                self.wh_aspect = AspectFilter::Primary;
+                self.wh_categories = WH_CAT_ALL;
+                self.wh_top_range = WallhavenTopRange::Month1;
                 self.wh_color = None;
             }
             NavTab::Pexels => {
-                self.px_resolution = def.px_resolution;
-                self.px_orientation = def.px_orientation;
+                self.px_resolution = ResolutionTier::MatchPrimary;
+                self.px_orientation = OrientationFilter::Landscape;
                 self.px_color = None;
             }
             NavTab::Unsplash => {
-                self.us_resolution = def.us_resolution;
-                self.us_orientation = def.us_orientation;
+                self.us_resolution = ResolutionTier::MatchPrimary;
+                self.us_orientation = OrientationFilter::Landscape;
                 self.us_color = None;
-                self.us_order = def.us_order;
+                self.us_order = UnsplashOrder::Relevant;
             }
             NavTab::Konachan => {
-                self.kc_resolution = def.kc_resolution;
-                self.kc_orientation = def.kc_orientation;
+                self.kc_resolution = ResolutionTier::MatchPrimary;
+                self.kc_orientation = OrientationFilter::Landscape;
             }
             NavTab::Local => {
-                self.local_resolution = def.local_resolution;
-                self.local_orientation = def.local_orientation;
+                self.local_resolution = ResolutionTier::MatchPrimary;
+                self.local_orientation = OrientationFilter::Landscape;
                 self.local_folder = None;
-                self.local_sort = def.local_sort;
+                self.local_sort = LocalSortMode::Newest;
             }
-            NavTab::Favorites => {
-                self.fav_source = def.fav_source;
-                self.fav_resolution = def.fav_resolution;
-                self.fav_sort = def.fav_sort;
-            }
-            NavTab::History => {
-                self.hist_source = def.hist_source;
-                self.hist_resolution = def.hist_resolution;
-                self.hist_sort = def.hist_sort;
-            }
+            NavTab::Favorites => self.fav = CollectionFilters::default(),
+            NavTab::History => self.hist = CollectionFilters::default(),
             NavTab::Bing | NavTab::Settings => {}
         }
     }
@@ -233,9 +265,7 @@ impl TabFilterState {
             (NavTab::Wallhaven, FilterChipKind::Aspect) => {
                 self.wh_aspect = AspectFilter::Primary;
             }
-            (NavTab::Wallhaven, FilterChipKind::Categories) => {
-                self.wh_categories = "111".to_string();
-            }
+            (NavTab::Wallhaven, FilterChipKind::Categories) => self.wh_categories = WH_CAT_ALL,
             (NavTab::Wallhaven, FilterChipKind::TopRange) => {
                 self.wh_top_range = WallhavenTopRange::Month1;
             }
@@ -278,24 +308,10 @@ impl TabFilterState {
                 self.local_sort = LocalSortMode::Newest;
             }
 
-            (NavTab::Favorites, FilterChipKind::CollectionSource) => {
-                self.fav_source = CollectionSourceFilter::All;
-            }
-            (NavTab::Favorites, FilterChipKind::Resolution) => {
-                self.fav_resolution = ResolutionTier::Any;
-            }
-            (NavTab::Favorites, FilterChipKind::CollectionSort) => {
-                self.fav_sort = CollectionSortMode::Recent;
-            }
-
-            (NavTab::History, FilterChipKind::CollectionSource) => {
-                self.hist_source = CollectionSourceFilter::All;
-            }
-            (NavTab::History, FilterChipKind::Resolution) => {
-                self.hist_resolution = ResolutionTier::Any;
-            }
-            (NavTab::History, FilterChipKind::CollectionSort) => {
-                self.hist_sort = CollectionSortMode::Recent;
+            (NavTab::Favorites | NavTab::History, _) => {
+                if let Some(col) = self.collection_mut(tab) {
+                    col.remove_chip(kind);
+                }
             }
             _ => {}
         }

@@ -1,13 +1,17 @@
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::HeaderName;
 use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
-use crate::model::{DownloadSource, FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
-use crate::provider::{BoxFuture, WallpaperProvider, encode_query_component};
+use crate::model::{FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
+use crate::provider::{
+    BoxFuture, WallpaperProvider, encode_query_component, get_cached_feed, put_cached_feed,
+    require_api_key, sensitive_header,
+};
 use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache};
 
 const DEFAULT_WALLHAVEN_BASE_URL: &str = "https://wallhaven.cc";
@@ -91,7 +95,7 @@ impl WallhavenProvider {
     }
 
     pub fn clear_cache(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::lock_unpoisoned(&self.cache).clear();
     }
 
     pub fn build_search_url(&self, query: &FeedQuery) -> String {
@@ -117,18 +121,15 @@ impl WallhavenProvider {
             query.page.max(1)
         );
         if query.min_width > 0 && query.min_height > 0 {
-            url.push_str(&format!(
-                "&atleast={}x{}",
-                query.min_width, query.min_height
-            ));
+            let _ = write!(url, "&atleast={}x{}", query.min_width, query.min_height);
         }
         if let Some(ratio) = &query.ratio
             && !ratio.trim().is_empty()
         {
-            url.push_str(&format!("&ratios={}", encode_query_component(ratio.trim())));
+            let _ = write!(url, "&ratios={}", encode_query_component(ratio.trim()));
         }
         if let Some(color) = query.color {
-            url.push_str(&format!("&colors={}", color.wallhaven_hex()));
+            let _ = write!(url, "&colors={}", color.wallhaven_hex());
         }
         let kw = query.keyword.trim();
         let tone_kw = if kw.is_empty() {
@@ -139,12 +140,12 @@ impl WallhavenProvider {
             None
         };
         if !kw.is_empty() {
-            url.push_str(&format!("&q={}", encode_query_component(kw)));
+            let _ = write!(url, "&q={}", encode_query_component(kw));
         } else if let Some(tk) = tone_kw {
-            url.push_str(&format!("&q={}", encode_query_component(tk)));
+            let _ = write!(url, "&q={}", encode_query_component(tk));
         }
         if query.sorting == app_domain::WallhavenSorting::Toplist {
-            url.push_str(&format!("&topRange={}", query.top_range.as_api_param()));
+            let _ = write!(url, "&topRange={}", query.top_range.as_api_param());
         }
         url
     }
@@ -154,16 +155,14 @@ impl WallhavenProvider {
         url: &str,
         api_key: Option<&str>,
     ) -> Result<T, CoreError> {
-        let mut headers = HeaderMap::new();
-        if let Some(key) = api_key
-            && !key.trim().is_empty()
-        {
-            let mut val = HeaderValue::from_str(key.trim())
-                .map_err(|_| CoreError::ApiKeyRequired("Wallhaven API Key 格式无效"))?;
-            val.set_sensitive(true);
-            headers.insert("X-API-Key", val);
-        }
-        let extra = (!headers.is_empty()).then_some(headers);
+        let extra = match api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            Some(key) => Some(sensitive_header(
+                HeaderName::from_static("x-api-key"),
+                key,
+                "Wallhaven API Key 格式无效",
+            )?),
+            None => None,
+        };
         crate::provider::fetch_json_with_backoff(
             &self.net,
             url,
@@ -253,25 +252,12 @@ impl WallhavenProvider {
 
     async fn fetch_inner(&self, query: &FeedQuery) -> Result<FeedPage, CoreError> {
         let cache_key = query.cache_key("wallhaven");
-        if let Some(mut cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&cache_key, Instant::now())
-        {
-            cached.from_cache = true;
+        if let Some(cached) = get_cached_feed(&self.cache, &cache_key) {
             return Ok(cached);
         }
 
         let feed = if query.collections_only {
-            let key = query
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or(CoreError::ApiKeyRequired(
-                    "请先在设置中填写 Wallhaven API Key",
-                ))?;
+            let key = require_api_key(query, "请先在设置中填写 Wallhaven API Key")?;
             self.fetch_collections(query, key).await?
         } else {
             let url = self.build_search_url(query);
@@ -281,11 +267,7 @@ impl WallhavenProvider {
             self.map_response(resp, false)
         };
 
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            cache_key,
-            feed.clone(),
-            Instant::now(),
-        );
+        put_cached_feed(&self.cache, cache_key, &feed);
         Ok(feed)
     }
 }
@@ -302,25 +284,5 @@ impl WallpaperProvider for WallhavenProvider {
     fn fetch_featured(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
         let q = query.clone();
         Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn search(&self, query: &FeedQuery) -> BoxFuture<'_, Result<FeedPage, CoreError>> {
-        let q = query.clone();
-        Box::pin(async move { self.fetch_inner(&q).await })
-    }
-
-    fn resolve_download_url(
-        &self,
-        item: &WallpaperItem,
-    ) -> BoxFuture<'_, Result<DownloadSource, CoreError>> {
-        let item = item.clone();
-        Box::pin(async move {
-            Ok(DownloadSource {
-                primary_url: item.full_url,
-                fallback_url: None,
-                local_path: None,
-                ext: item.file_ext,
-            })
-        })
     }
 }

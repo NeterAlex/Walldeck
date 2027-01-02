@@ -4,10 +4,13 @@ use app_domain::{
     AppError, LockScreenOutcome, SystemActions, WallpaperFit, WallpaperPlatform, WallpaperTarget,
 };
 use app_platform::{
-    DesktopWallpaperClient, MonitorInfo, PlatformError, WallpaperFit as PlatformWallpaperFit,
-    WallpaperTarget as PlatformWallpaperTarget, open_path_in_explorer, open_url_in_browser,
+    DesktopWallpaperClient, MonitorInfo, PlatformError, open_path_in_explorer, open_url_in_browser,
     pick_folder_dialog, reveal_file_in_explorer, set_autostart, set_lock_screen_image,
 };
+
+fn platform_err(error: PlatformError) -> AppError {
+    AppError::Platform(error.to_string())
+}
 
 #[derive(Clone)]
 pub struct WindowsWallpaperPlatform {
@@ -22,15 +25,13 @@ impl WindowsWallpaperPlatform {
 
 impl WallpaperPlatform for WindowsWallpaperPlatform {
     fn list_monitors(&self) -> Result<Vec<MonitorInfo>, AppError> {
-        self.wallpaper
-            .list_active_monitors()
-            .map_err(|error| AppError::Platform(error.to_string()))
+        self.wallpaper.list_active_monitors().map_err(platform_err)
     }
 
     fn is_user_busy_fullscreen(&self) -> Result<bool, AppError> {
         self.wallpaper
             .is_user_busy_fullscreen()
-            .map_err(|error| AppError::Platform(error.to_string()))
+            .map_err(platform_err)
     }
 
     fn apply_wallpaper(
@@ -39,20 +40,9 @@ impl WallpaperPlatform for WindowsWallpaperPlatform {
         path: &Path,
         fit: WallpaperFit,
     ) -> Result<(), AppError> {
-        let platform_target = match target {
-            WallpaperTarget::All => PlatformWallpaperTarget::All,
-            WallpaperTarget::Monitor(id) => PlatformWallpaperTarget::Monitor(id),
-            WallpaperTarget::Span => PlatformWallpaperTarget::Span,
-        };
-        let platform_fit = match fit {
-            WallpaperFit::Fill => PlatformWallpaperFit::Fill,
-            WallpaperFit::Fit => PlatformWallpaperFit::Fit,
-            WallpaperFit::Center => PlatformWallpaperFit::Center,
-            WallpaperFit::Span => PlatformWallpaperFit::Span,
-        };
         self.wallpaper
-            .set_wallpaper(platform_target, path, platform_fit)
-            .map_err(|error| AppError::Platform(error.to_string()))
+            .set_wallpaper(target, path, fit)
+            .map_err(platform_err)
     }
 
     fn apply_lock_screen(&self, path: &Path) -> Result<LockScreenOutcome, AppError> {
@@ -79,27 +69,27 @@ impl WindowsSystemActions {
 impl SystemActions for WindowsSystemActions {
     fn apply_autostart(&self, enabled: bool) -> Result<(), AppError> {
         let executable = std::env::current_exe()?;
-        set_autostart(enabled, &executable).map_err(|error| AppError::Platform(error.to_string()))
+        set_autostart(enabled, &executable).map_err(platform_err)
     }
 
     fn open_logs_dir(&self, logs_dir: &Path) -> Result<(), AppError> {
         std::fs::create_dir_all(logs_dir)?;
-        open_path_in_explorer(logs_dir).map_err(|error| AppError::Platform(error.to_string()))
+        open_path_in_explorer(logs_dir).map_err(platform_err)
     }
 
     fn open_dir(&self, dir: &Path) -> Result<(), AppError> {
-        open_path_in_explorer(dir).map_err(|error| AppError::Platform(error.to_string()))
+        open_path_in_explorer(dir).map_err(platform_err)
     }
 
     fn reveal_file(&self, path: &Path) -> Result<(), AppError> {
-        reveal_file_in_explorer(path).map_err(|error| AppError::Platform(error.to_string()))
+        reveal_file_in_explorer(path).map_err(platform_err)
     }
 
     fn open_external_url(&self, url: &str) -> Result<(), AppError> {
-        open_url_in_browser(url).map_err(|error| AppError::Platform(error.to_string()))
+        open_url_in_browser(url).map_err(platform_err)
     }
 
     fn pick_folder(&self, owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, AppError> {
-        pick_folder_dialog(owner_hwnd).map_err(|error| AppError::Platform(error.to_string()))
+        pick_folder_dialog(owner_hwnd).map_err(platform_err)
     }
 }

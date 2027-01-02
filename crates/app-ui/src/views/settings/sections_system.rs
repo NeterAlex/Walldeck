@@ -2,8 +2,6 @@ use app_core::CacheStats;
 use app_domain::AppConfig;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::slider::Slider;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{
     Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -19,8 +17,8 @@ use crate::views::primitives::{
 
 use super::SettingsCategory;
 use super::primitives::{
-    SettingSection, SettingsQuery, push_section_if_non_empty, render_row, render_row_with_tooltip,
-    render_stacked_row,
+    SettingSection, SettingsQuery, SwitchRowProps, push_section_if_non_empty, render_open_dir_row,
+    render_row, render_slider_row, render_stacked_row, render_switch_row,
 };
 
 const GITHUB_URL: &str = "https://github.com/NeterAlex/Walldeck";
@@ -93,14 +91,13 @@ pub(super) fn append_storage(
         let orig_pct = (stats.original_bytes as f64 / orig_limit_bytes as f64 * 100.0) as f32;
         let l1_pct = (l1_bytes as f64 / l1_limit_bytes as f64 * 100.0) as f32;
 
-        let thumb_mb_str = CacheStats::format_mb(stats.thumb_bytes);
-        let orig_mb_str = CacheStats::format_mb(stats.original_bytes);
-        let protected_mb_str = CacheStats::format_mb(stats.protected_original_bytes);
+        let thumb_bytes = stats.thumb_bytes;
+        let orig_bytes = stats.original_bytes;
+        let protected_bytes = stats.protected_original_bytes;
+        let thumb_mb_str = CacheStats::format_mb(thumb_bytes);
+        let orig_mb_str = CacheStats::format_mb(orig_bytes);
+        let protected_mb_str = CacheStats::format_mb(protected_bytes);
         let l1_mb_str = CacheStats::format_mb(l1_bytes as u64);
-
-        let dialog_desc = format!(
-            "将清理缩略图 {thumb_mb_str}、未受保护原图 {orig_mb_str} 与内存缓存 {l1_mb_str}。当前壁纸与收藏图片（{protected_mb_str}）会被保留。"
-        );
 
         let body = div()
             .w_full()
@@ -161,7 +158,13 @@ pub(super) fn append_storage(
                         .disabled(view.cache_clearing)
                         .on_click(cx.listener(move |_, _, window, cx| {
                             let weak = cx.entity().downgrade();
-                            let desc = dialog_desc.clone();
+                            let desc = format!(
+                                "将清理缩略图 {}、未受保护原图 {} 与内存缓存 {}。当前壁纸与收藏图片（{}）会被保留。",
+                                CacheStats::format_mb(thumb_bytes),
+                                CacheStats::format_mb(orig_bytes),
+                                CacheStats::format_mb(l1_bytes as u64),
+                                CacheStats::format_mb(protected_bytes),
+                            );
                             window.open_alert_dialog(cx, move |alert, _, _| {
                                 let weak = weak.clone();
                                 alert
@@ -189,39 +192,25 @@ pub(super) fn append_storage(
 
     let mut limit_rows = Vec::new();
     if query.matches("存储 容量上限 缩略图上限 缓存 大小") {
-        limit_rows.push(render_stacked_row(
+        limit_rows.push(render_slider_row(
             "icons/image.svg",
             "缩略图缓存上限",
             "超出上限时自动清理最早的缩略图",
-            Some(
-                numeric_text(format!("{thumb_limit_mb} MB"), cx)
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .text_color(tokens.muted)
-                    .into_any_element(),
-            ),
-            Slider::new(&view.thumb_limit_slider)
-                .horizontal()
-                .accessibility_label("缩略图缓存上限")
-                .into_any_element(),
+            thumb_limit_mb,
+            &view.thumb_limit_slider,
             tokens,
+            cx,
         ));
     }
     if query.matches("存储 容量上限 原图上限 缓存 收藏保护 大小") {
-        limit_rows.push(render_stacked_row(
+        limit_rows.push(render_slider_row(
             "icons/download.svg",
             "原图缓存上限",
             "自动保留当前壁纸与收藏图片",
-            Some(
-                numeric_text(format!("{original_limit_mb} MB"), cx)
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .text_color(tokens.muted)
-                    .into_any_element(),
-            ),
-            Slider::new(&view.original_limit_slider)
-                .horizontal()
-                .accessibility_label("原图缓存上限")
-                .into_any_element(),
+            original_limit_mb,
+            &view.original_limit_slider,
             tokens,
+            cx,
         ));
     }
     push_section_if_non_empty(
@@ -243,51 +232,45 @@ pub(super) fn append_system(
 ) {
     let mut sys_rows = Vec::new();
     if query.matches("系统 开机自启 自启动 登录 启动") {
-        sys_rows.push(render_row(
-            "icons/play.svg",
-            "开机自启",
-            "登录 Windows 后自动在后台运行",
-            Switch::new("switch-autostart")
-                .accessibility_label("开机自启")
-                .checked(cfg.autostart)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_autostart(*checked, cx);
-                }))
-                .into_any_element(),
+        sys_rows.push(render_switch_row(
+            SwitchRowProps {
+                id: "switch-autostart",
+                icon_path: "icons/play.svg",
+                title: "开机自启",
+                subtitle: "登录 Windows 后自动在后台运行",
+                checked: cfg.autostart,
+            },
             tokens,
+            cx,
+            MainWindow::set_autostart,
         ));
     }
     if query.matches("系统 全局快捷键 热键 hotkey ctrl alt shift 下一张 上一张 锁屏 收藏")
     {
-        sys_rows.push(render_row(
-            "icons/keyboard.svg",
-            "启用全局快捷键",
-            "Ctrl+Alt+Shift + N/P/L/F（下一张/上一张/锁屏/收藏）",
-            Switch::new("switch-global-hotkeys")
-                .accessibility_label("启用全局快捷键")
-                .checked(cfg.global_hotkeys_enabled)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_global_hotkeys_enabled(*checked, cx);
-                }))
-                .into_any_element(),
+        sys_rows.push(render_switch_row(
+            SwitchRowProps {
+                id: "switch-global-hotkeys",
+                icon_path: "icons/keyboard.svg",
+                title: "启用全局快捷键",
+                subtitle: "Ctrl+Alt+Shift + N/P/L/F（下一张/上一张/锁屏/收藏）",
+                checked: cfg.global_hotkeys_enabled,
+            },
             tokens,
+            cx,
+            MainWindow::set_global_hotkeys_enabled,
         ));
     }
     if query.matches("系统 运行日志 日志目录 logs 打开目录") {
-        sys_rows.push(render_row_with_tooltip(
+        sys_rows.push(render_open_dir_row(
             "system-logs-row",
+            "open-logs-btn",
             "icons/folder-open.svg",
             "运行日志",
             view.logs_dir().display().to_string(),
-            Button::new("open-logs-btn")
-                .outline()
-                .small()
-                .label("打开目录")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_logs_dir(cx);
-                }))
-                .into_any_element(),
             tokens,
+            cx.listener(|this, _, _, cx| {
+                this.open_logs_dir(cx);
+            }),
         ));
     }
     push_section_if_non_empty(sections, SettingsCategory::System, "系统", None, sys_rows);
@@ -378,38 +361,30 @@ pub(super) fn append_about(
         let mut data_rows = Vec::new();
         if want_roaming {
             let roaming_dir = paths.roaming_dir.clone();
-            data_rows.push(render_row_with_tooltip(
+            data_rows.push(render_open_dir_row(
                 "about-roaming-row",
+                "open-roaming-dir-btn",
                 "icons/settings.svg",
                 "配置与状态",
                 paths.roaming_dir.display().to_string(),
-                Button::new("open-roaming-dir-btn")
-                    .outline()
-                    .small()
-                    .label("打开目录")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_dir(&roaming_dir, cx);
-                    }))
-                    .into_any_element(),
                 tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_dir(&roaming_dir, cx);
+                }),
             ));
         }
         if want_local {
             let local_dir = paths.local_dir.clone();
-            data_rows.push(render_row_with_tooltip(
+            data_rows.push(render_open_dir_row(
                 "about-local-row",
+                "open-local-data-dir-btn",
                 "icons/download.svg",
                 "缓存与下载",
                 paths.local_dir.display().to_string(),
-                Button::new("open-local-data-dir-btn")
-                    .outline()
-                    .small()
-                    .label("打开目录")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_dir(&local_dir, cx);
-                    }))
-                    .into_any_element(),
                 tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_dir(&local_dir, cx);
+                }),
             ));
         }
         push_section_if_non_empty(

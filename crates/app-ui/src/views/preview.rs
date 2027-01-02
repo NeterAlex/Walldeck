@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use app_domain::aspect_label_for;
 use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::base::{Button as BaseButton, FocusTrapElement as _};
@@ -5,19 +7,124 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, Context, InteractiveElement as _, MouseButton, ObjectFit,
+    Animation, AnimationExt as _, Context, Hsla, InteractiveElement as _, MouseButton, ObjectFit,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, TestSupportExt as _, div, img, px,
 };
 
-use crate::theme::overlay_palette;
+use crate::theme::{OverlayPalette, overlay_palette};
 use crate::views::main_window::{MainWindow, PreviewState, ui_tooltip};
 use crate::views::primitives::{
     FONT_BODY_PX, FONT_CAPTION_PX, MOTION_MEDIA_FADE, MOTION_OVERLAY_ENTER, OverlayButtonProps,
     RADIUS_FULL_PX, RADIUS_LG_PX, RADIUS_MD_PX, RADIUS_SM_PX, external_link_button,
     focus_ring_visible, numeric_text, overlay_icon_button, overlay_pill_button, provider_label,
-    rem_px, rem_scale,
+    rem_px, rem_scale, wallpaper_source_url,
 };
+
+fn preview_badge_pill(label: &'static str, bg: Hsla, border: Hsla, fg: Hsla) -> gpui_kit::Div {
+    div()
+        .px(rem_px(6.0))
+        .py(rem_px(2.0))
+        .rounded(rem_px(RADIUS_SM_PX))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(rem_px(FONT_CAPTION_PX))
+        .text_color(fg)
+        .child(label)
+}
+
+struct PreviewNavButtonProps {
+    id: &'static str,
+    aria_label: &'static str,
+    tooltip: &'static str,
+    icon: IconName,
+    enabled: bool,
+    delta: isize,
+}
+
+fn render_preview_nav_button(
+    props: PreviewNavButtonProps,
+    overlay: OverlayPalette,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+
+    focus_ring_visible(
+        BaseButton::new(props.id)
+            .accessibility_label(props.aria_label)
+            .disabled(!props.enabled)
+            .size(rem_px(36.0))
+            .rounded(px(RADIUS_FULL_PX))
+            .bg(overlay.stage_panel)
+            .border_1()
+            .border_color(overlay.border)
+            .opacity(if props.enabled { 1.0 } else { 0.3 })
+            .when(props.enabled, |d| {
+                d.hover(move |style| style.bg(overlay.nav_hover))
+            })
+            .tooltip(ui_tooltip(props.tooltip))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.step_preview(props.delta, window, cx);
+            }))
+            .child(
+                Icon::new(props.icon)
+                    .small()
+                    .text_color(overlay.text_bright),
+            ),
+        overlay.text_bright,
+    )
+    .into_any_element()
+}
+
+struct BusyActionProps {
+    id: &'static str,
+    busy: bool,
+    idle_label: &'static str,
+    busy_label: &'static str,
+    busy_aria: &'static str,
+    icon_path: &'static str,
+}
+
+fn busy_action_button(
+    props: BusyActionProps,
+    overlay: OverlayPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> BaseButton {
+    use gpui_kit::IntoElement as _;
+
+    overlay_pill_button(
+        props.id,
+        if props.busy {
+            props.busy_aria
+        } else {
+            props.idle_label
+        },
+        props.busy,
+        false,
+        false,
+        on_click,
+    )
+    .child(if props.busy {
+        Spinner::new()
+            .xsmall()
+            .color(overlay.text_bright)
+            .into_any_element()
+    } else {
+        Icon::default()
+            .path(props.icon_path)
+            .xsmall()
+            .text_color(overlay.text_bright)
+            .into_any_element()
+    })
+    .child(if props.busy {
+        props.busy_label
+    } else {
+        props.idle_label
+    })
+}
 
 pub(crate) fn render_preview_overlay(
     view: &MainWindow,
@@ -52,7 +159,8 @@ pub(crate) fn render_preview_overlay(
         item.dimensions_label()
     );
     if let Some(author) = &item.author_name {
-        meta.push_str(&format!(" · {author}"));
+        meta.push_str(" · ");
+        meta.push_str(author);
     }
 
     let mut title_row = div()
@@ -72,34 +180,24 @@ pub(crate) fn render_preview_overlay(
                 .child(item.title.clone()),
         );
     if is_current {
-        title_row = title_row.child(
-            div()
-                .px(rem_px(6.0))
-                .py(rem_px(2.0))
-                .rounded(rem_px(RADIUS_SM_PX))
-                .bg(overlay.current_bg)
-                .border_1()
-                .border_color(overlay.current_border)
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .text_color(overlay.current_fg)
-                .child("当前壁纸"),
-        );
+        title_row = title_row.child(preview_badge_pill(
+            "当前壁纸",
+            overlay.current_bg,
+            overlay.current_border,
+            overlay.current_fg,
+        ));
     }
     if is_lock_screen {
         title_row = title_row.child(
-            div()
-                .id("preview-lockscreen-badge")
-                .test_support()
-                .aria_label("当前锁屏")
-                .px(rem_px(6.0))
-                .py(rem_px(2.0))
-                .rounded(rem_px(RADIUS_SM_PX))
-                .bg(overlay.lock_bg)
-                .border_1()
-                .border_color(overlay.lock_border)
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .text_color(overlay.lock_fg)
-                .child("当前锁屏"),
+            preview_badge_pill(
+                "当前锁屏",
+                overlay.lock_bg,
+                overlay.lock_border,
+                overlay.lock_fg,
+            )
+            .id("preview-lockscreen-badge")
+            .test_support()
+            .aria_label("当前锁屏"),
         );
     }
 
@@ -158,10 +256,7 @@ pub(crate) fn render_preview_overlay(
             aria_label: "关闭预览".into(),
             size_px: 30.0,
             radius_px: RADIUS_SM_PX,
-            disabled: false,
-            danger: false,
             tooltip: Some(Box::new(ui_tooltip("关闭 (Esc)"))),
-            stop_mouse_down: true,
         },
         Icon::default()
             .path("icons/x.svg")
@@ -217,58 +312,29 @@ pub(crate) fn render_preview_overlay(
                 .child(close_btn),
         );
 
-    let prev_btn = focus_ring_visible(
-        BaseButton::new("preview-prev-btn")
-            .accessibility_label("上一张")
-            .disabled(!can_prev)
-            .size(rem_px(36.0))
-            .rounded(px(RADIUS_FULL_PX))
-            .bg(overlay.stage_panel)
-            .border_1()
-            .border_color(overlay.border)
-            .opacity(if can_prev { 1.0 } else { 0.3 })
-            .when(can_prev, |d| {
-                d.hover(move |style| style.bg(overlay.nav_hover))
-            })
-            .tooltip(ui_tooltip("上一张 (←)"))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.step_preview(-1, window, cx);
-            }))
-            .child(
-                Icon::new(IconName::ChevronLeft)
-                    .small()
-                    .text_color(overlay.text_bright),
-            ),
-        overlay.text_bright,
+    let prev_btn = render_preview_nav_button(
+        PreviewNavButtonProps {
+            id: "preview-prev-btn",
+            aria_label: "上一张",
+            tooltip: "上一张 (←)",
+            icon: IconName::ChevronLeft,
+            enabled: can_prev,
+            delta: -1,
+        },
+        overlay,
+        cx,
     );
-
-    let next_btn = focus_ring_visible(
-        BaseButton::new("preview-next-btn")
-            .accessibility_label("下一张")
-            .disabled(!can_next)
-            .size(rem_px(36.0))
-            .rounded(px(RADIUS_FULL_PX))
-            .bg(overlay.stage_panel)
-            .border_1()
-            .border_color(overlay.border)
-            .opacity(if can_next { 1.0 } else { 0.3 })
-            .when(can_next, |d| {
-                d.hover(move |style| style.bg(overlay.nav_hover))
-            })
-            .tooltip(ui_tooltip("下一张 (→)"))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.step_preview(1, window, cx);
-            }))
-            .child(
-                Icon::new(IconName::ChevronRight)
-                    .small()
-                    .text_color(overlay.text_bright),
-            ),
-        overlay.text_bright,
+    let next_btn = render_preview_nav_button(
+        PreviewNavButtonProps {
+            id: "preview-next-btn",
+            aria_label: "下一张",
+            tooltip: "下一张 (→)",
+            icon: IconName::ChevronRight,
+            enabled: can_next,
+            delta: 1,
+        },
+        overlay,
+        cx,
     );
 
     let image_surface = if let Some(path) = display_path {
@@ -373,14 +439,12 @@ pub(crate) fn render_preview_overlay(
         )
         .child(next_btn);
 
-    let item_for_apply = item.clone();
-    let item_for_lock = item.clone();
-    let item_for_download = item.clone();
-    let item_for_fav = item.clone();
+    let item_for_apply = Rc::clone(item);
+    let item_for_lock = Rc::clone(item);
+    let item_for_download = Rc::clone(item);
+    let item_for_fav = Rc::clone(item);
     let reveal_path = preview.resolved_original.clone();
-    let source_url = (!item.page_url.is_empty())
-        .then(|| item.page_url.clone())
-        .or_else(|| item.author_url.clone());
+    let source_url = wallpaper_source_url(&item.page_url, item.author_url.as_deref());
 
     let mut action_bar = div()
         .id("preview-action-bar")
@@ -406,80 +470,42 @@ pub(crate) fn render_preview_overlay(
                 true,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.on_click_apply_item(item_for_apply.clone(), cx);
+                    this.on_click_apply_item(item_for_apply.as_ref().clone(), cx);
                 }),
             )
             .child(Icon::default().path("icons/monitor.svg").xsmall())
             .child("设为壁纸"),
         )
-        .child(
-            overlay_pill_button(
-                "preview-lockscreen-btn",
-                if is_lock_applying {
-                    "正在设置锁屏"
-                } else {
-                    "设为锁屏"
-                },
-                is_lock_applying,
-                false,
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.apply_lock_screen_item(item_for_lock.clone(), cx);
-                }),
-            )
-            .child(if is_lock_applying {
-                Spinner::new()
-                    .xsmall()
-                    .color(overlay.text_bright)
-                    .into_any_element()
-            } else {
-                Icon::default()
-                    .path("icons/lock.svg")
-                    .xsmall()
-                    .text_color(overlay.text_bright)
-                    .into_any_element()
-            })
-            .child(if is_lock_applying {
-                "设置中…"
-            } else {
-                "设为锁屏"
+        .child(busy_action_button(
+            BusyActionProps {
+                id: "preview-lockscreen-btn",
+                busy: is_lock_applying,
+                idle_label: "设为锁屏",
+                busy_label: "设置中…",
+                busy_aria: "正在设置锁屏",
+                icon_path: "icons/lock.svg",
+            },
+            overlay,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.apply_lock_screen_item(item_for_lock.as_ref().clone(), cx);
             }),
-        )
-        .child(
-            overlay_pill_button(
-                "preview-download-btn",
-                if is_downloading {
-                    "正在下载图片"
-                } else {
-                    "下载原图"
-                },
-                is_downloading,
-                false,
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.download_wallpaper(item_for_download.clone(), cx);
-                }),
-            )
-            .child(if is_downloading {
-                Spinner::new()
-                    .xsmall()
-                    .color(overlay.text_bright)
-                    .into_any_element()
-            } else {
-                Icon::default()
-                    .path("icons/download.svg")
-                    .xsmall()
-                    .text_color(overlay.text_bright)
-                    .into_any_element()
-            })
-            .child(if is_downloading {
-                "下载中…"
-            } else {
-                "下载原图"
+        ))
+        .child(busy_action_button(
+            BusyActionProps {
+                id: "preview-download-btn",
+                busy: is_downloading,
+                idle_label: "下载原图",
+                busy_label: "下载中…",
+                busy_aria: "正在下载图片",
+                icon_path: "icons/download.svg",
+            },
+            overlay,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.download_wallpaper(item_for_download.as_ref().clone(), cx);
             }),
-        )
+        ))
         .child(
             overlay_pill_button(
                 "preview-fav-btn",
@@ -489,7 +515,7 @@ pub(crate) fn render_preview_overlay(
                 false,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.toggle_favorite_item(item_for_fav.clone(), cx);
+                    this.toggle_favorite_item(item_for_fav.as_ref().clone(), cx);
                 }),
             )
             .child(
@@ -557,7 +583,7 @@ pub(crate) fn render_preview_overlay(
             external_link_button(
                 "preview-source-btn",
                 "查看出处",
-                url,
+                url.to_string(),
                 overlay.text_bright,
                 move |target, _, _, cx| {
                     cx.stop_propagation();

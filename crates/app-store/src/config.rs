@@ -1,115 +1,72 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::io::Write;
+use std::path::PathBuf;
 
-use app_domain::{AppConfig, AppError, ConfigRepository as _};
+use app_domain::{AppConfig, AppError};
 
-use crate::StoreError;
-use crate::atomic::{atomic_write, backup_corrupted_file};
-
-pub use app_domain::{
-    MAX_ORIGINAL_CACHE_MB, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB, MIN_THUMB_CACHE_MB,
-    ProxyMode, RotationInterval, RotationSource, ThemeMode, WallhavenSorting, WallpaperFitMode,
-    WindowBackdropMode,
-};
-
-pub trait ConfigFileExt {
-    fn load(path: &Path) -> Self;
-    fn save(&self, path: &Path) -> Result<(), StoreError>;
-}
+use crate::file_store::AtomicFileStore;
 
 #[derive(Debug, Clone)]
 pub struct FileConfigRepository {
-    path: PathBuf,
-    read_only_degraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    store: AtomicFileStore,
 }
 
 impl FileConfigRepository {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            path,
-            read_only_degraded: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            store: AtomicFileStore::new(
+                path,
+                "config.toml",
+                "配置文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查权限后重启",
+            ),
         }
     }
 }
 
 impl app_domain::ConfigRepository for FileConfigRepository {
     fn load(&self) -> AppConfig {
-        match fs::read_to_string(&self.path) {
-            Ok(raw) => match toml::from_str::<AppConfig>(&raw) {
-                Ok(mut config) => {
-                    self.read_only_degraded
-                        .store(false, std::sync::atomic::Ordering::Release);
-                    config.sanitize();
-                    config
-                }
-                Err(error) => {
-                    tracing::warn!(path = %self.path.display(), %error, "invalid config.toml; backing up and using defaults");
-                    backup_corrupted_file(&self.path);
-                    AppConfig::default()
-                }
+        self.store.load(
+            |raw| {
+                let text = std::str::from_utf8(raw)
+                    .map_err(|err| format!("invalid UTF-8 in config.toml: {err}"))?;
+                toml::from_str::<AppConfig>(text).map_err(|err| err.to_string())
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
-            Err(error) => {
-                self.read_only_degraded
-                    .store(true, std::sync::atomic::Ordering::Release);
-                tracing::error!(path = %self.path.display(), %error, "failed to read config.toml; entering read-only protection mode");
-                AppConfig::default()
-            }
-        }
+            AppConfig::sanitize,
+        )
     }
 
     fn save(&self, config: &AppConfig) -> Result<(), AppError> {
-        if self
-            .read_only_degraded
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(AppError::Store(
-                "配置文件此前读取失败，已进入只读保护模式以避免覆盖原文件；请检查权限后重启"
-                    .to_string(),
-            ));
-        }
-        let mut sanitized = config.clone();
-        sanitized.sanitize();
-        let text = toml::to_string_pretty(&sanitized)
+        let sanitized: Cow<'_, AppConfig> = if config.needs_sanitize() {
+            let mut copy = config.clone();
+            copy.sanitize();
+            Cow::Owned(copy)
+        } else {
+            Cow::Borrowed(config)
+        };
+        let text = toml::to_string_pretty(sanitized.as_ref())
             .map_err(|error| AppError::Store(error.to_string()))?;
-        atomic_write(&self.path, text.as_bytes())
-            .map_err(|error| AppError::Store(error.to_string()))?;
-        Ok(())
+        self.store.save(|writer| writer.write_all(text.as_bytes()))
     }
 
     fn is_read_only_degraded(&self) -> bool {
-        self.read_only_degraded
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-
-impl ConfigFileExt for AppConfig {
-    fn load(path: &Path) -> Self {
-        FileConfigRepository::new(path.to_path_buf()).load()
-    }
-
-    fn save(&self, path: &Path) -> Result<(), StoreError> {
-        let mut sanitized = self.clone();
-        sanitized.sanitize();
-        let text = toml::to_string_pretty(&sanitized)?;
-        atomic_write(path, text.as_bytes())
+        self.store.is_read_only_degraded()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::fs;
+
+    use app_domain::{
+        ConfigRepository as _, MAX_THUMB_CACHE_MB, MIN_ORIGINAL_CACHE_MB, ProxyMode,
+        RotationInterval, RotationSource, ThemeMode, WallhavenSorting, WallpaperFitMode,
+        WindowBackdropMode,
+    };
 
     use super::*;
 
     fn temp_path(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir()
-            .join(format!("walldeck_cfg_{label}_{nanos}"))
-            .join("config.toml")
+        crate::atomic::unique_temp_path(&format!("cfg_{label}")).join("config.toml")
     }
 
     #[test]

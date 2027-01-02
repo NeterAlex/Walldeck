@@ -96,19 +96,6 @@ pub enum WallpaperFitMode {
     Span,
 }
 
-impl WallpaperFitMode {
-    pub const ALL: &'static [Self] = &[Self::Fill, Self::Fit, Self::Center, Self::Span];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fill => "填充",
-            Self::Fit => "适应",
-            Self::Center => "居中",
-            Self::Span => "跨屏拼接",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyMode {
@@ -116,18 +103,6 @@ pub enum ProxyMode {
     System,
     Direct,
     Custom,
-}
-
-impl ProxyMode {
-    pub const ALL: &'static [Self] = &[Self::System, Self::Direct, Self::Custom];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => "跟随系统代理",
-            Self::Direct => "直连（不使用代理）",
-            Self::Custom => "自定义代理",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -139,18 +114,6 @@ pub enum ThemeMode {
     Dark,
 }
 
-impl ThemeMode {
-    pub const ALL: &'static [Self] = &[Self::System, Self::Light, Self::Dark];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => "跟随系统",
-            Self::Light => "浅色",
-            Self::Dark => "深色",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowBackdropMode {
@@ -159,19 +122,6 @@ pub enum WindowBackdropMode {
     Mica,
     MicaAlt,
     Acrylic,
-}
-
-impl WindowBackdropMode {
-    pub const ALL: &'static [Self] = &[Self::None, Self::Mica, Self::MicaAlt, Self::Acrylic];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "纯色（默认）",
-            Self::Mica => "Mica 云母",
-            Self::MicaAlt => "Mica Alt",
-            Self::Acrylic => "Acrylic 亚克力",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -341,6 +291,21 @@ impl Default for AppConfig {
     }
 }
 
+fn trim_in_place(s: &mut String) {
+    let trimmed = s.trim();
+    if trimmed.len() == s.len() {
+        return;
+    }
+    let leading = s.len() - s.trim_start().len();
+    let trimmed_len = trimmed.len();
+    s.drain(..leading);
+    s.truncate(trimmed_len);
+}
+
+fn is_trimmed(s: &str) -> bool {
+    s.trim().len() == s.len()
+}
+
 impl AppConfig {
     pub fn thumb_cache_limit_bytes(&self) -> u64 {
         self.thumb_cache_limit_mb.saturating_mul(1024 * 1024)
@@ -350,6 +315,24 @@ impl AppConfig {
         self.original_cache_limit_mb.saturating_mul(1024 * 1024)
     }
 
+    /// Returns true if calling `sanitize()` would modify any field.
+    pub fn needs_sanitize(&self) -> bool {
+        let thumb_oob =
+            !(MIN_THUMB_CACHE_MB..=MAX_THUMB_CACHE_MB).contains(&self.thumb_cache_limit_mb);
+        let original_oob = !(MIN_ORIGINAL_CACHE_MB..=MAX_ORIGINAL_CACHE_MB)
+            .contains(&self.original_cache_limit_mb);
+        let untrimmed = !is_trimmed(&self.custom_proxy_url)
+            || !is_trimmed(&self.wallhaven_api_key)
+            || !is_trimmed(&self.pexels_api_key)
+            || !is_trimmed(&self.unsplash_access_key)
+            || !is_trimmed(&self.light_wallpaper_keyword)
+            || !is_trimmed(&self.dark_wallpaper_keyword);
+        let bad_purity = (self.wallhaven_api_key.trim().is_empty()
+            || !is_valid_wallhaven_bitstring(&self.wallhaven_purity))
+            && self.wallhaven_purity != "100";
+        thumb_oob || original_oob || untrimmed || bad_purity
+    }
+
     pub fn sanitize(&mut self) {
         self.thumb_cache_limit_mb = self
             .thumb_cache_limit_mb
@@ -357,15 +340,18 @@ impl AppConfig {
         self.original_cache_limit_mb = self
             .original_cache_limit_mb
             .clamp(MIN_ORIGINAL_CACHE_MB, MAX_ORIGINAL_CACHE_MB);
-        self.custom_proxy_url = self.custom_proxy_url.trim().to_string();
-        self.wallhaven_api_key = self.wallhaven_api_key.trim().to_string();
-        self.pexels_api_key = self.pexels_api_key.trim().to_string();
-        self.unsplash_access_key = self.unsplash_access_key.trim().to_string();
-        self.light_wallpaper_keyword = self.light_wallpaper_keyword.trim().to_string();
-        self.dark_wallpaper_keyword = self.dark_wallpaper_keyword.trim().to_string();
-        let valid_purity = is_valid_wallhaven_bitstring(&self.wallhaven_purity);
-        if !valid_purity || self.wallhaven_api_key.is_empty() {
-            self.wallhaven_purity = "100".to_string();
+        trim_in_place(&mut self.custom_proxy_url);
+        trim_in_place(&mut self.wallhaven_api_key);
+        trim_in_place(&mut self.pexels_api_key);
+        trim_in_place(&mut self.unsplash_access_key);
+        trim_in_place(&mut self.light_wallpaper_keyword);
+        trim_in_place(&mut self.dark_wallpaper_keyword);
+        if (self.wallhaven_api_key.is_empty()
+            || !is_valid_wallhaven_bitstring(&self.wallhaven_purity))
+            && self.wallhaven_purity != "100"
+        {
+            self.wallhaven_purity.clear();
+            self.wallhaven_purity.push_str("100");
         }
     }
 }

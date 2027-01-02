@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -9,14 +9,19 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Atomically writes `bytes` to `path` by writing to a unique sibling temp file,
 /// syncing it to disk, and renaming it over the target path.
+#[cfg(test)]
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    atomic_write_with(path, |writer| writer.write_all(bytes))
+}
+
+/// Atomically writes content produced by `write_fn` to `path` via a unique sibling temp file.
+pub(crate) fn atomic_write_with(
+    path: &Path,
+    write_fn: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> Result<(), StoreError> {
     let parent = path.parent().ok_or_else(|| StoreError::Io {
         path: path.display().to_string(),
         source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent dir"),
-    })?;
-    fs::create_dir_all(parent).map_err(|source| StoreError::Io {
-        path: parent.display().to_string(),
-        source,
     })?;
 
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
@@ -29,10 +34,25 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         source,
     };
     let write_res = (|| -> Result<(), StoreError> {
-        let mut file = File::create(&tmp_path).map_err(map_tmp_err)?;
-        file.write_all(bytes).map_err(map_tmp_err)?;
-        file.flush().map_err(map_tmp_err)?;
-        file.sync_all().map_err(map_tmp_err)?;
+        let file = match File::create(&tmp_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(parent).map_err(|source| StoreError::Io {
+                    path: parent.display().to_string(),
+                    source,
+                })?;
+                File::create(&tmp_path).map_err(map_tmp_err)?
+            }
+            Err(source) => return Err(map_tmp_err(source)),
+        };
+        let mut writer = BufWriter::new(file);
+        write_fn(&mut writer).map_err(map_tmp_err)?;
+        writer.flush().map_err(map_tmp_err)?;
+        writer
+            .into_inner()
+            .map_err(|err| map_tmp_err(err.into_error()))?
+            .sync_all()
+            .map_err(map_tmp_err)?;
         Ok(())
     })();
 
@@ -41,15 +61,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         return Err(err);
     }
 
-    let mut last_err = None;
-    for attempt in 0..3 {
+    let mut attempt = 0u64;
+    loop {
         match fs::rename(&tmp_path, path) {
             Ok(()) => return Ok(()),
             Err(source)
                 if attempt < 2 && matches!(source.kind(), std::io::ErrorKind::PermissionDenied) =>
             {
-                last_err = Some(source);
-                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt as u64 + 1)));
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
             }
             Err(source) => {
                 let _ = fs::remove_file(&tmp_path);
@@ -60,11 +80,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
             }
         }
     }
-    let _ = fs::remove_file(&tmp_path);
-    Err(StoreError::Io {
-        path: path.display().to_string(),
-        source: last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")),
-    })
+}
+
+#[cfg(test)]
+pub(crate) fn unique_temp_path(label: &str) -> std::path::PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("walldeck_{label}_{nanos}_{seq}"))
 }
 
 /// Copies a corrupted file aside as `<filename>.bak` (or `<filename>.<epoch>.bak`
@@ -99,14 +127,9 @@ pub fn backup_corrupted_file(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("walldeck_atomic_{label}_{nanos}"));
+        let dir = unique_temp_path(&format!("atomic_{label}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

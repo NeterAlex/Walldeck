@@ -9,7 +9,6 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -19,8 +18,8 @@ use gpui_kit::{
 use crate::theme::FluentTokens;
 use crate::views::main_window::{MainWindow, ui_tooltip};
 use crate::views::primitives::{
-    FONT_BODY_SM_PX, FONT_CAPTION_PX, FONT_PAGE_TITLE_PX, RADIUS_LG_PX, RADIUS_MD_PX, RADIUS_SM_PX,
-    focus_ring_visible, rem_px, rem_scale, shortcut_hint_badge,
+    FONT_CAPTION_PX, FONT_PAGE_TITLE_PX, NavTabButtonProps, RADIUS_LG_PX, RADIUS_MD_PX,
+    RADIUS_SM_PX, focus_ring_visible, nav_tab_button, rem_px, rem_scale, shortcut_hint_badge,
 };
 
 use self::primitives::{SettingsQuery, render_section_card_with_action};
@@ -177,45 +176,22 @@ pub(crate) fn render_settings(
     for category in SettingsCategory::ALL {
         let cat = *category;
         let active = !is_searching && active_category == cat;
-        nav_items = nav_items.child(focus_ring_visible(
-            BaseButton::new(cat.id_str())
-                .role(Role::Tab)
-                .accessibility_label(cat.label())
-                .selected(active)
-                .w_full()
-                .h(rem_px(34.0))
-                .px(rem_px(10.0))
-                .rounded(rem_px(RADIUS_MD_PX))
-                .bg(if active {
-                    tokens.segment_active
-                } else {
-                    transparent_black()
-                })
-                .border_1()
-                .border_color(if active {
-                    tokens.control_border
-                } else {
-                    transparent_black()
-                })
-                .when(!active, |d| d.hover(|style| style.bg(tokens.hover)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_start()
-                .gap(rem_px(9.0))
-                .text_size(rem_px(FONT_BODY_SM_PX))
-                .text_color(if active { tokens.text } else { tokens.muted })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_settings_category(cat, window, cx);
-                }))
-                .child(
-                    Icon::default()
-                        .path(cat.icon_path())
-                        .small()
-                        .text_color(if active { tokens.text } else { tokens.muted }),
-                )
-                .child(cat.label()),
-            tokens.ring,
+        let on_click = cx.listener(move |this, _, window, cx| {
+            this.open_settings_category(cat, window, cx);
+        });
+        nav_items = nav_items.child(nav_tab_button(
+            NavTabButtonProps {
+                id: cat.id_str(),
+                label: cat.label(),
+                aria_label: SharedString::from(cat.label()),
+                icon_path: cat.icon_path(),
+                active,
+                active_medium: false,
+                badge_count: None,
+            },
+            tokens,
+            cx,
+            on_click,
         ));
     }
 

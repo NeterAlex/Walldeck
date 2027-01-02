@@ -9,7 +9,7 @@ pub mod theme_sync;
 
 pub use application::{
     ApplicationService, FeedGateway, GalleryStateFlags, LockScreenBusyGuard, RotationRequest,
-    ServiceSnapshot, SidebarSummary,
+    ServiceSnapshot, SidebarSummary, TraySummary,
 };
 pub use cache::{
     CacheStats, DiskCache, EvictionReport, cleanup_old_lock_screen_files, stable_hash_hex,

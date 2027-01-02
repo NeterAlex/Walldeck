@@ -56,13 +56,7 @@ pub struct LockScreenOutcome {
     pub disabled_spotlight: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WallpaperFit {
-    Fill,
-    Fit,
-    Center,
-    Span,
-}
+pub type WallpaperFit = WallpaperFitMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeTone {
@@ -232,7 +226,7 @@ pub trait SystemActions: Send + Sync + 'static {
 
 pub const MAX_HISTORY_LEN: usize = 50;
 pub const MAX_RECENT_SEARCHES: usize = 8;
-pub const APP_DIR_NAME: &str = "Walldeck";
+const APP_DIR_NAME: &str = "Walldeck";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ResolutionTier {
@@ -479,121 +473,62 @@ impl CollectionSortMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ColorSwatch {
-    Red,
-    Orange,
-    Yellow,
-    Green,
-    Teal,
-    Blue,
-    Purple,
-    Pink,
-    Brown,
-    Black,
-    Gray,
-    White,
+macro_rules! define_color_swatches {
+    ($( $variant:ident => ($label:expr, $rgba:expr, $wh:expr, $pexels:expr, $unsplash:expr), )+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ColorSwatch {
+            $( $variant, )+
+        }
+
+        impl ColorSwatch {
+            pub const ALL: &'static [Self] = &[ $( Self::$variant, )+ ];
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $label, )+
+                }
+            }
+
+            pub fn preview_rgba(self) -> u32 {
+                match self {
+                    $( Self::$variant => $rgba, )+
+                }
+            }
+
+            pub fn wallhaven_hex(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $wh, )+
+                }
+            }
+
+            pub fn pexels_color(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $pexels, )+
+                }
+            }
+
+            pub fn unsplash_color(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $unsplash, )+
+                }
+            }
+        }
+    };
 }
 
-impl ColorSwatch {
-    pub const ALL: &'static [Self] = &[
-        Self::Red,
-        Self::Orange,
-        Self::Yellow,
-        Self::Green,
-        Self::Teal,
-        Self::Blue,
-        Self::Purple,
-        Self::Pink,
-        Self::Brown,
-        Self::Black,
-        Self::Gray,
-        Self::White,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Red => "红色",
-            Self::Orange => "橙色",
-            Self::Yellow => "黄色",
-            Self::Green => "绿色",
-            Self::Teal => "青色",
-            Self::Blue => "蓝色",
-            Self::Purple => "紫色",
-            Self::Pink => "粉色",
-            Self::Brown => "棕色",
-            Self::Black => "黑色",
-            Self::Gray => "灰色",
-            Self::White => "白色",
-        }
-    }
-
-    pub fn preview_rgba(self) -> u32 {
-        match self {
-            Self::Red => 0xdc2626ff,
-            Self::Orange => 0xf97316ff,
-            Self::Yellow => 0xeab308ff,
-            Self::Green => 0x22c55eff,
-            Self::Teal => 0x14b8a6ff,
-            Self::Blue => 0x2563ebff,
-            Self::Purple => 0x7c3aedff,
-            Self::Pink => 0xec4899ff,
-            Self::Brown => 0x92400eff,
-            Self::Black => 0x18181bff,
-            Self::Gray => 0x71717aff,
-            Self::White => 0xf8fafcff,
-        }
-    }
-
-    pub fn wallhaven_hex(self) -> &'static str {
-        match self {
-            Self::Red => "cc0000",
-            Self::Orange => "ff6600",
-            Self::Yellow => "ffcc33",
-            Self::Green => "77cc33",
-            Self::Teal => "66cccc",
-            Self::Blue => "0066cc",
-            Self::Purple => "663399",
-            Self::Pink => "ea4c88",
-            Self::Brown => "996633",
-            Self::Black => "000000",
-            Self::Gray => "999999",
-            Self::White => "ffffff",
-        }
-    }
-
-    pub fn pexels_color(self) -> &'static str {
-        match self {
-            Self::Red => "red",
-            Self::Orange => "orange",
-            Self::Yellow => "yellow",
-            Self::Green => "green",
-            Self::Teal => "turquoise",
-            Self::Blue => "blue",
-            Self::Purple => "violet",
-            Self::Pink => "pink",
-            Self::Brown => "brown",
-            Self::Black => "black",
-            Self::Gray => "gray",
-            Self::White => "white",
-        }
-    }
-
-    pub fn unsplash_color(self) -> &'static str {
-        match self {
-            Self::Red => "red",
-            Self::Orange | Self::Brown => "orange",
-            Self::Yellow => "yellow",
-            Self::Green => "green",
-            Self::Teal => "teal",
-            Self::Blue => "blue",
-            Self::Purple => "purple",
-            Self::Pink => "magenta",
-            Self::Black => "black",
-            Self::Gray => "black_and_white",
-            Self::White => "white",
-        }
-    }
+define_color_swatches! {
+    Red    => ("红色", 0xdc2626ff, "cc0000", "red",       "red"),
+    Orange => ("橙色", 0xf97316ff, "ff6600", "orange",    "orange"),
+    Yellow => ("黄色", 0xeab308ff, "ffcc33", "yellow",    "yellow"),
+    Green  => ("绿色", 0x22c55eff, "77cc33", "green",     "green"),
+    Teal   => ("青色", 0x14b8a6ff, "66cccc", "turquoise", "teal"),
+    Blue   => ("蓝色", 0x2563ebff, "0066cc", "blue",      "blue"),
+    Purple => ("紫色", 0x7c3aedff, "663399", "violet",    "purple"),
+    Pink   => ("粉色", 0xec4899ff, "ea4c88", "pink",      "magenta"),
+    Brown  => ("棕色", 0x92400eff, "996633", "brown",     "orange"),
+    Black  => ("黑色", 0x18181bff, "000000", "black",     "black"),
+    Gray   => ("灰色", 0x71717aff, "999999", "gray",      "black_and_white"),
+    White  => ("白色", 0xf8fafcff, "ffffff", "white",     "white"),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -630,7 +565,6 @@ impl AppPaths {
     pub fn ensure_dirs(&self) -> Result<(), AppError> {
         for directory in [
             &self.roaming_dir,
-            &self.local_dir,
             &self.thumbs_dir,
             &self.wallpapers_dir,
             &self.lockscreen_dir,
@@ -657,7 +591,7 @@ pub fn current_year_month() -> (i32, u32) {
 }
 
 /// Converts a Unix timestamp in seconds to UTC `(year, month)` via Howard Hinnant's civil algorithm.
-pub fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
+fn year_month_from_epoch_secs(secs: u64) -> (i32, u32) {
     let days = (secs / 86_400) as i64 + 719_468;
     let era = days.div_euclid(146_097);
     let doe = days.rem_euclid(146_097) as u64;
@@ -811,5 +745,33 @@ mod tests {
         // 2100-02-28 23:59:59 UTC and +1s -> 2100-03-01 (not a leap year)
         assert_eq!(year_month_from_epoch_secs(4_107_542_399), (2100, 2));
         assert_eq!(year_month_from_epoch_secs(4_107_542_400), (2100, 3));
+    }
+
+    #[test]
+    fn isolates_roaming_and_local_paths() {
+        let roaming = PathBuf::from(r"R:\Roaming");
+        let local = PathBuf::from(r"L:\Local");
+        let paths = AppPaths::from_roots(roaming.clone(), local.clone());
+        assert_eq!(
+            paths.config_file,
+            roaming.join("Walldeck").join("config.toml")
+        );
+        assert_eq!(
+            paths.state_file,
+            roaming.join("Walldeck").join("state.json")
+        );
+        assert_eq!(
+            paths.thumbs_dir,
+            local.join("Walldeck").join("cache").join("thumbs")
+        );
+        assert_eq!(
+            paths.wallpapers_dir,
+            local.join("Walldeck").join("wallpapers")
+        );
+        assert_eq!(
+            paths.downloads_dir,
+            local.join("Walldeck").join("downloads")
+        );
+        assert_eq!(paths.logs_dir, local.join("Walldeck").join("logs"));
     }
 }

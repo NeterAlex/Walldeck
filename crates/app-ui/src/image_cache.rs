@@ -16,6 +16,7 @@ struct CacheEntry {
     item: ImageCacheItem,
     bytes: usize,
     measured: bool,
+    is_error: bool,
 }
 
 /// Byte-bounded LRU `ImageCache` that explicitly calls `cx.drop_image(...)` on
@@ -24,6 +25,7 @@ pub struct L1ImageCache {
     max_bytes: usize,
     max_entries: usize,
     total_bytes: usize,
+    error_count: usize,
     items: VecDeque<CacheEntry>,
 }
 
@@ -37,6 +39,7 @@ impl L1ImageCache {
             max_bytes: max_bytes.max(1024 * 1024),
             max_entries: max_entries.max(1),
             total_bytes: 0,
+            error_count: 0,
             items: VecDeque::new(),
         });
         cx.observe_release(&cache, |cache, cx| {
@@ -82,6 +85,9 @@ impl L1ImageCache {
         };
         if let Some(entry) = self.items.remove(idx) {
             self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+            if entry.is_error {
+                self.error_count = self.error_count.saturating_sub(1);
+            }
             if let Some(Ok(image)) = entry.item.get() {
                 cx.drop_image(image, window);
             }
@@ -94,6 +100,7 @@ impl L1ImageCache {
         let dropped = self.items.len();
         let freed = self.total_bytes;
         self.total_bytes = 0;
+        self.error_count = 0;
         for entry in self.items.drain(..) {
             if let Some(Ok(image)) = entry.item.get() {
                 cx.drop_image(image, window.as_deref_mut());
@@ -108,14 +115,15 @@ impl L1ImageCache {
             && (self.total_bytes > self.max_bytes || self.items.len() > self.max_entries)
         {
             // Drop oldest negative-cached errors first so transient failures never crowd out valid images.
-            let err_idx = self
-                .items
-                .iter()
-                .enumerate()
-                .skip(1)
-                .rev()
-                .find_map(|(idx, entry)| matches!(entry.item.get(), Some(Err(_))).then_some(idx));
-            let evicted = match err_idx {
+            let err_idx = (self.error_count > 0).then(|| {
+                self.items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .rev()
+                    .find_map(|(idx, entry)| entry.is_error.then_some(idx))
+            });
+            let evicted = match err_idx.flatten() {
                 Some(idx) => self.items.remove(idx),
                 None => self.items.pop_back(),
             };
@@ -123,6 +131,9 @@ impl L1ImageCache {
                 break;
             };
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+            if evicted.is_error {
+                self.error_count = self.error_count.saturating_sub(1);
+            }
             if let Some(Ok(image)) = evicted.item.get() {
                 cx.drop_image(image, Some(window));
             }
@@ -160,6 +171,7 @@ impl ImageCache for L1ImageCache {
                 item: ImageCacheItem::new(resource, cx),
                 bytes: 0,
                 measured: false,
+                is_error: false,
             },
         };
         self.items.push_front(entry);
@@ -172,6 +184,9 @@ impl ImageCache for L1ImageCache {
             self.items[0].bytes = bytes;
             self.items[0].measured = true;
             self.total_bytes = self.total_bytes.saturating_add(bytes);
+        } else if !self.items[0].is_error && matches!(result, Some(Err(_))) {
+            self.items[0].is_error = true;
+            self.error_count += 1;
         }
         self.evict_over_budget(window, cx);
         result

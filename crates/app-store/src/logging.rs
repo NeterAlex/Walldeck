@@ -64,10 +64,9 @@ impl RotatingInner {
         self.file.take();
 
         let oldest = log_file_path(&self.dir, self.max_files - 1);
-        if oldest.exists()
-            && let Err(err) = fs::remove_file(&oldest)
+        if let Err(err) = fs::remove_file(&oldest)
+            && err.kind() != io::ErrorKind::NotFound
         {
-            self.reopen_append(&active);
             return Err(err);
         }
         // Shift walldeck.(max_files-2).log -> walldeck.(max_files-1).log down to walldeck.log -> walldeck.1.log.
@@ -75,10 +74,9 @@ impl RotatingInner {
             for idx in (0..self.max_files - 1).rev() {
                 let src = log_file_path(&self.dir, idx);
                 let dst = log_file_path(&self.dir, idx + 1);
-                if src.exists()
-                    && let Err(err) = fs::rename(&src, &dst)
+                if let Err(err) = fs::rename(&src, &dst)
+                    && err.kind() != io::ErrorKind::NotFound
                 {
-                    self.reopen_append(&active);
                     return Err(err);
                 }
             }
@@ -183,15 +181,10 @@ pub fn init_logging(logs_dir: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn size_rotating_writer_caps_file_count_and_size() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("walldeck_log_{nanos}"));
+        let dir = crate::atomic::unique_temp_path("log");
         let mut writer = SizeRotatingWriter::new(dir.clone(), 1024, 3).unwrap();
         let chunk = vec![b'A'; 400];
         for _ in 0..20 {
@@ -211,11 +204,7 @@ mod tests {
 
     #[test]
     fn init_logging_failure_does_not_latch_and_missing_handle_errors() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let file_not_dir = std::env::temp_dir().join(format!("walldeck_log_file_{nanos}"));
+        let file_not_dir = crate::atomic::unique_temp_path("log_file");
         fs::write(&file_not_dir, b"not a directory").unwrap();
 
         assert!(init_logging(&file_not_dir).is_err());

@@ -23,6 +23,40 @@ pub(super) struct FooterProps<'a> {
     pub(super) bing_next_ym: Option<(i32, u32)>,
 }
 
+fn footer_action_pill(
+    id: &'static str,
+    label: SharedString,
+    height_px: f32,
+    px_rem_4: bool,
+    tab: NavTab,
+    tokens: FluentTokens,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::AnyElement {
+    let btn = focus_ring_visible(
+        BaseButton::new(id)
+            .accessibility_label(label.clone())
+            .h(rem_px(height_px))
+            .rounded(px(RADIUS_FULL_PX))
+            .bg(tokens.segment_track)
+            .border_1()
+            .border_color(tokens.control_border)
+            .hover(|style| style.bg(tokens.hover))
+            .text_size(rem_px(FONT_CAPTION_PX))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(tokens.text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.retry_load_more(tab, cx);
+            }))
+            .child(label),
+        tokens.ring,
+    );
+    if px_rem_4 {
+        btn.px_4().into_any_element()
+    } else {
+        btn.px_5().into_any_element()
+    }
+}
+
 pub(super) fn render_footer_row(
     props: FooterProps<'_>,
     tokens: FluentTokens,
@@ -80,24 +114,14 @@ pub(super) fn render_footer_row(
                     .text_color(tokens.muted)
                     .child(msg),
             )
-            .child(focus_ring_visible(
-                BaseButton::new("gallery-footer-retry")
-                    .accessibility_label("重试")
-                    .h(rem_px(28.0))
-                    .px_4()
-                    .rounded(px(RADIUS_FULL_PX))
-                    .bg(tokens.segment_track)
-                    .border_1()
-                    .border_color(tokens.control_border)
-                    .hover(|style| style.bg(tokens.hover))
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tokens.text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.retry_load_more(tab, cx);
-                    }))
-                    .child("重试"),
-                tokens.ring,
+            .child(footer_action_pill(
+                "gallery-footer-retry",
+                SharedString::from("重试"),
+                28.0,
+                true,
+                tab,
+                tokens,
+                cx,
             ))
             .into_any_element()
     } else if has_more {
@@ -106,26 +130,7 @@ pub(super) fn render_footer_row(
         } else {
             "继续加载更多".into()
         };
-        focus_ring_visible(
-            BaseButton::new("load-more-btn")
-                .accessibility_label(label.clone())
-                .h(rem_px(30.0))
-                .px_5()
-                .rounded(px(RADIUS_FULL_PX))
-                .bg(tokens.segment_track)
-                .border_1()
-                .border_color(tokens.control_border)
-                .hover(|style| style.bg(tokens.hover))
-                .text_size(rem_px(FONT_CAPTION_PX))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.text)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.retry_load_more(tab, cx);
-                }))
-                .child(label),
-            tokens.ring,
-        )
-        .into_any_element()
+        footer_action_pill("load-more-btn", label, 30.0, false, tab, tokens, cx)
     } else {
         let label: SharedString = if tab == NavTab::Bing {
             if bing_is_searching {

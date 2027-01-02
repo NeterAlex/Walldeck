@@ -13,7 +13,7 @@ use crate::views::primitives::{
     popover_card, rem_px, rem_scale,
 };
 
-use super::section_label;
+use super::{ghost_caption_button, section_label};
 
 const ONLINE_INSPIRATION_TAGS: &[&str] = &[
     "minimal",
@@ -54,26 +54,24 @@ pub(crate) fn render_search_suggestions(
             .items_center()
             .justify_between()
             .child(section_label("最近搜索", tokens))
-            .child(focus_ring_visible(
-                BaseButton::new("recent-searches-clear")
-                    .accessibility_label("清空最近搜索")
-                    .px(rem_px(6.0))
-                    .py(rem_px(2.0))
-                    .rounded(rem_px(RADIUS_SM_PX))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .hover(|style| style.bg(tokens.hover))
-                    .text_size(rem_px(FONT_CAPTION_PX))
-                    .text_color(tokens.muted)
-                    .on_click(cx.listener(|this, _, _, cx| {
+            .child(
+                ghost_caption_button(
+                    "recent-searches-clear",
+                    "清空",
+                    "清空最近搜索",
+                    RADIUS_SM_PX,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
                         this.clear_recent_searches(cx);
-                    }))
-                    .child("清空"),
-                tokens.ring,
-            ));
+                    }),
+                )
+                .px(rem_px(6.0))
+                .py(rem_px(2.0)),
+            );
         let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
         for term in recent {
             let term_hash = app_core::stable_hash_hex(&term);
+            let term: SharedString = term.into();
             let term_apply = term.clone();
             let term_remove = term.clone();
             row = row.child(
@@ -142,11 +140,10 @@ pub(crate) fn render_search_suggestions(
             ONLINE_INSPIRATION_TAGS
         };
         let mut row = div().flex().flex_row().flex_wrap().gap(rem_px(6.0));
-        for tag in tags {
-            let tag_str = (*tag).to_string();
+        for (idx, &tag) in tags.iter().enumerate() {
             row = row.child(focus_ring_visible(
-                BaseButton::new(SharedString::from(format!("suggest-tag-{tag}")))
-                    .accessibility_label(*tag)
+                BaseButton::new(("suggest-tag", idx))
+                    .accessibility_label(tag)
                     .h(rem_px(26.0))
                     .px(rem_px(10.0))
                     .rounded(px(RADIUS_FULL_PX))
@@ -157,9 +154,9 @@ pub(crate) fn render_search_suggestions(
                     .text_size(rem_px(FONT_CAPTION_PX))
                     .text_color(tokens.text)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_search_suggestion(&tag_str, window, cx);
+                        this.apply_search_suggestion(tag, window, cx);
                     }))
-                    .child(*tag),
+                    .child(tag),
                 tokens.ring,
             ));
         }

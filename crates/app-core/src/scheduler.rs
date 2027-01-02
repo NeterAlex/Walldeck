@@ -53,7 +53,10 @@ impl RotationScheduler {
     }
 
     pub fn toggle_pause(&mut self) -> bool {
-        let now = Instant::now();
+        self.toggle_pause_at(Instant::now())
+    }
+
+    pub(crate) fn toggle_pause_at(&mut self, now: Instant) -> bool {
         self.paused = !self.paused;
         if self.paused {
             self.paused_remaining = Some(self.next_due.saturating_duration_since(now));
@@ -90,6 +93,31 @@ impl RotationScheduler {
     }
 }
 
+/// Counts non-blacklisted candidates in one pass and returns `(count, exclude_current)`.
+pub(crate) fn candidate_pool_info(
+    candidates: &[WallpaperItem],
+    blacklist: &HashSet<String>,
+    current_key: Option<&str>,
+) -> Option<(usize, bool)> {
+    let mut non_blacklisted = 0usize;
+    let mut non_current = 0usize;
+    for item in candidates {
+        if !blacklist.contains(&item.key) {
+            non_blacklisted += 1;
+            if current_key != Some(item.key.as_str()) {
+                non_current += 1;
+            }
+        }
+    }
+    if non_current > 0 {
+        Some((non_current, true))
+    } else if non_blacklisted > 0 {
+        Some((non_blacklisted, false))
+    } else {
+        None
+    }
+}
+
 /// Selects the next valid wallpaper, skipping blacklisted items and preferring
 /// a candidate different from `current_key`.
 pub fn pick_next_candidate<'a>(
@@ -98,24 +126,15 @@ pub fn pick_next_candidate<'a>(
     current_key: Option<&str>,
     cursor_seed: usize,
 ) -> Option<&'a WallpaperItem> {
-    let eligible: Vec<&WallpaperItem> = candidates
+    let (count, exclude_current) = candidate_pool_info(candidates, blacklist, current_key)?;
+    let target = cursor_seed % count;
+    candidates
         .iter()
-        .filter(|item| !blacklist.contains(&item.key))
-        .collect();
-    if eligible.is_empty() {
-        return None;
-    }
-    let non_current: Vec<&WallpaperItem> = eligible
-        .iter()
-        .copied()
-        .filter(|item| current_key != Some(item.key.as_str()))
-        .collect();
-    let pool = if non_current.is_empty() {
-        &eligible
-    } else {
-        &non_current
-    };
-    Some(pool[cursor_seed % pool.len()])
+        .filter(|item| {
+            !blacklist.contains(&item.key)
+                && (!exclude_current || current_key != Some(item.key.as_str()))
+        })
+        .nth(target)
 }
 
 #[cfg(test)]
