@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::animation::EffectTransition;
@@ -36,7 +37,7 @@ pub(super) enum ToastKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ToastUndo {
     Blacklist { key: String },
-    ClearBlacklist { keys: Vec<String> },
+    ClearBlacklist { keys: Rc<[String]> },
     RemoveFolder { path: PathBuf },
 }
 
@@ -44,9 +45,13 @@ pub(super) enum ToastUndo {
 pub(super) struct ToastItem {
     kind: ToastKind,
     text: SharedString,
-    seq: u64,
     autohide: bool,
     action: Option<ToastUndo>,
+    toast_id: SharedString,
+    close_id: SharedString,
+    action_id: SharedString,
+    enter_id: SharedString,
+    exit_id: SharedString,
 }
 
 fn toast_motion(scale: f32) -> ToastMotion {
@@ -89,6 +94,11 @@ impl MainWindow {
             Some(k) => SharedString::from(k.to_string()),
             None => SharedString::from(format!("auto-{seq}")),
         };
+        let toast_id = SharedString::from(format!("toast-{id}"));
+        let close_id = SharedString::from(format!("toast-close-{id}"));
+        let action_id = SharedString::from(format!("toast-action-{id}"));
+        let enter_id = SharedString::from(format!("toast-enter-{id}-{seq}"));
+        let exit_id = SharedString::from(format!("toast-exit-{id}-{seq}"));
         let autohide = !matches!(kind, ToastKind::Progress);
         let delay = if action.is_some() {
             TOAST_UNDO_AUTOHIDE_DELAY
@@ -104,9 +114,13 @@ impl MainWindow {
             ToastItem {
                 kind,
                 text: text.into(),
-                seq,
                 autohide,
                 action,
+                toast_id,
+                close_id,
+                action_id,
+                enter_id,
+                exit_id,
             },
             options,
             now,
@@ -221,7 +235,7 @@ impl MainWindow {
             let id_for_close = id.clone();
             let id_for_mid = id.clone();
             let close_btn = focus_ring_visible(
-                BaseButton::new(SharedString::from(format!("toast-close-{id}")))
+                BaseButton::new(item.close_id.clone())
                     .accessibility_label("关闭通知")
                     .tooltip(ui_tooltip("关闭通知"))
                     .flex_none()
@@ -274,7 +288,7 @@ impl MainWindow {
                     ToastUndo::RemoveFolder { .. } => "撤销移除目录",
                 };
                 card = card.child(focus_ring_visible(
-                    BaseButton::new(SharedString::from(format!("toast-action-{id}")))
+                    BaseButton::new(item.action_id.clone())
                         .accessibility_label(aria_label)
                         .flex_none()
                         .h(rem_px(24.0))
@@ -295,7 +309,7 @@ impl MainWindow {
                                     this.remove_blacklist_key(key, cx);
                                 }
                                 ToastUndo::ClearBlacklist { keys } => {
-                                    this.restore_blacklist_keys(keys.clone(), cx);
+                                    this.restore_blacklist_keys(keys, cx);
                                 }
                                 ToastUndo::RemoveFolder { path } => {
                                     this.undo_remove_local_folder(path.clone(), cx);
@@ -312,21 +326,15 @@ impl MainWindow {
                 EffectTransition::new(MOTION_TOAST_EXIT)
                     .fade(1.0, 0.0)
                     .slide_y(px(0.0), px(8.0 * scale))
-                    .apply(
-                        card,
-                        SharedString::from(format!("toast-exit-{id}-{}", item.seq)),
-                    )
+                    .apply(card, item.exit_id.clone())
             } else {
                 EffectTransition::new(MOTION_TOAST_ENTER)
                     .fade(0.15, 1.0)
                     .slide_y(px(8.0 * scale), px(0.0))
-                    .apply(
-                        card,
-                        SharedString::from(format!("toast-enter-{id}-{}", item.seq)),
-                    )
+                    .apply(card, item.enter_id.clone())
             };
 
-            let toast_el = Toast::new(SharedString::from(format!("toast-{id}")))
+            let toast_el = Toast::new(item.toast_id.clone())
                 .transition_status(status)
                 .aria_label(item.text.clone())
                 .w_full()

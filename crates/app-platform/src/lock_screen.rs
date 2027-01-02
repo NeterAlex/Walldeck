@@ -4,11 +4,12 @@
 //! so it never deadlocks the non-pumping `IDesktopWallpaper` STA thread and leaves zero
 //! idle threads or resident memory when unused.
 
+use std::marker::PhantomData;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_domain::LockScreenOutcome;
 use windows::Foundation::{
@@ -43,7 +44,9 @@ pub fn set_lock_screen_image(path: &Path) -> Result<LockScreenOutcome, PlatformE
         return Err(PlatformError::LockScreenPolicyBlocked);
     }
 
-    let _serial = LOCK_SCREEN_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = LOCK_SCREEN_SERIAL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let clean_path = absolute_clean_path(path)?;
 
     let disabled_spotlight = if is_lock_screen_spotlight_enabled() {
@@ -75,14 +78,15 @@ pub fn read_lock_screen_original_uri() -> Result<Option<String>, PlatformError> 
     })
 }
 
-struct MtaGuard;
+/// Thread-affine guard calling `RoUninitialize` on drop (`!Send + !Sync`).
+struct MtaGuard(PhantomData<*const ()>);
 
 impl MtaGuard {
     fn init() -> Result<Self, PlatformError> {
         // SAFETY: Initializes MTA WinRT on this dedicated short-lived worker thread.
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
             .map_err(|e| win32_err("RoInitialize(RO_INIT_MULTITHREADED)", e))?;
-        Ok(Self)
+        Ok(Self(PhantomData))
     }
 }
 
@@ -98,7 +102,7 @@ fn run_on_mta_thread<T: Send + 'static>(
 ) -> Result<T, PlatformError> {
     let (tx, rx) = mpsc::sync_channel(1);
     let _handle = thread::Builder::new()
-        .name("walldeck-lockscreen-mta".to_string())
+        .name("walldeck-lockscreen-mta".into())
         .spawn(move || {
             let res = (|| {
                 let _mta = MtaGuard::init()?;
@@ -118,9 +122,15 @@ fn run_on_mta_thread<T: Send + 'static>(
 
 fn wait_completion(
     rx: &mpsc::Receiver<()>,
+    deadline: Instant,
     on_timeout: impl FnOnce(),
 ) -> Result<(), PlatformError> {
-    match rx.recv_timeout(LOCK_SCREEN_TIMEOUT) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        on_timeout();
+        return Err(PlatformError::LockScreenTimeout);
+    }
+    match rx.recv_timeout(remaining) {
         Ok(()) => Ok(()),
         Err(RecvTimeoutError::Timeout) => {
             on_timeout();
@@ -132,6 +142,7 @@ fn wait_completion(
 
 fn await_winrt<T>(
     context: &'static str,
+    deadline: Instant,
     is_started: impl FnOnce() -> windows::core::Result<bool>,
     set_completed: impl FnOnce(mpsc::SyncSender<()>) -> windows::core::Result<()>,
     cancel: impl FnOnce(),
@@ -140,7 +151,7 @@ fn await_winrt<T>(
     if is_started().map_err(|e| win32_err(context, e))? {
         let (tx, rx) = mpsc::sync_channel::<()>(1);
         set_completed(tx).map_err(|e| win32_err(context, e))?;
-        wait_completion(&rx, cancel)?;
+        wait_completion(&rx, deadline, cancel)?;
     }
     get_results().map_err(|e| win32_err(context, e))
 }
@@ -148,9 +159,11 @@ fn await_winrt<T>(
 fn await_op<T: RuntimeType>(
     op: &IAsyncOperation<T>,
     context: &'static str,
+    deadline: Instant,
 ) -> Result<T, PlatformError> {
     await_winrt(
         context,
+        deadline,
         || op.Status().map(|s| s == AsyncStatus::Started),
         |tx| {
             op.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
@@ -165,9 +178,14 @@ fn await_op<T: RuntimeType>(
     )
 }
 
-fn await_action(action: &IAsyncAction, context: &'static str) -> Result<(), PlatformError> {
+fn await_action(
+    action: &IAsyncAction,
+    context: &'static str,
+    deadline: Instant,
+) -> Result<(), PlatformError> {
     await_winrt(
         context,
+        deadline,
         || action.Status().map(|s| s == AsyncStatus::Started),
         |tx| {
             action.SetCompleted(&AsyncActionCompletedHandler::new(move |_, _| {
@@ -183,12 +201,16 @@ fn await_action(action: &IAsyncAction, context: &'static str) -> Result<(), Plat
 }
 
 fn set_lock_screen_on_mta(path: &str) -> Result<(), PlatformError> {
+    let deadline = Instant::now() + LOCK_SCREEN_TIMEOUT;
     let hpath = HSTRING::from(path);
     let file_op = StorageFile::GetFileFromPathAsync(&hpath)
         .map_err(|e| win32_err("StorageFile::GetFileFromPathAsync", e))?;
-    let storage_file = await_op(&file_op, "StorageFile::GetFileFromPathAsync")?;
+    let storage_file = await_op(&file_op, "StorageFile::GetFileFromPathAsync", deadline)?;
+    if Instant::now() >= deadline {
+        return Err(PlatformError::LockScreenTimeout);
+    }
     let set_action = LockScreen::SetImageFileAsync(&storage_file)
         .map_err(|e| win32_err("LockScreen::SetImageFileAsync", e))?;
-    await_action(&set_action, "LockScreen::SetImageFileAsync")?;
+    await_action(&set_action, "LockScreen::SetImageFileAsync", deadline)?;
     Ok(())
 }

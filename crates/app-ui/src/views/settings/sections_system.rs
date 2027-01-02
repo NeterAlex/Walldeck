@@ -87,9 +87,12 @@ pub(super) fn append_storage(
         let orig_limit_bytes = original_limit_mb.saturating_mul(1024 * 1024).max(1);
         let l1_limit_bytes = DEFAULT_L1_LIMIT_BYTES.max(1);
 
-        let thumb_pct = (stats.thumb_bytes as f64 / thumb_limit_bytes as f64 * 100.0) as f32;
-        let orig_pct = (stats.original_bytes as f64 / orig_limit_bytes as f64 * 100.0) as f32;
-        let l1_pct = (l1_bytes as f64 / l1_limit_bytes as f64 * 100.0) as f32;
+        // Display percentages only need f32 precision.
+        #[allow(clippy::cast_possible_truncation)]
+        let usage_pct = |used: f64, limit: f64| (used / limit * 100.0) as f32;
+        let thumb_pct = usage_pct(stats.thumb_bytes as f64, thumb_limit_bytes as f64);
+        let orig_pct = usage_pct(stats.original_bytes as f64, orig_limit_bytes as f64);
+        let l1_pct = usage_pct(l1_bytes as f64, l1_limit_bytes as f64);
 
         let thumb_bytes = stats.thumb_bytes;
         let orig_bytes = stats.original_bytes;

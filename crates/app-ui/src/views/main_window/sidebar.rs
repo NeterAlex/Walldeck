@@ -400,15 +400,15 @@ impl MainWindow {
                     .text_color(tokens.text)
                     .tooltip(ui_tooltip("切换自动轮换"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let cfg = this.config_snapshot();
+                        let rotation_enabled = this.cached_config.rotation_enabled;
                         let paused = this.service.is_rotation_paused();
                         if paused {
                             this.notify_controller(AppCommand::TogglePause);
-                            if !cfg.rotation_enabled {
+                            if !rotation_enabled {
                                 this.set_rotation_enabled(true, cx);
                             }
                         } else {
-                            this.set_rotation_enabled(!cfg.rotation_enabled, cx);
+                            this.set_rotation_enabled(!rotation_enabled, cx);
                         }
                     }))
                     .child(

@@ -43,14 +43,14 @@ const MAX_THUMB_PATHS: usize = 512;
 const MAX_THUMB_FAILED: usize = 256;
 
 impl MainWindow {
-    pub(crate) fn config_snapshot(&self) -> AppConfig {
-        self.cached_config.clone()
+    pub(crate) fn config_snapshot(&self) -> Rc<AppConfig> {
+        Rc::clone(&self.cached_config)
     }
 
     pub(crate) fn refresh_cached_config(&mut self) {
         if let Some((rev, cfg)) = self.service.config_if_changed(self.cached_config_rev) {
             self.cached_config_rev = rev;
-            self.cached_config = cfg;
+            self.cached_config = Rc::new(cfg);
         }
     }
 
@@ -74,12 +74,12 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn paths_snapshot(&self) -> AppPaths {
-        self.service.paths()
+    pub(crate) fn paths_snapshot(&self) -> &AppPaths {
+        &self.cached_paths
     }
 
-    pub(crate) fn logs_dir(&self) -> PathBuf {
-        self.paths_snapshot().logs_dir
+    pub(crate) fn logs_dir(&self) -> &std::path::Path {
+        &self.cached_paths.logs_dir
     }
 
     pub(crate) fn monitors_snapshot(&self) -> Vec<MonitorInfo> {
@@ -133,10 +133,14 @@ impl MainWindow {
     }
 
     pub(crate) fn record_thumb_path(&mut self, key: String, path: PathBuf) {
-        let is_new = !self.thumb_paths.contains_key(&key);
-        self.thumb_paths.insert(key.clone(), path);
-        if is_new {
-            self.thumb_paths_order.push_back(key);
+        match self.thumb_paths.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut occupied) => {
+                occupied.insert(path);
+            }
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                self.thumb_paths_order.push_back(vacant.key().clone());
+                vacant.insert(path);
+            }
         }
         let max_attempts = self.thumb_paths_order.len();
         let mut attempts = 0;
@@ -188,10 +192,10 @@ impl MainWindow {
         self.pagination.get(&tab).is_some_and(|p| p.loading_more)
     }
 
-    pub(crate) fn load_more_error(&self, tab: NavTab) -> Option<&str> {
+    pub(crate) fn load_more_error(&self, tab: NavTab) -> Option<SharedString> {
         self.pagination
             .get(&tab)
-            .and_then(|p| p.load_more_error.as_deref())
+            .and_then(|p| p.load_more_error.clone())
     }
 
     pub(crate) fn bing_next_archive_ym(&self) -> Option<(i32, u32)> {
@@ -230,6 +234,10 @@ impl MainWindow {
 
     pub(crate) fn visible_items_rc(&mut self) -> Rc<Vec<DisplayWallpaper>> {
         self.refresh_gallery_flags();
+        self.visible_items_cached()
+    }
+
+    pub(crate) fn visible_items_cached(&mut self) -> Rc<Vec<DisplayWallpaper>> {
         let tab = self.active_tab;
         let query = self
             .search_terms
@@ -329,8 +337,11 @@ impl MainWindow {
                     key.clone()
                 };
                 let card_id = SharedString::from(format!("card-{id_key}"));
+                let focus_id = SharedString::from(format!("card-focus-{id_key}"));
                 let apply_id = SharedString::from(format!("apply-{id_key}"));
                 let menu_id = SharedString::from(format!("menu-{id_key}"));
+                let menu_popover_id = SharedString::from(format!("menu-popover-{id_key}"));
+                let menu_wrap_id = SharedString::from(format!("menu-wrap-{id_key}"));
                 let thumb_fade_id = SharedString::from(format!("thumb-fade-{id_key}"));
                 let thumb_failed_id = SharedString::from(format!("thumb-failed-{id_key}"));
                 let attr_id = SharedString::from(format!("attr-{id_key}"));
@@ -345,13 +356,21 @@ impl MainWindow {
                     let provider = provider_label(&item.provider_id);
                     format!("{author} · {provider}").into()
                 });
+                let source_url = crate::views::primitives::wallpaper_source_url(
+                    &item.page_url,
+                    item.author_url.as_deref(),
+                )
+                .map(|url| SharedString::from(url.to_string()));
                 DisplayWallpaper {
                     item: Rc::new(item),
                     key,
                     id_key,
                     card_id,
+                    focus_id,
                     apply_id,
                     menu_id,
+                    menu_popover_id,
+                    menu_wrap_id,
                     thumb_fade_id,
                     thumb_failed_id,
                     attr_id,
@@ -359,6 +378,7 @@ impl MainWindow {
                     dims,
                     badge,
                     attribution,
+                    source_url,
                 }
             })
             .collect()
@@ -413,7 +433,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> String {
         let prev = self.active_tab;
-        if prev != NavTab::Settings {
+        if prev != NavTab::Settings && self.pending_search_sync.is_none() {
             let cur = self.search_input.read(cx).value().to_string();
             self.search_terms.insert(prev, cur);
         }
@@ -834,7 +854,7 @@ impl MainWindow {
         }
         state.auto_load_queued = true;
         let queued_seq = self.tab_load_seq.get(&tab).copied().unwrap_or(0);
-        let entity = cx.entity().clone();
+        let entity = cx.entity();
         window.defer(cx, move |_, cx| {
             entity.update(cx, |view, cx| {
                 let p = view.pagination.entry(tab).or_default();

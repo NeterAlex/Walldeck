@@ -43,6 +43,18 @@ pub struct AppState {
     pub history_cursor: Option<usize>,
 }
 
+fn retain_excluding_term(items: &mut Vec<String>, trimmed: &str) {
+    let mut lower_cache: Option<String> = None;
+    items.retain(|existing| {
+        if existing.is_ascii() && trimmed.is_ascii() {
+            !existing.eq_ignore_ascii_case(trimmed)
+        } else {
+            let target = lower_cache.get_or_insert_with(|| trimmed.to_lowercase());
+            existing.to_lowercase() != *target
+        }
+    });
+}
+
 impl AppState {
     pub fn sanitize(&mut self) {
         self.history.truncate(super::MAX_HISTORY_LEN);
@@ -57,17 +69,17 @@ impl AppState {
         if trimmed.is_empty() {
             return;
         }
-        let lower = trimmed.to_lowercase();
-        self.recent_searches
-            .retain(|existing| existing.to_lowercase() != lower);
+        retain_excluding_term(&mut self.recent_searches, trimmed);
         self.recent_searches.insert(0, trimmed.to_string());
         self.recent_searches.truncate(super::MAX_RECENT_SEARCHES);
     }
 
     pub fn remove_recent_search(&mut self, query: &str) {
-        let lower = query.trim().to_lowercase();
-        self.recent_searches
-            .retain(|existing| existing.to_lowercase() != lower);
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        retain_excluding_term(&mut self.recent_searches, trimmed);
     }
 
     pub fn clear_recent_searches(&mut self) {
@@ -321,8 +333,8 @@ mod tests {
         assert!(!state.can_step_prev());
         assert!(state.step_next().is_none());
 
-        state.record_applied(b.clone(), PathBuf::from("b.jpg"), "all", 30);
-        state.record_applied(a.clone(), PathBuf::from("a.jpg"), "all", 40);
+        state.record_applied(b, PathBuf::from("b.jpg"), "all", 30);
+        state.record_applied(a, PathBuf::from("a.jpg"), "all", 40);
         // Non-consecutive duplicate A -> B -> A must remain 3 entries.
         assert_eq!(state.history.len(), 3);
         assert_eq!(state.prev_history_index(), Some(1));

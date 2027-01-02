@@ -115,15 +115,17 @@ impl L1ImageCache {
             && (self.total_bytes > self.max_bytes || self.items.len() > self.max_entries)
         {
             // Drop oldest negative-cached errors first so transient failures never crowd out valid images.
-            let err_idx = (self.error_count > 0).then(|| {
+            let err_idx = if self.error_count > 0 {
                 self.items
                     .iter()
                     .enumerate()
                     .skip(1)
                     .rev()
                     .find_map(|(idx, entry)| entry.is_error.then_some(idx))
-            });
-            let evicted = match err_idx.flatten() {
+            } else {
+                None
+            };
+            let evicted = match err_idx {
                 Some(idx) => self.items.remove(idx),
                 None => self.items.pop_back(),
             };
@@ -145,8 +147,8 @@ fn render_image_bytes(image: &RenderImage) -> usize {
     let mut total = 0usize;
     for frame in 0..image.frame_count() {
         let sz = image.size(frame);
-        let w = sz.width.0.max(0) as usize;
-        let h = sz.height.0.max(0) as usize;
+        let w = usize::try_from(sz.width.0.max(0)).unwrap_or(0);
+        let h = usize::try_from(sz.height.0.max(0)).unwrap_or(0);
         total = total.saturating_add(w.saturating_mul(h).saturating_mul(4));
     }
     total

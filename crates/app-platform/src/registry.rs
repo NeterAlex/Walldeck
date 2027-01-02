@@ -36,12 +36,6 @@ fn reg_err(context: &'static str, status: WIN32_ERROR) -> PlatformError {
     }
 }
 
-#[cfg(test)]
-fn format_autostart_command(exe_path: &Path) -> String {
-    let clean = strip_extended_prefix(exe_path);
-    format!("\"{clean}\"")
-}
-
 fn validate_autostart_exe(exe_path: &Path) -> Result<String, PlatformError> {
     if !exe_path.is_absolute() {
         return Err(PlatformError::Win32 {
@@ -74,19 +68,27 @@ impl Drop for HkeyGuard {
     }
 }
 
+fn open_reg_key_status(
+    root: HKEY,
+    subkey: PCWSTR,
+    access: REG_SAM_FLAGS,
+) -> Result<HkeyGuard, WIN32_ERROR> {
+    let mut hkey = HKEY::default();
+    // SAFETY: `subkey` is a static NUL-terminated wide literal and `&mut hkey` is valid for the output handle.
+    let status = unsafe { RegOpenKeyExW(root, subkey, Some(0), access, &mut hkey) };
+    if status.is_err() {
+        return Err(status);
+    }
+    Ok(HkeyGuard(hkey))
+}
+
 fn open_reg_key(
     root: HKEY,
     subkey: PCWSTR,
     access: REG_SAM_FLAGS,
     context: &'static str,
 ) -> Result<HkeyGuard, PlatformError> {
-    let mut hkey = HKEY::default();
-    // SAFETY: `subkey` is a static NUL-terminated wide literal and `&mut hkey` is valid for the output handle.
-    let status = unsafe { RegOpenKeyExW(root, subkey, Some(0), access, &mut hkey) };
-    if status.is_err() {
-        return Err(reg_err(context, status));
-    }
-    Ok(HkeyGuard(hkey))
+    open_reg_key_status(root, subkey, access).map_err(|status| reg_err(context, status))
 }
 
 fn set_reg_value(
@@ -146,9 +148,11 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
 }
 
 fn read_reg_dword_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name: PCWSTR) -> Option<u32> {
+    const DWORD_SIZE: u32 = 4;
+    const { assert!(size_of::<u32>() == DWORD_SIZE as usize) };
     let subkey_ptr = subkey.unwrap_or(PCWSTR::null());
     let mut data: u32 = 0;
-    let mut size: u32 = size_of::<u32>() as u32;
+    let mut size: u32 = DWORD_SIZE;
     let mut kind = REG_VALUE_TYPE::default();
     // SAFETY: Wide pointers are static NUL-terminated literals or null, and `data` matches `size` bytes.
     let status = unsafe {
@@ -158,11 +162,11 @@ fn read_reg_dword_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name: PCWST
             value_name,
             RRF_RT_REG_DWORD,
             Some(&mut kind),
-            Some((&mut data as *mut u32).cast::<c_void>()),
+            Some(std::ptr::from_mut(&mut data).cast::<c_void>()),
             Some(&mut size),
         )
     };
-    (status.is_ok() && kind == REG_DWORD && size == size_of::<u32>() as u32).then_some(data)
+    (status.is_ok() && kind == REG_DWORD && size == DWORD_SIZE).then_some(data)
 }
 
 fn read_reg_dword(root: HKEY, subkey: PCWSTR, value_name: PCWSTR) -> Option<u32> {
@@ -185,7 +189,7 @@ fn read_reg_non_empty_sz_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name
     let subkey_ptr = subkey.unwrap_or(PCWSTR::null());
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
     let mut stack_buf = [0u16; 260];
-    let mut capacity = std::mem::size_of_val(&stack_buf) as u32;
+    let mut capacity = u32::try_from(std::mem::size_of_val(&stack_buf)).unwrap_or(u32::MAX);
     // SAFETY: Wide pointers are static NUL-terminated literals or null, and `stack_buf` provides `capacity` writable bytes.
     let status = unsafe {
         RegGetValueW(
@@ -204,24 +208,43 @@ fn read_reg_non_empty_sz_from_key(root: HKEY, subkey: Option<PCWSTR>, value_name
     if status != ERROR_MORE_DATA || capacity == 0 {
         return false;
     }
-    let mut buf = vec![0u16; (capacity as usize).div_ceil(size_of::<u16>())];
-    let mut vec_cap = (buf.len() * size_of::<u16>()) as u32;
-    // SAFETY: `buf` provides at least `vec_cap` writable bytes for `RegGetValueW`.
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            subkey_ptr,
-            value_name,
-            flags,
-            None,
-            Some(buf.as_mut_ptr().cast::<c_void>()),
-            Some(&mut vec_cap),
-        )
-    };
-    if status.is_err() {
-        return false;
+
+    const MAX_REG_SZ_BYTES: u32 = 1024 * 1024;
+    let mut required_bytes = capacity;
+    for _ in 0..3 {
+        if required_bytes > MAX_REG_SZ_BYTES {
+            return false;
+        }
+        let len_u16 = (required_bytes as usize).div_ceil(size_of::<u16>());
+        let Some(byte_len) = len_u16
+            .checked_mul(size_of::<u16>())
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            return false;
+        };
+        let mut buf = vec![0u16; len_u16];
+        let mut vec_cap = byte_len;
+        // SAFETY: `buf` provides exactly `vec_cap` writable bytes for `RegGetValueW`.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                subkey_ptr,
+                value_name,
+                flags,
+                None,
+                Some(buf.as_mut_ptr().cast::<c_void>()),
+                Some(&mut vec_cap),
+            )
+        };
+        if status.is_ok() {
+            return slice_has_non_whitespace(&buf, vec_cap as usize);
+        }
+        if status != ERROR_MORE_DATA || vec_cap == 0 {
+            return false;
+        }
+        required_bytes = vec_cap;
     }
-    slice_has_non_whitespace(&buf, vec_cap as usize)
+    false
 }
 
 fn read_reg_non_empty_sz(root: HKEY, subkey: PCWSTR, value_name: PCWSTR) -> bool {
@@ -234,13 +257,17 @@ pub fn is_lock_screen_policy_blocked() -> bool {
     [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
         .into_iter()
         .any(|hive| {
-            let Ok(guard) = open_reg_key(
-                hive,
-                LOCK_POLICY_KEY_PATH,
-                KEY_QUERY_VALUE,
-                "RegOpenKeyExW(Personalization policy)",
-            ) else {
-                return false;
+            let guard = match open_reg_key_status(hive, LOCK_POLICY_KEY_PATH, KEY_QUERY_VALUE) {
+                Ok(guard) => guard,
+                Err(status) => {
+                    if status != ERROR_FILE_NOT_FOUND {
+                        tracing::debug!(
+                            error = %status.to_hresult().message(),
+                            "failed to open Personalization policy key"
+                        );
+                    }
+                    return false;
+                }
             };
             read_reg_dword_from_key(guard.0, None, NO_CHANGING_LOCK_SCREEN_VALUE) == Some(1)
                 || read_reg_non_empty_sz_from_key(guard.0, None, LOCK_SCREEN_POLICY_IMAGE_VALUE)
@@ -275,9 +302,7 @@ pub(crate) fn set_lock_screen_spotlight(enabled: bool) -> Result<(), PlatformErr
 }
 
 fn read_apps_use_light_theme_from_key(hkey: HKEY) -> bool {
-    read_reg_dword_from_key(hkey, None, APPS_USE_LIGHT_THEME_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(true)
+    read_reg_dword_from_key(hkey, None, APPS_USE_LIGHT_THEME_VALUE).is_none_or(|v| v != 0)
 }
 
 /// Reads Windows `AppsUseLightTheme` (`true` = light mode, `false` = dark mode).
@@ -288,8 +313,7 @@ pub fn read_apps_use_light_theme() -> bool {
         PERSONALIZE_KEY_PATH,
         APPS_USE_LIGHT_THEME_VALUE,
     )
-    .map(|v| v != 0)
-    .unwrap_or(true)
+    .is_none_or(|v| v != 0)
 }
 
 /// Watches `AppsUseLightTheme` changes with zero polling via `RegNotifyChangeKeyValue`.
@@ -304,7 +328,9 @@ impl Drop for ThemeWatcherGuard {
         unsafe {
             let _ = SetEvent(self.stop_event.0);
         }
-        if let Some(handle) = self.thread.take() {
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
         // `self.stop_event` drops automatically strictly after the thread joins.
@@ -319,10 +345,11 @@ pub fn spawn_theme_watcher(
         unsafe { CreateEventW(None, true, false, None) }
             .map_err(|err| win32_err("CreateEventW(theme stop)", err))?,
     );
-    let stop_raw = stop_guard.0.0 as isize;
+    let stop_raw = stop_guard.0.0.addr();
+    let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), PlatformError>>(1);
 
     let thread = thread::Builder::new()
-        .name("walldeck-theme-watch".to_string())
+        .name("walldeck-theme-watch".into())
         .spawn(move || {
             // Create `reg_event` BEFORE `_key_guard` so `_key_guard` closes HKEY
             // strictly before `reg_event` is closed on drop.
@@ -330,7 +357,7 @@ pub fn spawn_theme_watcher(
             let reg_event = match unsafe { CreateEventW(None, false, false, None) } {
                 Ok(h) => HandleGuard(h),
                 Err(err) => {
-                    tracing::warn!(error = %err, "failed to create theme watcher event");
+                    let _ = init_tx.send(Err(win32_err("CreateEventW(theme reg)", err)));
                     return;
                 }
             };
@@ -343,15 +370,15 @@ pub fn spawn_theme_watcher(
             ) {
                 Ok(guard) => guard,
                 Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        "failed to open Personalize key for theme watching"
-                    );
+                    let _ = init_tx.send(Err(err));
                     return;
                 }
             };
+            if init_tx.send(Ok(())).is_err() {
+                return;
+            }
             let hkey = _key_guard.0;
-            let stop_h = HANDLE(stop_raw as *mut _);
+            let stop_h = HANDLE(std::ptr::without_provenance_mut(stop_raw));
             let mut last: Option<bool> = None;
 
             loop {
@@ -398,6 +425,7 @@ pub fn spawn_theme_watcher(
                 } else {
                     tracing::warn!(
                         wait = wait.0,
+                        error = ?std::io::Error::last_os_error(),
                         "WaitForMultipleObjects failed in theme watcher; stopping"
                     );
                     break;
@@ -405,10 +433,20 @@ pub fn spawn_theme_watcher(
             }
         })?;
 
-    Ok(ThemeWatcherGuard {
-        stop_event: stop_guard,
-        thread: Some(thread),
-    })
+    match init_rx.recv() {
+        Ok(Ok(())) => Ok(ThemeWatcherGuard {
+            stop_event: stop_guard,
+            thread: Some(thread),
+        }),
+        Ok(Err(err)) => {
+            let _ = thread.join();
+            Err(err)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(PlatformError::WorkerStopped)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -419,12 +457,12 @@ mod tests {
     fn quotes_executable_path_with_spaces_and_strips_verbatim_prefix() {
         let p = Path::new(r"C:\Program Files\Walldeck\walldeck.exe");
         assert_eq!(
-            format_autostart_command(p),
+            validate_autostart_exe(p).unwrap(),
             "\"C:\\Program Files\\Walldeck\\walldeck.exe\""
         );
         let verbatim = Path::new(r"\\?\C:\Program Files\Walldeck\walldeck.exe");
         assert_eq!(
-            format_autostart_command(verbatim),
+            validate_autostart_exe(verbatim).unwrap(),
             "\"C:\\Program Files\\Walldeck\\walldeck.exe\""
         );
         assert!(validate_autostart_exe(Path::new(r"relative\walldeck.exe")).is_err());

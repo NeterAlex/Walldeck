@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use app_core::CacheStats;
 use app_domain::AppConfig;
@@ -174,10 +174,10 @@ impl MainWindow {
 
     pub(crate) fn toggle_wallhaven_purity_bit(&mut self, index: usize, cx: &mut Context<Self>) {
         let cfg = self.config_snapshot();
-        if cfg.wallhaven_api_key.is_empty() || index >= 3 {
+        if cfg.wallhaven_api_key.trim().is_empty() || index >= 3 {
             return;
         }
-        let mut bytes = cfg.wallhaven_purity.into_bytes();
+        let mut bytes = cfg.wallhaven_purity.as_bytes().to_vec();
         if bytes.len() != 3 {
             bytes = b"100".to_vec();
         }
@@ -228,16 +228,18 @@ impl MainWindow {
                 ToastKind::Success,
                 format!("已清空黑名单（{count} 项）"),
                 Some("blacklist"),
-                Some(super::toast::ToastUndo::ClearBlacklist { keys: removed }),
+                Some(super::toast::ToastUndo::ClearBlacklist {
+                    keys: removed.into(),
+                }),
                 cx,
             );
         }
         cx.notify();
     }
 
-    pub(crate) fn restore_blacklist_keys(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+    pub(crate) fn restore_blacklist_keys(&mut self, keys: &[String], cx: &mut Context<Self>) {
         let count = keys.len();
-        if let Err(error) = self.service.restore_blacklist(keys) {
+        if let Err(error) = self.service.restore_blacklist(keys.to_vec()) {
             self.set_banner(BannerKind::Error, error.user_message(), false);
         } else {
             self.push_toast(
@@ -367,7 +369,7 @@ impl MainWindow {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(()) => {
-                        view.invalidate_tab_pages(NavTab::Local);
+                        view.finish_local_folder_change(cx);
                         view.clear_banner();
                         view.push_toast(
                             ToastKind::Success,
@@ -393,6 +395,15 @@ impl MainWindow {
         .detach();
     }
 
+    fn finish_local_folder_change(&mut self, cx: &mut Context<Self>) {
+        self.refresh_cached_config();
+        self.notify_controller(AppCommand::ConfigChanged);
+        self.invalidate_tab_pages(NavTab::Local);
+        if self.active_tab == NavTab::Local {
+            self.load_tab(NavTab::Local, 1, false, cx);
+        }
+    }
+
     fn update_local_folders(
         &mut self,
         mutate: impl FnOnce(&mut Vec<PathBuf>),
@@ -406,23 +417,24 @@ impl MainWindow {
             cx.notify();
             return false;
         }
-        self.refresh_cached_config();
-        self.invalidate_tab_pages(NavTab::Local);
         true
     }
 
-    pub(crate) fn remove_local_folder(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn remove_local_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
         if !self.update_local_folders(|folders| folders.retain(|folder| folder != path), cx) {
             return;
         }
-        if self.tab_filters.local_folder.as_ref() == Some(path) {
+        if self.tab_filters.local_folder.as_deref() == Some(path) {
             self.tab_filters.local_folder = None;
         }
+        self.finish_local_folder_change(cx);
         self.push_toast_with_action(
             ToastKind::Info,
             format!("已移除本地目录：{}", path.display()),
             Some("local-folder"),
-            Some(super::toast::ToastUndo::RemoveFolder { path: path.clone() }),
+            Some(super::toast::ToastUndo::RemoveFolder {
+                path: path.to_path_buf(),
+            }),
             cx,
         );
         cx.notify();
@@ -439,6 +451,7 @@ impl MainWindow {
         ) {
             return;
         }
+        self.finish_local_folder_change(cx);
         self.push_toast(
             ToastKind::Success,
             format!("已恢复本地目录：{}", path.display()),
@@ -604,12 +617,7 @@ impl MainWindow {
             let _ = this.update(cx, |view, cx| {
                 view.cache_clearing = false;
                 view.clear_thumb_caches();
-                view.l1_cache.update(cx, |c, cx| {
-                    let _ = c.clear_all(None, cx);
-                });
-                view.preview_cache.update(cx, |c, cx| {
-                    let _ = c.clear_all(None, cx);
-                });
+                view.pending_gpu_cache_clear = true;
                 view.cache_stats = stats;
                 let freed = thumbs_rep.freed_bytes.saturating_add(orig_rep.freed_bytes);
                 view.push_toast(
@@ -631,7 +639,7 @@ impl MainWindow {
 
     pub(crate) fn notify_controller(&self, cmd: AppCommand) {
         if let Some(tx) = &self.command_tx {
-            tx.send(cmd);
+            let _ = tx.send(cmd);
         }
     }
 

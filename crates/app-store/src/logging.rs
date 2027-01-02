@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::Level;
 use tracing_subscriber::fmt::MakeWriter;
@@ -93,7 +93,7 @@ impl RotatingInner {
 
     fn reopen_append(&mut self, active: &Path) {
         if let Ok(file) = OpenOptions::new().create(true).append(true).open(active) {
-            self.current_len = file.metadata().map(|m| m.len()).unwrap_or(self.current_len);
+            self.current_len = file.metadata().map_or(self.current_len, |m| m.len());
             self.file = Some(file);
         }
     }
@@ -101,7 +101,7 @@ impl RotatingInner {
 
 impl Write for SizeRotatingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let incoming = buf.len() as u64;
         if guard.current_len > 0
             && guard.current_len.saturating_add(incoming) > guard.max_bytes
@@ -126,7 +126,7 @@ impl Write for SizeRotatingWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(file) = guard.file.as_mut() {
             file.flush()?;
         }
@@ -145,7 +145,7 @@ impl<'a> MakeWriter<'a> for SizeRotatingWriter {
 /// Initializes process-wide tracing to a size- and count-capped rolling log file.
 /// Safe to call multiple times concurrently; retries if a previous attempt failed.
 pub fn init_logging(logs_dir: &Path) -> Result<(), StoreError> {
-    let mut initialized = LOGGER_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut initialized = LOGGER_INIT.lock().unwrap_or_else(PoisonError::into_inner);
     if *initialized {
         return Ok(());
     }
@@ -184,38 +184,40 @@ mod tests {
 
     #[test]
     fn size_rotating_writer_caps_file_count_and_size() {
-        let dir = crate::atomic::unique_temp_path("log");
-        let mut writer = SizeRotatingWriter::new(dir.clone(), 1024, 3).unwrap();
+        let dir = crate::atomic::TestDir::new("log");
+        let mut writer = SizeRotatingWriter::new(dir.0.clone(), 1024, 3).unwrap();
         let chunk = vec![b'A'; 400];
         for _ in 0..20 {
             writer.write_all(&chunk).unwrap();
         }
         writer.flush().unwrap();
 
-        let files: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(Result::ok).collect();
+        let files: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
         assert!(files.len() <= 3, "expected <= 3 files, got {}", files.len());
         for entry in files {
             let len = entry.metadata().unwrap().len();
             assert!(len <= 1024, "log file exceeded cap: {len}");
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn init_logging_failure_does_not_latch_and_missing_handle_errors() {
-        let file_not_dir = crate::atomic::unique_temp_path("log_file");
+        let dir = crate::atomic::TestDir::new("log_file");
+        let file_not_dir = dir.0.join("not_a_dir");
         fs::write(&file_not_dir, b"not a directory").unwrap();
 
         assert!(init_logging(&file_not_dir).is_err());
         assert!(
-            !*LOGGER_INIT.lock().unwrap_or_else(|e| e.into_inner()),
+            !*LOGGER_INIT.lock().unwrap_or_else(PoisonError::into_inner),
             "failed init_logging must not latch initialized=true"
         );
 
         let mut writer = SizeRotatingWriter {
             inner: Arc::new(Mutex::new(RotatingInner {
-                dir: file_not_dir.clone(),
+                dir: file_not_dir,
                 max_bytes: 1024,
                 max_files: 3,
                 file: None,
@@ -223,7 +225,5 @@ mod tests {
             })),
         };
         assert!(writer.write_all(b"dropped").is_err());
-
-        let _ = fs::remove_file(&file_not_dir);
     }
 }

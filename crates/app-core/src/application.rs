@@ -291,6 +291,7 @@ pub struct SidebarSummary {
     pub rotation_paused: bool,
 }
 
+#[must_use = "releasing the lock-screen guard immediately allows concurrent updates"]
 pub struct LockScreenBusyGuard(Arc<AtomicBool>);
 
 impl Drop for LockScreenBusyGuard {
@@ -308,7 +309,8 @@ struct ServiceState {
 
 pub struct ApplicationService {
     state: Mutex<ServiceState>,
-    persistence: Mutex<()>,
+    config_persistence: Mutex<()>,
+    state_persistence: Mutex<()>,
     lock_screen_mu: Mutex<()>,
     lock_screen_busy: Arc<AtomicBool>,
     rotation_mu: Mutex<()>,
@@ -431,7 +433,8 @@ impl ApplicationService {
                 config_rev: 1,
                 scheduler_rev: 1,
             }),
-            persistence: Mutex::new(()),
+            config_persistence: Mutex::new(()),
+            state_persistence: Mutex::new(()),
             lock_screen_mu: Mutex::new(()),
             lock_screen_busy: Arc::new(AtomicBool::new(false)),
             rotation_mu: Mutex::new(()),
@@ -645,7 +648,7 @@ impl ApplicationService {
         update: impl FnOnce(&mut AppConfig),
         reschedule: bool,
     ) -> Result<AppConfig, AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        let _persistence = lock_unpoisoned(&self.config_persistence);
         let mut candidate = lock_unpoisoned(&self.state).snapshot.config.clone();
         update(&mut candidate);
         candidate.sanitize();
@@ -694,7 +697,7 @@ impl ApplicationService {
         update: impl FnOnce(&mut AppState) -> R,
         after_commit: impl FnOnce(&mut ServiceState),
     ) -> Result<R, AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        let _persistence = lock_unpoisoned(&self.state_persistence);
         let mut candidate = lock_unpoisoned(&self.state).snapshot.state.clone();
         let result = update(&mut candidate);
         if should_persist(&result) {
@@ -707,6 +710,31 @@ impl ApplicationService {
             after_commit(&mut guard);
         }
         Ok(result)
+    }
+
+    fn mutate_state_if(
+        &self,
+        bump_rev: bool,
+        should_skip: impl FnOnce(&AppState) -> bool,
+        update: impl FnOnce(&mut AppState) -> bool,
+    ) -> Result<(), AppError> {
+        let _persistence = lock_unpoisoned(&self.state_persistence);
+        let mut candidate = {
+            let guard = lock_unpoisoned(&self.state);
+            if should_skip(&guard.snapshot.state) {
+                return Ok(());
+            }
+            guard.snapshot.state.clone()
+        };
+        if update(&mut candidate) {
+            self.state_repository.save(&candidate)?;
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.snapshot.state = candidate;
+            if bump_rev {
+                guard.state_rev = guard.state_rev.wrapping_add(1);
+            }
+        }
+        Ok(())
     }
 
     pub fn toggle_pause(&self) -> bool {
@@ -739,42 +767,41 @@ impl ApplicationService {
 
     pub fn blacklist_key(&self, key: impl Into<String>) -> Result<(), AppError> {
         let key = key.into();
-        self.mutate_state_with(
-            true,
-            |changed| *changed,
-            |state| {
-                let prev_favs = state.favorites.len();
-                let had_key = state.blacklist.contains(&key);
-                state.blacklist_key(key);
-                !had_key || state.favorites.len() != prev_favs
-            },
-            |_| {},
-        )?;
+        let _persistence = lock_unpoisoned(&self.state_persistence);
+        let mut candidate = {
+            let guard = lock_unpoisoned(&self.state);
+            let s = &guard.snapshot.state;
+            if s.blacklist.contains(&key) && !s.favorites.iter().any(|fav| fav.key == key) {
+                return Ok(());
+            }
+            s.clone()
+        };
+        candidate.blacklist_key(key);
+        self.state_repository.save(&candidate)?;
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.snapshot.state = candidate;
+        guard.state_rev = guard.state_rev.wrapping_add(1);
         Ok(())
     }
 
     pub fn remove_blacklist(&self, key: &str) -> Result<(), AppError> {
-        self.mutate_state_with(
+        self.mutate_state_if(
             true,
-            |changed| *changed,
+            |s| !s.blacklist.contains(key),
             |state| state.blacklist.remove(key),
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     pub fn clear_blacklist(&self) -> Result<(), AppError> {
-        self.mutate_state_with(
+        self.mutate_state_if(
             true,
-            |changed| *changed,
+            |s| s.blacklist.is_empty(),
             |state| {
                 let changed = !state.blacklist.is_empty();
                 state.clear_blacklist();
                 changed
             },
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     /// Atomically restores previously cleared blacklist keys without overriding current favorites.
@@ -809,31 +836,30 @@ impl ApplicationService {
     }
 
     pub fn remove_recent_search(&self, query: &str) -> Result<(), AppError> {
-        self.mutate_state_with(
+        if query.trim().is_empty() {
+            return Ok(());
+        }
+        self.mutate_state_if(
             false,
-            |changed| *changed,
+            |s| s.recent_searches.is_empty(),
             |state| {
                 let prev_len = state.recent_searches.len();
                 state.remove_recent_search(query);
                 state.recent_searches.len() != prev_len
             },
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     pub fn clear_recent_searches(&self) -> Result<(), AppError> {
-        self.mutate_state_with(
+        self.mutate_state_if(
             false,
-            |changed| *changed,
+            |s| s.recent_searches.is_empty(),
             |state| {
                 let changed = !state.recent_searches.is_empty();
                 state.clear_recent_searches();
                 changed
             },
-            |_| {},
-        )?;
-        Ok(())
+        )
     }
 
     pub fn record_applied(
@@ -1020,7 +1046,7 @@ impl ApplicationService {
         mode: app_domain::ProxyMode,
         custom_url: Option<String>,
     ) -> Result<AppConfig, AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        let _persistence = lock_unpoisoned(&self.config_persistence);
         let mut candidate = lock_unpoisoned(&self.state).snapshot.config.clone();
         candidate.proxy_mode = mode;
         if let Some(url) = custom_url {
@@ -1041,8 +1067,11 @@ impl ApplicationService {
     }
 
     pub fn reload_proxy(&self) -> Result<(), AppError> {
-        let config = self.config();
-        let proxy = ProxyConfig::from_store(config.proxy_mode, &config.custom_proxy_url);
+        let proxy = {
+            let guard = lock_unpoisoned(&self.state);
+            let cfg = &guard.snapshot.config;
+            ProxyConfig::from_store(cfg.proxy_mode, &cfg.custom_proxy_url)
+        };
         self.feeds.reload_proxy(&proxy)?;
         self.clear_feed_caches();
         Ok(())
@@ -1078,7 +1107,9 @@ impl ApplicationService {
     }
 
     pub fn save_all(&self) -> Result<(), AppError> {
-        let _persistence = lock_unpoisoned(&self.persistence);
+        // Always lock in canonical order: config_persistence -> state_persistence.
+        let _config_persistence = lock_unpoisoned(&self.config_persistence);
+        let _state_persistence = lock_unpoisoned(&self.state_persistence);
         let (config, state) = {
             let guard = lock_unpoisoned(&self.state);
             (guard.snapshot.config.clone(), guard.snapshot.state.clone())
@@ -1114,7 +1145,7 @@ impl ApplicationService {
             .iter()
             .find(|monitor| monitor.is_primary)
             .or(snap.monitors.first());
-        let mut query = primary.map(FeedQuery::for_monitor).unwrap_or_default();
+        let mut query = primary.map_or_else(FeedQuery::default, FeedQuery::for_monitor);
         query.sorting = cfg.wallhaven_sorting;
         query.konachan_sorting = cfg.konachan_sorting;
         query.purity = cfg.wallhaven_purity.clone();
@@ -1181,15 +1212,7 @@ impl ApplicationService {
             return Err(AppError::FullscreenBusy);
         }
 
-        let feed_source = match request.source {
-            RotationSource::Bing => Some(FeedSource::Bing),
-            RotationSource::Wallhaven => Some(FeedSource::Wallhaven),
-            RotationSource::Pexels => Some(FeedSource::Pexels),
-            RotationSource::Unsplash => Some(FeedSource::Unsplash),
-            RotationSource::Konachan => Some(FeedSource::Konachan),
-            RotationSource::Local => Some(FeedSource::Local),
-            RotationSource::Favorites => None,
-        };
+        let feed_source = request.source.feed_source();
         let candidates = match feed_source {
             Some(source) => self.fetch(source, &request.query)?.items,
             None => request.favorites,
@@ -1223,7 +1246,7 @@ impl ApplicationService {
         let path = self.ensure_original(&picked, request.original_limit, &protected)?;
         self.apply_wallpaper(WallpaperTarget::All, &path, request.fit)?;
         self.on_wallpaper_applied(&picked);
-        let mut entry = picked.to_entry();
+        let mut entry = picked.into_entry();
         entry.local_path = Some(path.clone());
         self.record_applied(
             entry.clone(),
@@ -1440,13 +1463,21 @@ mod tests {
         }
     }
 
-    fn temp_fixture(label: &str) -> (PathBuf, AppPaths, PathBuf) {
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_fixture(label: &str) -> (TestDir, AppPaths, PathBuf) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("walldeck_app_svc_{label}_{nanos}"));
-        let paths = AppPaths::from_roots(root.join("roaming"), root.join("local"));
+        let root = TestDir(std::env::temp_dir().join(format!("walldeck_app_svc_{label}_{nanos}")));
+        let paths = AppPaths::from_roots(root.0.join("roaming"), root.0.join("local"));
         paths.ensure_dirs().unwrap();
         let img = paths.wallpapers_dir.join("sample.jpg");
         std::fs::write(&img, b"img").unwrap();
@@ -1523,7 +1554,7 @@ mod tests {
             &paths,
             config,
             state,
-            vec![sample_item("pexels", "p1", img.clone())],
+            vec![sample_item("pexels", "p1", img)],
         );
 
         let applied = service.rotate_once(Some(ThemeTone::Dark), false).unwrap();
@@ -1547,7 +1578,7 @@ mod tests {
         assert!(feeds.calls.lock().unwrap().is_empty());
         assert_eq!(service.snapshot().rotation_cursor, 1);
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1589,7 +1620,7 @@ mod tests {
             Err(AppError::EmptyFeed)
         ));
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1623,7 +1654,7 @@ mod tests {
             app_domain::ProxyMode::Direct
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1634,7 +1665,7 @@ mod tests {
         let entry_old = sample_item("bing", "old", missing_img.clone()).to_entry();
         let entry_new = sample_item("bing", "new", img.clone()).to_entry();
         state.record_applied(entry_old, missing_img.clone(), "全部屏幕", 100);
-        state.record_applied(entry_new, img.clone(), "全部屏幕", 200);
+        state.record_applied(entry_new, img, "全部屏幕", 200);
         let (service, _cfg_repo, state_repo, platform, _feeds) =
             build_service(&paths, AppConfig::default(), state, Vec::new());
 
@@ -1660,7 +1691,7 @@ mod tests {
         assert_eq!(service.snapshot().state.history_cursor, Some(1));
         assert_eq!(*state_repo.saves.lock().unwrap(), 1);
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1673,7 +1704,7 @@ mod tests {
             Vec::new(),
         );
 
-        let folder = root.join("custom_wallpapers");
+        let folder = root.0.join("custom_wallpapers");
         service
             .update_config_and_schedule(|cfg| {
                 cfg.wallhaven_api_key = "new-key".into();
@@ -1684,7 +1715,7 @@ mod tests {
         assert_eq!(*feeds.cleared.lock().unwrap(), 1);
         assert_eq!(*feeds.local_folders.lock().unwrap(), vec![vec![folder]]);
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1741,7 +1772,7 @@ mod tests {
         assert_eq!(entries_after_ok.len(), 1);
         assert_ne!(entries_after_ok[0], "lockscreen_old.png");
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 
     #[test]
@@ -1758,7 +1789,7 @@ mod tests {
         let current_item = sample_item("bing", "cur", img.clone());
         let mut current_entry = current_item.to_entry();
         current_entry.page_url = "https://example.com/cur".to_string();
-        state.record_applied(current_entry.clone(), img.clone(), "All", 100);
+        state.record_applied(current_entry, img.clone(), "All", 100);
         let lock_entry = sample_item("wallhaven", "lock", img.clone()).to_entry();
         state.record_lock_screen(lock_entry, img, 110);
         state.push_recent_search("sunset");
@@ -1812,6 +1843,6 @@ mod tests {
         assert!(!service.is_lock_screen_applying());
         assert!(service.try_acquire_lock_screen().is_some());
 
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
     }
 }

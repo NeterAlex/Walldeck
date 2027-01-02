@@ -8,15 +8,14 @@ use serde::Deserialize;
 use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, matches_prepared_terms};
-use crate::provider::{BoxFuture, WallpaperProvider};
+use crate::provider::{BING_ORIGIN, BoxFuture, WallpaperProvider};
 use crate::rate_limit::TtlCache;
 
 const PRIMARY_ARCHIVE_BASE_URL: &str =
     "https://raw.githubusercontent.com/Zhu-junwei/bing-wallpaper-archive/master";
 const FALLBACK_ARCHIVE_BASE_URL: &str =
     "https://cdn.jsdelivr.net/gh/Zhu-junwei/bing-wallpaper-archive@master";
-const BING_ORIGIN: &str = "https://www.bing.com";
-const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const CACHE_TTL: Duration = Duration::from_mins(30);
 const CACHE_CAPACITY: usize = 12;
 
 /// Earliest month available in `Zhu-junwei/bing-wallpaper-archive`.
@@ -59,7 +58,7 @@ pub struct BingArchiveProvider {
     net: NetRuntime,
     primary_base_url: String,
     fallback_base_url: Option<String>,
-    cache: Arc<Mutex<TtlCache<Vec<ArchiveEntry>>>>,
+    cache: Arc<Mutex<TtlCache<Arc<[ArchiveEntry]>>>>,
 }
 
 impl BingArchiveProvider {
@@ -154,7 +153,7 @@ impl BingArchiveProvider {
         &self,
         year: i32,
         month: u32,
-    ) -> Result<(Vec<ArchiveEntry>, bool), CoreError> {
+    ) -> Result<(Arc<[ArchiveEntry]>, bool), CoreError> {
         let month_key = format!("{year:04}-{month:02}");
         if let Some(cached) = crate::lock_unpoisoned(&self.cache).get(&month_key, Instant::now()) {
             return Ok((cached, true));
@@ -179,7 +178,7 @@ impl BingArchiveProvider {
             }
         };
 
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(resp.images.len());
         let mut entries: Vec<ArchiveEntry> = resp
             .images
             .into_iter()
@@ -187,10 +186,15 @@ impl BingArchiveProvider {
             .filter(|entry| seen.insert(entry.item.key.clone()))
             .collect();
         // Ensure newest-first ordering inside each month even if upstream order changes.
-        entries.sort_by(|a, b| b.item.id.cmp(&a.item.id));
+        entries.sort_unstable_by(|a, b| b.item.id.cmp(&a.item.id));
+        let entries: Arc<[ArchiveEntry]> = entries.into();
 
         if !entries.is_empty() {
-            crate::lock_unpoisoned(&self.cache).insert(month_key, entries.clone(), Instant::now());
+            crate::lock_unpoisoned(&self.cache).insert(
+                month_key,
+                Arc::clone(&entries),
+                Instant::now(),
+            );
         }
         Ok((entries, false))
     }
@@ -205,9 +209,9 @@ impl BingArchiveProvider {
         let q_lower = query.keyword.trim().to_lowercase();
         let terms: Vec<&str> = q_lower.split_whitespace().collect();
         let items: Vec<WallpaperItem> = entries
-            .into_iter()
+            .iter()
             .filter(|entry| terms.is_empty() || matches_prepared_terms(&entry.search_text, &terms))
-            .map(|entry| entry.item)
+            .map(|entry| entry.item.clone())
             .collect();
         Ok(FeedPage {
             items,
@@ -245,12 +249,13 @@ pub fn shift_year_month(
     delta_months: i32,
     max_ym: (i32, u32),
 ) -> (i32, u32) {
+    let month_idx = i32::from(u8::try_from(month.clamp(1, 12)).unwrap_or(1)) - 1;
     let total = year
         .saturating_mul(12)
-        .saturating_add(month.clamp(1, 12) as i32 - 1)
+        .saturating_add(month_idx)
         .saturating_add(delta_months);
     let y = total.div_euclid(12);
-    let m = (total.rem_euclid(12) + 1) as u32;
+    let m = u32::try_from(total.rem_euclid(12) + 1).unwrap_or(1);
     clamp_year_month(y, m, max_ym)
 }
 

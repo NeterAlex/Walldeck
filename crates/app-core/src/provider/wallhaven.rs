@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use reqwest::header::HeaderName;
 use serde::Deserialize;
@@ -9,13 +9,12 @@ use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, infer_ext_from_url};
 use crate::provider::{
-    BoxFuture, WallpaperProvider, encode_query_component, get_cached_feed, put_cached_feed,
-    require_api_key, sensitive_header,
+    BoxFuture, DEFAULT_FEED_CACHE_TTL, WallpaperProvider, encode_query_component, get_cached_feed,
+    put_cached_feed, require_api_key, sensitive_header,
 };
 use crate::rate_limit::{RetryPolicy, TokenBucket, TtlCache};
 
 const DEFAULT_WALLHAVEN_BASE_URL: &str = "https://wallhaven.cc";
-const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 
 #[derive(Debug, Deserialize)]
 struct WallhavenSearchResponse {
@@ -89,7 +88,7 @@ impl WallhavenProvider {
             net,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             bucket: Arc::new(Mutex::new(TokenBucket::wallhaven_default(Instant::now()))),
-            cache: Arc::new(Mutex::new(TtlCache::new(32, CACHE_TTL))),
+            cache: Arc::new(Mutex::new(TtlCache::new(32, DEFAULT_FEED_CACHE_TTL))),
             retry_policy,
         }
     }

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -251,7 +253,7 @@ fn make_service(paths: AppPaths, feeds: Arc<FakeBackend>) -> Arc<ApplicationServ
         ApplicationService::new_with_feed_gateway(
             paths.clone(),
             Arc::new(FileConfigRepository::new(paths.config_file.clone())),
-            Arc::new(FileStateRepository::new(paths.state_file.clone())),
+            Arc::new(FileStateRepository::new(paths.state_file)),
             feeds.clone(),
             Arc::new(FakeSystemActions),
             feeds,

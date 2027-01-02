@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,14 +9,15 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 
 use crate::CoreError;
-use crate::http::NetRuntime;
+use crate::http::{NetRuntime, TempFileGuard};
 use crate::model::WallpaperItem;
 
 const MAX_THUMB_WIDTH: u32 = 640;
+const MAX_THUMB_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SANITIZED_KEY_LEN: usize = 64;
 const MAX_DECODE_DIM: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
-const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_mins(10);
 const REMOTE_THUMB_DOWNSCALE_THRESHOLD_BYTES: u64 = 180 * 1024;
 const THUMB_JPEG_QUALITY: u8 = 82;
 const LOCK_SCREEN_JPEG_QUALITY: u8 = 92;
@@ -24,14 +25,38 @@ const LOCK_SCREEN_FILE_PREFIX: &str = "lockscreen_";
 static LOCK_SCREEN_SEQ: AtomicU64 = AtomicU64::new(0);
 static THUMB_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) struct FnvHasher64(u64);
+
+impl FnvHasher64 {
+    pub(crate) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub(crate) fn write_byte(&mut self, byte: u8) {
+        self.0 ^= u64::from(byte);
+        self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+    }
+
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_byte(byte);
+        }
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+pub(crate) fn stable_hash_u64(input: &str) -> u64 {
+    let mut hasher = FnvHasher64::new();
+    hasher.write_bytes(input.as_bytes());
+    hasher.finish()
+}
+
 /// Deterministic 64-bit FNV-1a hex digest used for cache file names.
 pub fn stable_hash_hex(input: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in input.bytes() {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    format!("{:016x}", stable_hash_u64(input))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -126,7 +151,7 @@ impl DiskCache {
             // Fetch into bounded memory in a single runtime round-trip so sniffing,
             // optional downscaling, and atomic write only touch disk once.
             let (bytes, is_fallback) = net.block_on(async move {
-                let max_bytes = crate::http::MAX_JSON_BYTES * 2;
+                let max_bytes = MAX_THUMB_BYTES;
                 let primary_err = match net_clone.get_raw_limited(&url, None, max_bytes).await {
                     Ok(raw) if raw.status.is_success() => return Ok((raw.body, false)),
                     Ok(raw) => CoreError::HttpStatus {
@@ -323,29 +348,19 @@ fn write_atomic_with(
     fs::create_dir_all(parent)?;
     let seq = THUMB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".img.{}.{seq}.tmp", std::process::id()));
-    let encode_res = (|| -> Result<(), CoreError> {
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        let mut writer = BufWriter::new(file);
-        write_fn(&mut writer)?;
-        writer.flush()?;
-        writer
-            .into_inner()
-            .map_err(std::io::Error::from)?
-            .sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = encode_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    fs::rename(&tmp, dest).map_err(|err| {
-        let _ = fs::remove_file(&tmp);
-        CoreError::Io(err)
-    })?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let mut tmp_guard = TempFileGuard::new(tmp.clone());
+    let mut writer = BufWriter::new(file);
+    write_fn(&mut writer)?;
+    writer
+        .into_inner()
+        .map_err(std::io::Error::from)?
+        .sync_all()?;
+    fs::rename(&tmp, dest)?;
+    tmp_guard.disarm();
     Ok(())
 }
 
@@ -370,7 +385,9 @@ fn write_rgb_jpeg_atomic(rgb: &image::RgbImage, dest: &Path, quality: u8) -> Res
 
 fn clear_readonly_if_set(path: &Path) {
     #[cfg(windows)]
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !meta.file_type().is_symlink()
+    {
         let mut perms = meta.permissions();
         if perms.readonly() {
             // Safe on Windows: clears FILE_ATTRIBUTE_READONLY without changing NTFS ACLs.
@@ -395,6 +412,7 @@ pub(crate) fn sniff_image_kind_bytes(head: &[u8]) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 fn sniff_image_kind(src: &Path) -> Option<&'static str> {
     let mut buf = [0u8; 12];
     let mut file = File::open(src).ok()?;
@@ -416,14 +434,8 @@ fn is_temp_file_name(name: &std::ffi::OsStr) -> bool {
 /// `webp` (including WebP bytes mislabeled as `.jpg`) or unknown formats to RGB
 /// JPEG for universal WIC compatibility.
 pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf, CoreError> {
-    let meta = match fs::metadata(src) {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => {
-            return Err(CoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("lock screen source file not found: {}", src.display()),
-            )));
-        }
+    let pre_meta = match fs::metadata(src) {
+        Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(CoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -432,6 +444,20 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
         }
         Err(err) => return Err(CoreError::Io(err)),
     };
+    if !pre_meta.is_file() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("lock screen source file not found: {}", src.display()),
+        )));
+    }
+    let mut src_file = File::open(src)?;
+    let meta = src_file.metadata()?;
+    if !meta.is_file() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("lock screen source file not found: {}", src.display()),
+        )));
+    }
     if meta.len() == 0 {
         return Err(CoreError::Decode(
             "lock screen source image is empty".into(),
@@ -439,7 +465,17 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
     }
     fs::create_dir_all(staging_dir)?;
 
-    let sniffed = sniff_image_kind(src);
+    let mut head = [0u8; 12];
+    let mut n = 0usize;
+    while n < head.len() {
+        let read = src_file.read(&mut head[n..])?;
+        if read == 0 {
+            break;
+        }
+        n += read;
+    }
+    let sniffed = sniff_image_kind_bytes(&head[..n]);
+    src_file.rewind()?;
     let passthrough_ext = match sniffed {
         Some("jpg") => Some("jpg"),
         Some("png") => Some("png"),
@@ -459,24 +495,32 @@ pub fn stage_lock_screen_image(src: &Path, staging_dir: &Path) -> Result<PathBuf
 
     if passthrough_ext.is_some() {
         let tmp = staging_dir.join(format!(".lock.{}.{seq}.tmp", std::process::id()));
-        if let Err(err) = fs::copy(src, &tmp).and_then(|_| {
-            clear_readonly_if_set(&tmp);
-            fs::rename(&tmp, &dest)
-        }) {
-            clear_readonly_if_set(&tmp);
-            let _ = fs::remove_file(&tmp);
-            return Err(CoreError::Io(err));
-        }
+        let out_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let mut tmp_guard = TempFileGuard::new(tmp.clone());
+        let mut writer = BufWriter::new(out_file);
+        std::io::copy(&mut src_file, &mut writer)?;
+        writer
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?
+            .sync_all()?;
+        fs::rename(&tmp, &dest)?;
+        tmp_guard.disarm();
     } else {
-        let img = decode_image_with_limits(src)?;
+        let reader = image::ImageReader::new(BufReader::new(src_file))
+            .with_guessed_format()
+            .map_err(|e| CoreError::Decode(e.to_string()))?;
+        let img = apply_decode_limits(reader)?;
         write_rgb_jpeg_atomic(&img.into_rgb8(), &dest, LOCK_SCREEN_JPEG_QUALITY)?;
     }
 
     Ok(dest)
 }
 
-/// Removes previous staged `lockscreen_*` files and leftover `.lock*.tmp*`
-/// files in `staging_dir`, keeping `keep`.
+/// Removes previous staged `lockscreen_*` files and leftover temp files
+/// (`.lockscreen_*.tmp.*`, `.lock.*.tmp`, `.img.*.tmp`) in `staging_dir`, keeping `keep`.
 pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
     let Ok(entries) = fs::read_dir(staging_dir) else {
         return;
@@ -491,8 +535,9 @@ pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
             n.starts_with(LOCK_SCREEN_FILE_PREFIX)
                 || (n.starts_with(".lockscreen_") && n.contains(".tmp."))
                 || (n.starts_with(".lock.") && n.ends_with(".tmp"))
+                || (n.starts_with(".img.") && n.ends_with(".tmp"))
         });
-        if is_staged_or_tmp && entry.metadata().is_ok_and(|m| m.is_file()) {
+        if is_staged_or_tmp && entry.file_type().is_ok_and(|ft| ft.is_file()) {
             let path = entry.path();
             if fs::remove_file(&path).is_err() {
                 clear_readonly_if_set(&path);
@@ -504,6 +549,8 @@ pub fn cleanup_old_lock_screen_files(staging_dir: &Path, keep: &Path) {
 
 fn write_thumbnail_image(img: image::DynamicImage, dest: &Path) -> Result<(), CoreError> {
     let thumb = if img.width() > MAX_THUMB_WIDTH {
+        // Since MAX_THUMB_WIDTH < img.width(), the scaled height is bounded by 1..=img.height().
+        #[allow(clippy::cast_possible_truncation)]
         let new_h = ((f64::from(img.height()))
             * (f64::from(MAX_THUMB_WIDTH) / f64::from(img.width())))
         .round()
@@ -536,6 +583,9 @@ fn dir_usage(dir: &Path, protected: Option<&HashSet<PathBuf>>) -> (u64, usize, u
     for entry in entries.flatten() {
         let file_name = entry.file_name();
         if is_temp_file_name(&file_name) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -572,6 +622,9 @@ fn evict_dir_lru(
     let mut report = EvictionReport::default();
 
     for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+            continue;
+        }
         let file_name = entry.file_name();
         let Ok(meta) = entry.metadata() else {
             continue;
@@ -770,5 +823,38 @@ mod tests {
         let name = path.file_name().unwrap().to_str().unwrap();
         assert!(name.len() < 100);
         assert!(name.ends_with(".png"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlinks_and_reaps_orphan_img_tmp_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("cache_symlink");
+        let outside = dir.0.join("outside.jpg");
+        fs::write(&outside, vec![9u8; 500]).unwrap();
+
+        let staging = dir.0.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let keep = staging.join("lockscreen_keep.jpg");
+        let img_tmp = staging.join(".img.999.0.tmp");
+        let link = staging.join("lockscreen_link.jpg");
+        fs::write(&keep, vec![1u8; 100]).unwrap();
+        fs::write(&img_tmp, b"partial").unwrap();
+        symlink(&outside, &link).unwrap();
+
+        let (bytes, count, _) = dir_usage(&staging, None);
+        assert_eq!(count, 1);
+        assert_eq!(bytes, 100);
+
+        cleanup_old_lock_screen_files(&staging, &keep);
+        assert!(!img_tmp.exists(), ".img.*.tmp must be cleaned");
+        assert!(link.symlink_metadata().is_ok(), "symlink must be skipped");
+        assert!(outside.exists(), "symlink target must remain intact");
+
+        let report = evict_dir_lru(&staging, 0, None, None);
+        assert_eq!(report.removed_files, 1);
+        assert!(outside.exists(), "symlink target must not be evicted");
+        assert!(link.symlink_metadata().is_ok(), "symlink must be skipped");
     }
 }

@@ -1,6 +1,4 @@
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap};
 use serde::Deserialize;
@@ -9,13 +7,13 @@ use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem};
 use crate::provider::{
-    BoxFuture, WallpaperProvider, effective_search_keyword, encode_query_component,
-    get_cached_feed, needs_search_endpoint, put_cached_feed, require_api_key, sensitive_header,
+    BoxFuture, DEFAULT_FEED_CACHE_TTL, WallpaperProvider, append_orientation_and_color,
+    effective_search_keyword, encode_query_component, get_cached_feed, needs_search_endpoint,
+    put_cached_feed, require_api_key, sensitive_header,
 };
 use crate::rate_limit::{RetryPolicy, TtlCache};
 
 const DEFAULT_UNSPLASH_BASE_URL: &str = "https://api.unsplash.com";
-const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 const UTM_QUERY: &str = "utm_source=walldeck&utm_medium=referral";
 
 #[derive(Debug, Deserialize)]
@@ -100,7 +98,7 @@ impl UnsplashProvider {
         Self {
             net,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            cache: Arc::new(Mutex::new(TtlCache::new(16, CACHE_TTL))),
+            cache: Arc::new(Mutex::new(TtlCache::new(16, DEFAULT_FEED_CACHE_TTL))),
             retry_policy,
         }
     }
@@ -234,12 +232,7 @@ impl UnsplashProvider {
                 encode_query_component(q),
                 query.unsplash_order.as_api_param()
             );
-            if let Some(orientation) = query.orientation.api_param() {
-                let _ = write!(url, "&orientation={orientation}");
-            }
-            if let Some(color) = query.color {
-                let _ = write!(url, "&color={}", color.unsplash_color());
-            }
+            append_orientation_and_color(&mut url, query, app_domain::ColorSwatch::unsplash_color);
             let resp: UnsplashSearchResponse = self.get_json_with_backoff(&url, api_key).await?;
             let items = Self::map_photos(resp.results, query);
             FeedPage {

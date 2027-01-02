@@ -1,23 +1,33 @@
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/walldeck.ico");
-    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    println!("cargo::rerun-if-changed=../../assets/walldeck.ico");
+    println!("cargo::rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let major = std::env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".into());
         let minor = std::env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "0".into());
         let patch = std::env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".into());
-        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+        let version = std::env::var("CARGO_PKG_VERSION")
+            .unwrap_or_else(|_| "0.0.0".into())
+            .replace('\\', "\\\\")
+            .replace('"', "\"\"");
         let manifest_dir =
             PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"));
-        let icon_path = manifest_dir
+        let icon_file = manifest_dir
             .join("..")
             .join("..")
             .join("assets")
-            .join("walldeck.ico")
+            .join("walldeck.ico");
+        assert!(
+            icon_file.is_file(),
+            "missing Windows icon asset: {}",
+            icon_file.display()
+        );
+        let icon_path = icon_file
             .to_string_lossy()
-            .replace('\\', "/");
+            .replace('\\', "/")
+            .replace('"', "\"\"");
 
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
         // Do not embed an RT_MANIFEST (type 24, ID 1) here: gpui.lib already embeds

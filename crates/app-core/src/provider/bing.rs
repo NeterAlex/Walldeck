@@ -1,17 +1,14 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::Deserialize;
 
 use crate::CoreError;
 use crate::http::NetRuntime;
 use crate::model::{FeedPage, FeedQuery, WallpaperItem, matches_prepared_terms};
-use crate::provider::{BoxFuture, WallpaperProvider};
+use crate::provider::{BING_ORIGIN, BoxFuture, DEFAULT_FEED_CACHE_TTL, WallpaperProvider};
 use crate::rate_limit::TtlCache;
-
-const DEFAULT_BING_BASE_URL: &str = "https://www.bing.com";
-const CACHE_TTL: Duration = Duration::from_secs(7 * 60);
 
 #[derive(Debug, Deserialize)]
 struct BingArchiveResponse {
@@ -46,7 +43,7 @@ pub(super) fn bing_uhd_urls(origin: &str, safe_urlbase: &str) -> (String, String
 }
 
 pub(super) fn safe_bing_rel_path(raw: &str) -> &str {
-    if raw.starts_with('/') && !raw.starts_with("//") {
+    if raw.starts_with('/') && !raw.starts_with("//") && !raw.starts_with("/\\") {
         raw
     } else {
         ""
@@ -72,12 +69,12 @@ pub struct BingProvider {
     net: NetRuntime,
     base_url: String,
     market: String,
-    cache: Arc<Mutex<TtlCache<Vec<BingEntry>>>>,
+    cache: Arc<Mutex<TtlCache<Arc<[BingEntry]>>>>,
 }
 
 impl BingProvider {
     pub fn new(net: NetRuntime) -> Self {
-        Self::with_base_url(net, DEFAULT_BING_BASE_URL, "zh-CN")
+        Self::with_base_url(net, BING_ORIGIN, "zh-CN")
     }
 
     pub fn with_base_url(
@@ -89,7 +86,7 @@ impl BingProvider {
             net,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             market: market.into(),
-            cache: Arc::new(Mutex::new(TtlCache::new(16, CACHE_TTL))),
+            cache: Arc::new(Mutex::new(TtlCache::new(16, DEFAULT_FEED_CACHE_TTL))),
         }
     }
 
@@ -134,7 +131,7 @@ impl BingProvider {
         }
     }
 
-    async fn fetch_entries(&self, idx: u32) -> Result<(Vec<BingEntry>, bool), CoreError> {
+    async fn fetch_entries(&self, idx: u32) -> Result<(Arc<[BingEntry]>, bool), CoreError> {
         let cache_key = format!("idx={idx}");
         if let Some(cached) = crate::lock_unpoisoned(&self.cache).get(&cache_key, Instant::now()) {
             return Ok((cached, true));
@@ -142,19 +139,25 @@ impl BingProvider {
 
         let url = format!(
             "{}/HPImageArchive.aspx?format=js&idx={idx}&n=8&mkt={}",
-            self.base_url, self.market
+            self.base_url,
+            crate::provider::encode_query_component(&self.market)
         );
         let resp: BingArchiveResponse = self.net.get_json(&url, None).await?;
-        let mut seen = HashSet::new();
-        let entries: Vec<BingEntry> = resp
+        let mut seen = HashSet::with_capacity(resp.images.len());
+        let entries: Arc<[BingEntry]> = resp
             .images
             .into_iter()
             .map(|img| self.build_entry(img))
             .filter(|entry| seen.insert(entry.item.key.clone()))
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
 
         if !entries.is_empty() {
-            crate::lock_unpoisoned(&self.cache).insert(cache_key, entries.clone(), Instant::now());
+            crate::lock_unpoisoned(&self.cache).insert(
+                cache_key,
+                Arc::clone(&entries),
+                Instant::now(),
+            );
         }
         Ok((entries, false))
     }
@@ -166,9 +169,9 @@ impl BingProvider {
         let q_lower = query.keyword.trim().to_lowercase();
         let terms: Vec<&str> = q_lower.split_whitespace().collect();
         let items: Vec<WallpaperItem> = entries
-            .into_iter()
+            .iter()
             .filter(|entry| terms.is_empty() || matches_prepared_terms(&entry.search_text, &terms))
-            .map(|entry| entry.item)
+            .map(|entry| entry.item.clone())
             .collect();
 
         Ok(FeedPage {

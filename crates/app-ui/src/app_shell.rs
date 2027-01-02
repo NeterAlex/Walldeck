@@ -1,5 +1,7 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{ApplicationService, DiskCache, NetRuntime, ProxyConfig};
@@ -28,6 +30,7 @@ use crate::views::{BannerKind, BannerMessage, MainWindow};
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/walldeck-32.png");
 const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
 
+#[must_use = "dropping ResetFlagOnDrop immediately clears the busy flag"]
 struct ResetFlagOnDrop(Arc<AtomicBool>);
 
 impl Drop for ResetFlagOnDrop {
@@ -44,7 +47,7 @@ fn spawn_guarded_rotate(
     action_busy: &Arc<AtomicBool>,
     service: &Arc<ApplicationService>,
     tray: &Arc<TrayHandle>,
-    slot: &Arc<Mutex<Option<WindowSlot>>>,
+    slot: &Rc<RefCell<Option<WindowSlot>>>,
     tone: Option<ThemeTone>,
     scheduled: bool,
     cx: &mut gpui_kit::AsyncApp,
@@ -161,23 +164,26 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
 
     let (cmd_tx, mut cmd_rx) = wake_channel::<AppCommand>();
     let tray_tx = cmd_tx.clone();
-    let tray = Arc::new(TrayHandle::spawn(
-        Some(TRAY_ICON_PNG.to_vec()),
-        move |event| {
-            let command = match event {
-                TrayEvent::ShowWindow => AppCommand::ShowWindow,
-                TrayEvent::NextWallpaper => AppCommand::NextWallpaper,
-                TrayEvent::PrevWallpaper => AppCommand::PrevWallpaper,
-                TrayEvent::ToggleFavorite => AppCommand::ToggleFavoriteCurrent,
-                TrayEvent::SetCurrentAsLockScreen => AppCommand::SetCurrentAsLockScreen,
-                TrayEvent::BlacklistAndNext => AppCommand::BlacklistCurrentAndNext,
-                TrayEvent::TogglePause => AppCommand::TogglePause,
-                TrayEvent::HotkeyConflicts(mask) => AppCommand::HotkeyConflicts(mask),
-                TrayEvent::Quit => AppCommand::Quit,
-            };
-            let _ = tray_tx.send(command);
-        },
-    )?);
+    let tray = match TrayHandle::spawn(Some(TRAY_ICON_PNG.to_vec()), move |event| {
+        let command = match event {
+            TrayEvent::ShowWindow => AppCommand::ShowWindow,
+            TrayEvent::NextWallpaper => AppCommand::NextWallpaper,
+            TrayEvent::PrevWallpaper => AppCommand::PrevWallpaper,
+            TrayEvent::ToggleFavorite => AppCommand::ToggleFavoriteCurrent,
+            TrayEvent::SetCurrentAsLockScreen => AppCommand::SetCurrentAsLockScreen,
+            TrayEvent::BlacklistAndNext => AppCommand::BlacklistCurrentAndNext,
+            TrayEvent::TogglePause => AppCommand::TogglePause,
+            TrayEvent::HotkeyConflicts(mask) => AppCommand::HotkeyConflicts(mask),
+            TrayEvent::Quit => AppCommand::Quit,
+        };
+        let _ = tray_tx.send(command);
+    }) {
+        Ok(tray) => Arc::new(tray),
+        Err(error) => {
+            net.shutdown();
+            return Err(error.into());
+        }
+    };
     tray.update_state(tray_menu_state(&service));
 
     let theme_tx = cmd_tx.clone();
@@ -191,9 +197,9 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
         }
     };
 
-    let service_for_app = service.clone();
+    let service_for_app = service;
     let tray_for_app = tray.clone();
-    let command_tx_for_app = cmd_tx.clone();
+    let command_tx_for_app = cmd_tx;
     let net_for_quit = net.clone();
 
     gpui_kit::application()
@@ -206,7 +212,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
             apply_theme(startup_cfg.theme_mode, cx);
             apply_motion_preference(startup_cfg.motion_mode, cx);
 
-            let slot: Arc<Mutex<Option<WindowSlot>>> = Arc::new(Mutex::new(None));
+            let slot: Rc<RefCell<Option<WindowSlot>>> = Rc::new(RefCell::new(None));
             let opening: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
             let action_busy: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
             {
@@ -216,7 +222,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                 let service_on_close = service_for_app.clone();
                 cx.on_window_closed(move |cx, closed_id| {
                     let removed = {
-                        let mut guard = slot_on_close.lock().unwrap_or_else(|error| error.into_inner());
+                        let mut guard = slot_on_close.borrow_mut();
                         if guard.as_ref().is_some_and(|window| window.handle.window_id() == closed_id) {
                             guard.take()
                         } else {
@@ -259,7 +265,7 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
 
             let slot_loop = slot.clone();
             let opening_loop = opening.clone();
-            let action_busy_loop = action_busy.clone();
+            let action_busy_loop = action_busy;
             let service_loop = service_for_app.clone();
             let tray_loop = tray_for_app.clone();
             let command_tx_loop = command_tx_for_app.clone();
@@ -279,8 +285,9 @@ pub fn run(paths: AppPaths) -> anyhow::Result<()> {
                             if config.theme_mode == app_domain::ThemeMode::System {
                                 cx.update(|cx| {
                                     apply_theme(config.theme_mode, cx);
-                                    if let Some(window_slot) = slot_loop.lock().unwrap_or_else(|error| error.into_inner()).as_ref() {
-                                        let _ = window_slot.handle.update(cx, |_, window, cx| apply_window_backdrop(config.backdrop_mode, !is_light, window, cx));
+                                    let handle = slot_loop.borrow().as_ref().map(|window| window.handle);
+                                    if let Some(handle) = handle {
+                                        let _ = handle.update(cx, |_, window, cx| apply_window_backdrop(config.backdrop_mode, !is_light, window, cx));
                                     }
                                 });
                             }
@@ -543,21 +550,26 @@ async fn rotate(
 }
 
 fn open_or_focus_window(
-    slot: &Arc<Mutex<Option<WindowSlot>>>,
+    slot: &Rc<RefCell<Option<WindowSlot>>>,
     opening: &Arc<AtomicBool>,
     service: &Arc<ApplicationService>,
     command_tx: &WakeSender<AppCommand>,
     cx: &mut App,
 ) {
-    if let Some(existing) = slot
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-    {
-        let _ = existing
-            .handle
-            .update(cx, |_, window, _| window.activate_window());
-        return;
+    let existing_handle = slot.borrow().as_ref().map(|window| window.handle);
+    if let Some(handle) = existing_handle {
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return;
+        }
+        // Handle went stale before on_window_closed cleared it; clear L1 cache and reopen.
+        if let Some(stale) = slot.borrow_mut().take() {
+            stale
+                .l1_cache
+                .update(cx, |cache, cx| cache.clear_all(None, cx));
+        }
     }
     if opening.swap(true, Ordering::AcqRel) {
         return;
@@ -599,7 +611,7 @@ fn open_or_focus_window(
                 }),
                 ..Default::default()
             };
-            let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let built = Rc::new(RefCell::new(None));
             let built_for_closure = built.clone();
             let window_task = cx.open_window(options, move |window, cx| {
                 let view = cx.new(|cx| {
@@ -621,25 +633,39 @@ fn open_or_focus_window(
         });
         let (l1_cache, window_task, built) = open_result;
         let open_outcome = match window_task.await {
-            Ok(handle) => {
-                let view = built
-                    .borrow_mut()
-                    .take()
-                    .expect("open_window ran its build closure");
-                Ok::<(AnyWindowHandle, Entity<MainWindow>), anyhow::Error>((handle.into(), view))
-            }
+            Ok(handle) => built
+                .borrow_mut()
+                .take()
+                .map(|view| (AnyWindowHandle::from(handle), view))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("open_window completed without building MainWindow")
+                }),
             Err(err) => Err(err),
         };
         match open_outcome {
             Ok((handle, view)) => {
-                *slot_store.lock().unwrap_or_else(|error| error.into_inner()) = Some(WindowSlot {
-                    handle,
-                    view,
-                    l1_cache,
+                let alive = cx.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| window.activate_window())
+                        .is_ok()
                 });
-                cx.update(|cx| {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
-                });
+                if alive {
+                    *slot_store.borrow_mut() = Some(WindowSlot {
+                        handle,
+                        view,
+                        l1_cache,
+                    });
+                } else {
+                    cx.update(|cx| {
+                        let _ = l1_cache.update(cx, |cache, cx| cache.clear_all(None, cx));
+                        drop(view);
+                        drop(l1_cache);
+                        if cx.windows().is_empty() && cx.graphical_environment().is_some() {
+                            let task = cx.request_windowing(WindowingRequest::Headless);
+                            task.detach();
+                        }
+                    });
+                }
             }
             Err(error) => {
                 tracing::error!(%error, "failed to open main window");
@@ -651,15 +677,11 @@ fn open_or_focus_window(
 }
 
 fn notify_open_window(
-    slot: &Arc<Mutex<Option<WindowSlot>>>,
+    slot: &Rc<RefCell<Option<WindowSlot>>>,
     banner: Option<BannerMessage>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    let view = slot
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-        .map(|window| window.view.clone());
+    let view = slot.borrow().as_ref().map(|window| window.view.clone());
     if let Some(view) = view {
         cx.update(|cx| view.update(cx, |view, cx| view.sync_from_shared(banner, cx)));
     }

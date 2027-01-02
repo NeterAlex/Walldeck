@@ -119,8 +119,13 @@ pub(crate) struct PreviewState {
     pub(crate) row_index: Option<usize>,
     pub(crate) resolved_original: Option<PathBuf>,
     pub(crate) loading_original: bool,
-    pub(crate) original_error: Option<String>,
+    pub(crate) original_error: Option<SharedString>,
     pub(crate) request_id: u64,
+    pub(crate) title: SharedString,
+    pub(crate) meta: SharedString,
+    pub(crate) fade_thumb_id: SharedString,
+    pub(crate) fade_orig_id: SharedString,
+    pub(crate) source_url: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,8 +176,11 @@ pub(crate) struct DisplayWallpaper {
     pub(crate) key: SharedString,
     pub(crate) id_key: SharedString,
     pub(crate) card_id: SharedString,
+    pub(crate) focus_id: SharedString,
     pub(crate) apply_id: SharedString,
     pub(crate) menu_id: SharedString,
+    pub(crate) menu_popover_id: SharedString,
+    pub(crate) menu_wrap_id: SharedString,
     pub(crate) thumb_fade_id: SharedString,
     pub(crate) thumb_failed_id: SharedString,
     pub(crate) attr_id: SharedString,
@@ -180,6 +188,7 @@ pub(crate) struct DisplayWallpaper {
     pub(crate) dims: SharedString,
     pub(crate) badge: &'static str,
     pub(crate) attribution: Option<SharedString>,
+    pub(crate) source_url: Option<SharedString>,
 }
 
 pub(crate) struct RowSizesCache {
@@ -204,7 +213,7 @@ pub(super) struct VisibleItemsCache {
 pub(crate) struct TabPaginationState {
     pub(crate) loading_initial: bool,
     pub(crate) loading_more: bool,
-    pub(crate) load_more_error: Option<String>,
+    pub(crate) load_more_error: Option<SharedString>,
     /// Stops automatic retries after an append error, empty delta, or short-list backfill.
     pub(crate) auto_load_halted: bool,
     /// Allows one automatic backfill on short viewports (e.g. tall 4K screens).
@@ -429,7 +438,8 @@ pub struct MainWindow {
     filter_rev: u64,
     cached_flags: GalleryStateFlags,
     pub(crate) cached_config_rev: u64,
-    pub(crate) cached_config: AppConfig,
+    pub(crate) cached_config: Rc<AppConfig>,
+    cached_paths: app_domain::AppPaths,
     pub(crate) cached_sidebar_rev: (u64, u64, u64),
     pub(crate) cached_sidebar_summary: SidebarSummary,
     pub(crate) cached_blacklist_rev: u64,
@@ -443,6 +453,7 @@ pub struct MainWindow {
     pub(super) thumb_failed_order: VecDeque<String>,
     pub(crate) downloads_in_flight: HashSet<String>,
     pub(crate) cache_clearing: bool,
+    pub(super) pending_gpu_cache_clear: bool,
     pub(crate) pending_thumb_limit_mb: Option<u64>,
     pub(crate) pending_original_limit_mb: Option<u64>,
     cache_limit_save_task: Option<Task<()>>,
@@ -451,6 +462,7 @@ pub struct MainWindow {
     cache_stats_seq: u64,
     pub(crate) banner: Option<BannerMessage>,
     pub(super) banner_seq: u64,
+    banner_enter_id: SharedString,
     toast_focus: FocusHandle,
     toasts: gpui_kit::base::ToastManager<SharedString, toast::ToastItem>,
     toast_stack_state: gpui_kit::base::ToastStackState,
@@ -630,6 +642,8 @@ impl MainWindow {
                                       cx: &mut Context<Self>| {
             cx.subscribe(slider, move |this, _, event: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = event {
+                    // Slider range is non-negative and clamped to min_mb..=max_mb immediately afterward.
+                    #[allow(clippy::cast_possible_truncation)]
                     let mb = (val.start().round() as u64).clamp(min_mb, max_mb);
                     assign(this, mb);
                     this.schedule_cache_limit_save(cx);
@@ -775,6 +789,7 @@ impl MainWindow {
             .gallery_state_flags_if_changed(0)
             .unwrap_or_default();
         let (archive_year, archive_month) = current_year_month();
+        let cached_paths = service.paths();
         let mut view = Self {
             service,
             command_tx,
@@ -812,7 +827,8 @@ impl MainWindow {
             filter_rev: 1,
             cached_flags,
             cached_config_rev,
-            cached_config: cfg,
+            cached_config: Rc::new(cfg),
+            cached_paths,
             cached_sidebar_rev,
             cached_sidebar_summary,
             cached_blacklist_rev,
@@ -826,6 +842,7 @@ impl MainWindow {
             thumb_failed_order: VecDeque::new(),
             downloads_in_flight: HashSet::new(),
             cache_clearing: false,
+            pending_gpu_cache_clear: false,
             pending_thumb_limit_mb: None,
             pending_original_limit_mb: None,
             cache_limit_save_task: None,
@@ -834,6 +851,7 @@ impl MainWindow {
             cache_stats_seq: 0,
             banner: None,
             banner_seq: 0,
+            banner_enter_id: SharedString::from("banner-enter-0"),
             toast_focus,
             toasts: toast::new_toast_manager(),
             toast_stack_state: gpui_kit::base::ToastStackState::default(),
@@ -883,6 +901,7 @@ impl MainWindow {
         show_network_actions: bool,
     ) {
         self.banner_seq = self.banner_seq.wrapping_add(1);
+        self.banner_enter_id = SharedString::from(format!("banner-enter-{}", self.banner_seq));
         self.banner = Some(BannerMessage {
             kind,
             text: text.into(),
@@ -913,6 +932,15 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_gpu_cache_clear {
+            self.pending_gpu_cache_clear = false;
+            self.l1_cache.update(cx, |c, cx| {
+                let _ = c.clear_all(Some(window), cx);
+            });
+            self.preview_cache.update(cx, |c, cx| {
+                let _ = c.clear_all(Some(window), cx);
+            });
+        }
         if let Some(pending) = self.pending_search_sync.take() {
             let input = self.search_input.clone();
             let placeholder = self.active_tab.search_placeholder();
@@ -1015,7 +1043,7 @@ impl Render for MainWindow {
                         .mt_1()
                         .relative()
                         .child(self.render_banner(b, cx)),
-                    SharedString::from(format!("banner-enter-{}", self.banner_seq)),
+                    self.banner_enter_id.clone(),
                 ),
             );
         }

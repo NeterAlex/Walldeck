@@ -175,6 +175,26 @@ impl MainWindow {
             self.pending_restore_preview_focus = false;
         }
         let item_rc = Rc::new(item);
+        let provider = crate::views::primitives::provider_label(&item_rc.provider_id);
+        let aspect = app_domain::aspect_label_for(item_rc.width, item_rc.height);
+        let badge = item_rc.resolution_badge();
+        let mut meta = format!(
+            "{} · {badge} · {aspect} · {provider}",
+            item_rc.dimensions_label()
+        );
+        if let Some(author) = &item_rc.author_name {
+            meta.push_str(" · ");
+            meta.push_str(author);
+        }
+        let title: gpui_kit::SharedString = item_rc.title.clone().into();
+        let fade_thumb_id =
+            gpui_kit::SharedString::from(format!("preview-img-fade-{request_id}-0"));
+        let fade_orig_id = gpui_kit::SharedString::from(format!("preview-img-fade-{request_id}-1"));
+        let source_url = crate::views::primitives::wallpaper_source_url(
+            &item_rc.page_url,
+            item_rc.author_url.as_deref(),
+        )
+        .map(|u| gpui_kit::SharedString::from(u.to_string()));
         self.preview = Some(PreviewState {
             item: Rc::clone(&item_rc),
             row_index,
@@ -182,6 +202,11 @@ impl MainWindow {
             loading_original,
             original_error: None,
             request_id,
+            title,
+            meta: meta.into(),
+            fade_thumb_id,
+            fade_orig_id,
+            source_url,
         });
         self.preview_focus.focus(window, cx);
         cx.notify();
@@ -232,7 +257,7 @@ impl MainWindow {
                     }
                     Err(error) => {
                         tracing::debug!(key = %item_key, %error, "preview original load failed");
-                        preview.original_error = Some("原图加载失败，当前显示缩略图".to_string());
+                        preview.original_error = Some("原图加载失败，当前显示缩略图".into());
                     }
                 }
                 cx.notify();
@@ -295,11 +320,12 @@ impl MainWindow {
             self.close_preview(Some(window), cx);
             return;
         };
-        let next_idx = idx as isize + delta;
-        if next_idx < 0 || next_idx as usize >= items.len() {
+        let Some(next_idx) = idx.checked_add_signed(delta) else {
+            return;
+        };
+        if next_idx >= items.len() {
             return;
         }
-        let next_idx = next_idx as usize;
         let target = items[next_idx].item.as_ref().clone();
         let next_row = (self.active_tab == NavTab::History).then_some(next_idx);
         self.open_preview_at(target, next_row, window, cx);
@@ -341,10 +367,12 @@ impl MainWindow {
             cx.notify();
         } else if self.search_suggest_open {
             self.search_suggest_open = false;
+            self.main_focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if self.archive_picker.is_some() {
             self.archive_picker = None;
+            self.main_focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else {

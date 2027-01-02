@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::thread;
 
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::w;
 
 use crate::PlatformError;
-use crate::util::{ComApartmentGuard, PwstrGuard, win32_err};
+use crate::util::{ComApartmentGuard, PwstrGuard, hwnd_from_raw, win32_err};
 
 /// Opens the native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`)
 /// on a dedicated STA thread so it never conflicts with the caller's COM apartment mode.
@@ -18,7 +18,7 @@ use crate::util::{ComApartmentGuard, PwstrGuard, win32_err};
 /// Returns `Ok(None)` when the user cancels the dialog.
 pub fn pick_folder_dialog(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, PlatformError> {
     thread::Builder::new()
-        .name("walldeck-folder-picker".to_string())
+        .name("walldeck-folder-picker".into())
         .spawn(move || pick_folder_on_sta(owner_hwnd))
         .map_err(PlatformError::Io)?
         .join()
@@ -45,10 +45,8 @@ fn pick_folder_on_sta(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, Plat
     unsafe { dialog.SetTitle(w!("选择本地壁纸目录")) }
         .map_err(|err| win32_err("IFileOpenDialog::SetTitle", err))?;
 
-    let owner = owner_hwnd
-        .filter(|handle| *handle != 0)
-        .map(|handle| HWND(handle as *mut std::ffi::c_void));
-    // SAFETY: `dialog` is STA-bound and `owner`, when present, is a caller-supplied live window handle.
+    let owner = owner_hwnd.filter(|handle| *handle != 0).map(hwnd_from_raw);
+    // SAFETY: `dialog` is STA-bound; Win32 validates the caller-supplied `owner` kernel handle.
     if let Err(err) = unsafe { dialog.Show(owner) } {
         if err.code() == ERROR_CANCELLED.to_hresult() {
             return Ok(None);
@@ -64,6 +62,5 @@ fn pick_folder_on_sta(owner_hwnd: Option<isize>) -> Result<Option<PathBuf>, Plat
         unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
             .map_err(|err| win32_err("IShellItem::GetDisplayName", err))?,
     );
-    let path_string = raw_path.to_string_lossy();
-    Ok((!path_string.is_empty()).then(|| PathBuf::from(path_string)))
+    Ok(raw_path.to_path_buf())
 }
